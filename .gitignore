@@ -18,6 +18,7 @@ __pycache__/
 .runtime/
 resources/models/
 .tasks/
+/.scratch/
 *.partial.mp4
 .learnings/
 /artifacts/

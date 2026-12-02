@@ -1,6 +1,6 @@
 # HDR 导出与 XML 修复验收
 
-Windows 实机后续验收见 [2026-10-29 Windows 验收记录](../../docs/windows-hdr-export-xml-validation-2026-10-29.md)。下方为此前 macOS 主机上的实现和验收记录。
+下方记录 macOS 主机上的实现和验收。后续证据和原始工单可按需查阅。[2026-10-29 Windows 验收记录](../windows-hdr-export-xml-validation-2026-10-29.md) · [原始需求与工单](https://github.com/WeiyePlayer/TTcut/tree/30cdac585417a7e404bc2db21848949d5e14a1ba/.scratch/hdr-export-xml)
 
 2026-10-26，macOS arm64。分支 `fix/hdr-export-xml` 基于 Windows 1.3.10 的 `285fa450cd8f31fc79502cc0db5803ab8626033a`。3 张本地工单均已实现；未发布安装包、远端工单或 PR。
 
@@ -46,11 +46,11 @@ Windows 实机后续验收见 [2026-10-29 Windows 验收记录](../../docs/windo
 
 ## 本地证据
 
-- Electron HDR 导出与结果播放：[report.json](../../output/hdr-export-xml/electron-XIAHvb/report.json)、[DV8.1 截图](../../output/hdr-export-xml/electron-XIAHvb/dv81-sdr-preview.png)、[DV8.4 截图](../../output/hdr-export-xml/electron-XIAHvb/dv84-sdr-preview.png)。
-- 实际 XML 故障界面：[report.json](../../output/hdr-export-xml/electron-mWPcLJ/report.json)、[缓存消失后 XML 成功](../../output/hdr-export-xml/electron-mWPcLJ/xml-after-cache-disappears.png)、[记分牌失败保留 XML](../../output/hdr-export-xml/electron-mWPcLJ/xml-retained-scoreboard-failure.png)。
-- 最终 Electron：[健康 CFR 复制及 XML](../../output/hdr-export-xml/audit-cfr-copy-electron-QoUcQU/report.json)、[4K 扫描中取消](../../output/hdr-export-xml/audit-cancel-electron-ub8jF9/report.json)；此前 [损坏 CFR 的 XML 回源](../../output/hdr-export-xml/audit-cfr-electron-cfc8Fz/report.json)、[真实 HDR10+ 导出与播放](../../output/hdr-export-xml/audit-electron-i6MezV/report.json)。
+- Electron HDR 导出与结果播放的报告和截图位于 `output/hdr-export-xml/electron-XIAHvb/`。
+- 实际 XML 故障界面的报告和截图位于 `output/hdr-export-xml/electron-mWPcLJ/`。
+- 最终 Electron 报告位于 `output/hdr-export-xml/` 下的 `audit-cfr-copy-electron-QoUcQU/`（健康 CFR 及 XML）和 `audit-cancel-electron-ub8jF9/`（4K 扫描中取消）。此前的报告位于 `audit-cfr-electron-cfc8Fz/`（损坏 CFR 的 XML 回源）和 `audit-electron-i6MezV/`（真实 HDR10+ 导出与播放）。
 - 基线完整结果：`output/hdr-export-xml/baseline/tests.json`；进程复查：`output/hdr-export-xml/process-tests.json`；原生媒体输出：`output/hdr-export-xml/native/`。
 - 官方素材位于 `/tmp/ttcut-hdr-export-samples/`。DV8.1 SHA-256：`5f9e9b1a6892853f95cad06a0c104bd0d857580ea0ea52bca2ef2034c1e11334`；DV8.4：`d81d4c17958946796f30ca28a57776cee187a421649058767c8496cbc1e469bf`。来源与大小见该目录 `original-manifest.json`。
-- `verify-electron.mjs` 使用本地开发构建与独立测试 profile；默认验证真实 Dolby 导出，`--xml-failures-only` 只验证新补充的界面故障路径。
+- `node scripts/verify-hdr-export-xml.mjs` 使用本地开发构建与独立测试 profile。默认验证真实 Dolby 导出，`--xml-failures-only` 只验证新补充的界面故障路径。
 
 集成工作树保留供审阅。基线和先前审查修复工作树已归档；本次审计修复及 01／02／03 实施工作树在完成后重试安全归档，均被应用的 `Another active task still uses this worktree` 保护拒绝，未绕过保护强删。代码均已合入，必要媒体证据已另存。原始 `main` 检出和未跟踪的 `macos/` 保持原样。

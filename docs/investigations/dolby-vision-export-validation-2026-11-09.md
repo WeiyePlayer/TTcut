@@ -1,4 +1,6 @@
-# 杜比视界真实素材验收（票 03）
+# 杜比视界真实素材验收
+
+此记录对应原工单 03。[原始需求与工单](https://github.com/WeiyePlayer/TTcut/tree/30cdac585417a7e404bc2db21848949d5e14a1ba/.scratch/dolby-vision-export)
 
 2026-11-09，macOS 27.0.1（26A434）、Apple M5、arm64。分支 `auto/dv-acceptance`，验收运行时 HEAD 为 `94e959a7`（票 01），加上本票未提交的色调映射修复（见下）；验收用的 TTcutMediaWorker 由本工作树 Swift 源码 release 构建，SHA-256 `fac16d76d803ab85ea59cedc6a191383d1d1b70566fc74c45d167a55e4c09307`。开发构建（`.vite/`，未打包）+ 真实 Electron + Playwright，独立测试 profile（`TTCUT_E2E_USER_DATA`）。
 
@@ -21,7 +23,7 @@ TTCUT_DV_SOURCE=/Users/weiye/Documents/ttcut-dv-acceptance/杜比视界.mp4 node
 脚本现已不再写死记录 ID、profile 路径和源路径，三者都必须显式传入（命令行参数或环境变量），缺任何一项都会打印用法并以退出码 2 结束：
 
 ```sh
-node .scratch/dolby-vision-export/verify-electron.mjs \
+node scripts/verify-dolby-vision-export.mjs \
   --record <历史记录 UUID> \
   --profile <含该记录的 TTcut userData 目录，只读取 history/records/<UUID>.json、封面和 settings.json> \
   --source <源视频的可读副本，运行期间其所在目录设为 0555>
