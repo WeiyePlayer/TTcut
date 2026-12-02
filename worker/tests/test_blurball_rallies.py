@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import json
 from pathlib import Path
 
@@ -195,14 +196,9 @@ def test_long_candidate_splits_a_shorter_gap_with_stationary_visibility() -> Non
 
 
 def test_blurball_filter_preserves_the_tracked_istanbul_regression() -> None:
-    artifact = (
-        Path(__file__).resolve().parents[2]
-        / "artifacts"
-        / "blurball-v1-istanbul"
-        / "blurball_v1.json"
-    )
-    payload = json.loads(artifact.read_text(encoding="utf-8"))
-    values = [TrajectoryPoint(**item) for item in payload["output"]["trajectory"]]
+    fixture = Path(__file__).parent / "fixtures/blurball-istanbul-trajectory.json.gz"
+    with gzip.open(fixture, "rt", encoding="utf-8") as stream:
+        values = [TrajectoryPoint(**item) for item in json.load(stream)]
     calibration = TableCalibration.from_points(
         1920,
         1080,

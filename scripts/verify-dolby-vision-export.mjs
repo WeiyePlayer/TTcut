@@ -3,7 +3,7 @@
 // the scoreboard, and check every output against a real Dolby Vision source.
 //
 // Usage (macOS, from the repo root, after `.vite/` has been built and `.runtime/macos` staged):
-//   node .scratch/dolby-vision-export/verify-electron.mjs \
+//   node scripts/verify-dolby-vision-export.mjs \
 //     --record <history record UUID> --profile <TTcut userData dir> --source <readable source copy>
 // Each option can instead come from TTCUT_DV_RECORD_ID, TTCUT_DV_PROFILE or TTCUT_DV_SOURCE.
 //   --record   id of the history record to copy into the isolated test profile
@@ -33,7 +33,7 @@ const sourceProfile = option('--profile', 'TTCUT_DV_PROFILE');
 const sourceOption = option('--source', 'TTCUT_DV_SOURCE');
 if (!RECORD_ID || !sourceProfile || !sourceOption) {
   console.error([
-    'Usage: node .scratch/dolby-vision-export/verify-electron.mjs --record <history record UUID> --profile <TTcut userData dir> --source <readable source copy>',
+    'Usage: node scripts/verify-dolby-vision-export.mjs --record <history record UUID> --profile <TTcut userData dir> --source <readable source copy>',
     '  (or set TTCUT_DV_RECORD_ID, TTCUT_DV_PROFILE and TTCUT_DV_SOURCE)',
     `Missing: ${[!RECORD_ID && '--record', !sourceProfile && '--profile', !sourceOption && '--source'].filter(Boolean).join(', ')}`,
   ].join('\n'));

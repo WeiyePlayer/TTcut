@@ -6,6 +6,8 @@ dist/
 out/
 output/
 .playwright-cli/
+/.playwright-mcp/
+.DS_Store
 coverage/
 *.log
 *.pyc
@@ -16,12 +18,10 @@ __pycache__/
 .runtime/
 resources/models/
 .tasks/
+/.scratch/
 *.partial.mp4
 .learnings/
-artifacts/dual-ball-ab/
-artifacts/dual-ball-ab-bgr/
-artifacts/dual-ball-ab-refined/
-artifacts/manual-import/
+/artifacts/
 macos/.build/
 macos/.venv/
 macos/.tools/

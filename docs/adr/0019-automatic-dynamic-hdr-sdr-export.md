@@ -29,3 +29,6 @@ Compatibility information is based on Dolby's
 [profile descriptions](https://ott.dolby.com/browser_test_kit/help_files/topics/r_resources.html).
 Tone mapping follows FFmpeg's
 [linear-light requirements](https://ffmpeg.org/ffmpeg-filters.html#tonemap).
+
+See the acceptance records for [HDR export and XML](../investigations/hdr-export-xml-validation-2026-10-28.md)
+and [Dolby Vision export with a read-only source directory](../investigations/dolby-vision-export-validation-2026-11-09.md).
