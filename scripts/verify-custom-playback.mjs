@@ -1,6 +1,6 @@
 // Real Electron/decoded-frame regression using the actual custom page and media protocol.
 // Usage: node scripts/verify-custom-playback.mjs [source] [--baseline | --zoom-only | --razor-only | --original-media] [--preview-only | --export-preview-only]
-// --original-media uses the full untouched source and the production preview service.
+// Omit source to generate a test video. --original-media requires a source and uses it untouched.
 // --reuse-preview=<file> can reuse a previously validated full preview for UI retries.
 import { mkdtemp, realpath, writeFile, readFile, symlink } from 'node:fs/promises';
 import path from 'node:path';
@@ -21,11 +21,19 @@ const exportPreviewOnly = process.argv.includes('--export-preview-only');
 if (exportPreviewOnly && !originalMedia) throw new Error('--export-preview-only requires --original-media');
 const reusePreview = process.argv.find(arg => arg.startsWith('--reuse-preview='))?.slice('--reuse-preview='.length);
 if (reusePreview && !originalMedia) throw new Error('--reuse-preview requires --original-media');
-const source = path.resolve(process.argv.slice(2).find(arg => !arg.startsWith('--')) ?? path.join(root, 'artifacts/dynamic-roi/full_frame_trajectory.mp4'));
+const sourceArgument = process.argv.slice(2).find(arg => !arg.startsWith('--'));
+if (originalMedia && !sourceArgument) throw new Error('--original-media requires a source video path');
+const source = sourceArgument ? path.resolve(sourceArgument) : null;
 const run = await realpath(await mkdtemp(path.join(os.tmpdir(), 'ttcut-playback-')));
 await symlink(path.join(root, 'node_modules'), path.join(run, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
-const media = originalMedia ? source : path.join(run, '真实素材 预览.mp4');
-if (!originalMedia) execFileSync(process.env.FFMPEG_PATH ?? 'ffmpeg', ['-v', 'error', '-i', source, '-t', '30', '-an', '-vf', 'scale=640:-2', '-c:v', 'libx264', '-preset', 'ultrafast', media]);
+const media = originalMedia ? source : path.join(run, '测试素材 预览.mp4');
+if (!originalMedia) {
+ const input = source ? ['-i', source] : ['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30'];
+ execFileSync(process.env.FFMPEG_PATH ?? 'ffmpeg', [
+  '-v', 'error', ...input, '-t', '30', '-an', '-vf', 'scale=640:-2',
+  '-c:v', 'libx264', '-preset', 'ultrafast', media,
+ ]);
+}
 if (originalMedia) {
  // Only component discovery is substituted: probe, FFmpeg execution, duration
  // validation, cache publication and media registration use production code.
