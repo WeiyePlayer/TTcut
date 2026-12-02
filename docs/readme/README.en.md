@@ -1,10 +1,10 @@
-<p align="center"><img src="public/ttcut-icon.png" alt="TTcut" width="88"></p>
+<p align="center"><img src="../../public/ttcut-icon.png" alt="TTcut" width="88"></p>
 
 <h1 align="center">TTcut</h1>
 
 <p align="center">Capture every shot. Leave the rest to TTcut.</p>
 
-<p align="center"><a href="README.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a> · <strong>English</strong></p>
+<p align="center"><a href="../../README.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a> · <strong>English</strong></p>
 
 <p align="center">
   <a href="https://github.com/WeiyePlayer/TTcut/releases/latest">Download for Windows / macOS</a> ·
@@ -12,7 +12,7 @@
   <a href="https://apps.apple.com/us/app/pingduo/id6818115664">iPhone / iPad</a>
 </p>
 
-![TTcut custom editor with a rally list, video preview, scoreboard and timeline](docs/images/readme/desktop-editor-en.png)
+![TTcut custom editor with a rally list, video preview, scoreboard and timeline](../images/readme/desktop-editor-en.png)
 
 <p align="center"><sub>Actual desktop app screenshot with illustrative video footage.</sub></p>
 
@@ -59,15 +59,15 @@ For best results, use a steady camera with the entire table visible. You can cor
 
 ## iPhone and iPad: PingDuo
 
-![Capture every shot. Leave the rest to PingDuo.](docs/images/readme/ios-header-en.png)
+![Capture every shot. Leave the rest to PingDuo.](../images/readme/ios-header-en.png)
 
 For editing on your phone or tablet, try **PingDuo (乒乓拍档)**. Pick a recording from Photos to organize rallies, review matches and create highlights on your device.
 
 <table>
   <tr>
-    <td><img src="docs/images/readme/ios-library-en.png" alt="PingDuo Library with match recordings" width="260"></td>
-    <td><img src="docs/images/readme/ios-hero-en.png" alt="PingDuo Hero feed for browsing rallies" width="260"></td>
-    <td><img src="docs/images/readme/ios-basket-en.png" alt="PingDuo highlight collection with reorder and export controls" width="260"></td>
+    <td><img src="../images/readme/ios-library-en.png" alt="PingDuo Library with match recordings" width="260"></td>
+    <td><img src="../images/readme/ios-hero-en.png" alt="PingDuo Hero feed for browsing rallies" width="260"></td>
+    <td><img src="../images/readme/ios-basket-en.png" alt="PingDuo highlight collection with reorder and export controls" width="260"></td>
   </tr>
 </table>
 
@@ -89,6 +89,6 @@ Each device includes **5 free successful analyses**; failed or cancelled runs do
 
 If TTcut saves you editing time, consider supporting its continued development on Afdian. Every contribution helps keep the app improving. Thank you!
 
-<p align="center"><a href="https://ifdian.net/a/weiye"><img src="docs/images/readme/support-afdian.svg" alt="Support TTcut on Afdian" width="208" height="48"></a></p>
+<p align="center"><a href="https://ifdian.net/a/weiye"><img src="../images/readme/support-afdian.svg" alt="Support TTcut on Afdian" width="208" height="48"></a></p>
 
 <p align="center"><a href="https://ifdian.net/a/weiye">Afdian · weiye</a></p>

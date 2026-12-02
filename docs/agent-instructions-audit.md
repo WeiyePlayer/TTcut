@@ -16,7 +16,7 @@
 | 发现 | 仓库证据 | 本次处理 |
 | --- | --- | --- |
 | 缺少项目级协作入口 | 无仓库指令文件，`.agents/` 为空 | 新增根目录 AGENTS.md，明确推进方式、实现入口和完成条件 |
-| 旧模型描述会误导任务 | `docs/architecture.md` 的 Python Worker 仍写 TrackNet-only；`CONTEXT.md` 的 Ball Model Profile 将 TrackNet 称为 bundled compatibility route | AGENTS.md 明确以当前模型实现与打包校验为核查依据；旧文档正文未在本次改写 |
+| 旧模型描述会误导任务 | `docs/architecture.md` 的 Python Worker 仍写 TrackNet-only；`docs/CONTEXT.md` 的 Ball Model Profile 将 TrackNet 称为 bundled compatibility route | AGENTS.md 明确以当前模型实现与打包校验为核查依据；旧文档正文未在本次改写 |
 | 当前代码与旧模型描述不一致 | `src/main/components.ts` 对本地 TrackNet 检查非打包态及 `TTCUT_ENABLE_LOCAL_TRACKNET=1`；`scripts/verify-model-assets.mjs` 仅允许 table_analyze.pt / blurball_best.pt，并拒绝本地 TrackNet 权重 | 写明桌面 BlurBall 与开发态 TrackNet 的适用范围 |
 | 正式构建入口调用旧 PowerShell | `package.json` 的 make:official 使用 powershell | 给出 PowerShell 7 直接执行现有构建脚本的路径；未更改构建脚本或签名行为 |
 | 检查成本差异较大 | `package.json` 中 test:e2e 会暂存资源并运行 electron-forge package；Vitest、pytest 可定向选择测试 | 按说明、TS/React、Python、跨模块及真实链路区分验证要求 |
