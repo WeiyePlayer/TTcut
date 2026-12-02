@@ -36,4 +36,4 @@
 
 BlurBall 的端到端时间更短，但纯模型前向略慢；差异主要来自两个预测器的解码、预处理和后处理实现，而不是 BlurBall 前向更快。BlurBall 同时给出更多可见帧、落点候选和回合内代理板数；没有人工真值时，这只能说明输出数量不同，不能解释为准确率更高。
 
-机器可读数据见 `blurball-v1-istanbul-ab.json`。完整逐帧原始基准保存在 `artifacts/blurball-v1-istanbul/tracknet_v1.json` 与 `artifacts/blurball-v1-istanbul/blurball_v1.json`。
+机器可读汇总及两种模型的完整逐帧原始输出可分别查阅。[汇总 JSON](blurball-v1-istanbul-ab.json) · [原始输出归档](https://github.com/WeiyePlayer/TTcut/tree/355e2be8cae2be786cecb58d1c602f09a13b8155/artifacts/blurball-v1-istanbul)
