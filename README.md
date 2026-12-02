@@ -4,7 +4,7 @@
 
 <p align="center">尽管记录每一拍，其余交给TTcut</p>
 
-<p align="center"><strong>简体中文</strong> · <a href="README.zh-Hant.md">繁體中文</a> · <a href="README.en.md">English</a></p>
+<p align="center"><strong>简体中文</strong> · <a href="docs/readme/README.zh-Hant.md">繁體中文</a> · <a href="docs/readme/README.en.md">English</a></p>
 
 <p align="center">
   <a href="https://github.com/WeiyePlayer/TTcut/releases/latest">Windows / macOS 下载</a> ·

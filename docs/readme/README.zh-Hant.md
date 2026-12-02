@@ -1,10 +1,10 @@
-<p align="center"><img src="public/ttcut-icon.png" alt="TTcut" width="88"></p>
+<p align="center"><img src="../../public/ttcut-icon.png" alt="TTcut" width="88"></p>
 
 <h1 align="center">TTcut</h1>
 
 <p align="center">儘管記錄每一拍，其餘交給TTcut</p>
 
-<p align="center"><a href="README.md">简体中文</a> · <strong>繁體中文</strong> · <a href="README.en.md">English</a></p>
+<p align="center"><a href="../../README.md">简体中文</a> · <strong>繁體中文</strong> · <a href="README.en.md">English</a></p>
 
 <p align="center">
   <a href="https://github.com/WeiyePlayer/TTcut/releases/latest">Windows / macOS 下載</a> ·
@@ -12,7 +12,7 @@
   <a href="https://apps.apple.com/us/app/pingduo/id6818115664">iPhone / iPad 下載</a>
 </p>
 
-![TTcut 自訂剪輯：回合清單、影片預覽、計分板與時間軸](docs/images/readme/desktop-editor-zh.png)
+![TTcut 自訂剪輯：回合清單、影片預覽、計分板與時間軸](../images/readme/desktop-editor-zh.png)
 
 <p align="center"><sub>桌面版真實應用程式截圖，預覽畫面使用示範素材。</sub></p>
 
@@ -59,15 +59,15 @@ TTcut 是為桌球愛好者打造的影片剪輯工具。匯入比賽影片，�
 
 ## iPhone 與 iPad：乒乓拍檔
 
-![盡管記錄每一拍，其餘交給乒乓拍檔](docs/images/readme/ios-header-zh.png)
+![盡管記錄每一拍，其餘交給乒乓拍檔](../images/readme/ios-header-zh.png)
 
 想在手機或平板上整理比賽，推薦使用 **乒乓拍檔（PingDuo，商店名稱「乒乓拍档」）**。從照片中選擇影片，即可在裝置上整理回合、重看比賽、製作集錦。
 
 <table>
   <tr>
-    <td><img src="docs/images/readme/ios-library-zh.png" alt="乒乓拍檔片庫：管理比賽影片" width="260"></td>
-    <td><img src="docs/images/readme/ios-hero-zh.png" alt="乒乓拍檔英雄頁：滑動瀏覽回合" width="260"></td>
-    <td><img src="docs/images/readme/ios-basket-zh.png" alt="乒乓拍檔集錦：調整回合順序並匯出" width="260"></td>
+    <td><img src="../images/readme/ios-library-zh.png" alt="乒乓拍檔片庫：管理比賽影片" width="260"></td>
+    <td><img src="../images/readme/ios-hero-zh.png" alt="乒乓拍檔英雄頁：滑動瀏覽回合" width="260"></td>
+    <td><img src="../images/readme/ios-basket-zh.png" alt="乒乓拍檔集錦：調整回合順序並匯出" width="260"></td>
   </tr>
 </table>
 
@@ -89,6 +89,6 @@ TTcut 是為桌球愛好者打造的影片剪輯工具。匯入比賽影片，�
 
 如果 TTcut 幫你省下了剪輯時間，歡迎透過愛發電支持作者，讓這個小工具持續改進。每一份支持，都是繼續維護和改進的動力。謝謝！
 
-<p align="center"><a href="https://ifdian.net/a/weiye"><img src="docs/images/readme/support-afdian.svg" alt="在愛發電支持 TTcut" width="208" height="48"></a></p>
+<p align="center"><a href="https://ifdian.net/a/weiye"><img src="../images/readme/support-afdian.svg" alt="在愛發電支持 TTcut" width="208" height="48"></a></p>
 
 <p align="center"><a href="https://ifdian.net/a/weiye">愛發電 · weiye</a></p>
