@@ -21,7 +21,7 @@
 - `src/main/` 管理原生能力、任务及子进程；`src/preload/` 暴露受限 IPC；`src/renderer/` 管理 React 界面；`src/shared/` 定义共享契约；`src/domain/` 放纯领域逻辑；`worker/ttcut_worker/` 执行 Python 分析。
 - 变更跨进程字段时检查 `src/shared/contracts.ts`、调用方、Python 请求解析及相关测试。界面不得绕过 Main 的输入校验直接操作本地文件或进程。
 - 桌面随包球检测模型是 BlurBall；TrackNet 是开发态显式启用的本地测试路径。核查 `src/main/components.ts`、`src/main/analysis.ts` 和 `scripts/verify-model-assets.mjs`，不要套用 Android 项目的模型约定。
-- `CONTEXT.md` 可用于查领域术语，`docs/architecture.md` 和 `docs/adr/` 可用于查设计背景；其中模型描述存在历史残留，涉及模型时必须核查上述实现。
+- `docs/CONTEXT.md` 可用于查领域术语，`docs/architecture.md` 和 `docs/adr/` 可用于查设计背景；其中模型描述存在历史残留，涉及模型时必须核查上述实现。
 
 ## Windows 命令
 

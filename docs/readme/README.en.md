@@ -1,8 +1,8 @@
 # TTcut
 
-<p align="center"><img src="public/ttcut-icon.png" alt="TTcut icon" width="160"></p>
+<p align="center"><img src="../../public/ttcut-icon.png" alt="TTcut icon" width="160"></p>
 
-[简体中文](README.md) | **English**
+[简体中文](../../README.md) | **English**
 
 TTcut is a local automatic table-tennis video cutter for players and enthusiasts. It locates the ball, organizes valid rallies with the selected recognition method, then exports edited clips using the selected cutting mode.
 
@@ -25,7 +25,7 @@ TTcut detects an NVIDIA GPU automatically and falls back to CPU if accelerated s
 - Frames respect rotation, tone-map HDR for preview and prioritize the latest request.
 - macOS updates the shared calibration UI while retaining compatible video previews.
 
-See the [v1.3.12 release notes](docs/release-notes-v1.3.12.en.md) for the complete details.
+See the [v1.3.12 release notes](../release-notes-v1.3.12.en.md) for the complete details.
 
 ## Contact the author on WeChat: m2924931661
 
@@ -42,7 +42,7 @@ Feedback, bug reports, and feature suggestions are welcome.
 - Confirm that the points do not overlap or cross the frame boundary and form a sufficiently large convex quadrilateral, then start analysis.
 - During calibration or mode selection, use Back in the top-left title bar to choose another video.
 
-![Four-corner table calibration](docs/images/calibration.png)
+![Four-corner table calibration](../images/calibration.png)
 
 ### 2. Wait for local analysis
 
@@ -54,7 +54,7 @@ The analysis page reports real processing progress. A running task can be cancel
 - **Highlights**: filter by the bounce-based count with Bounce events, or by duration tiers with Continuous motion.
 - **Custom**: open the dedicated timeline to select rallies individually, preview each clip, and adjust its start and end boundaries. You can also create or delete rally clips manually and choose combined MP4, independent MP4, or Premiere-importable FCP7 XML output.
 
-![Choose a cutting mode](docs/images/cutting-modes.png)
+![Choose a cutting mode](../images/cutting-modes.png)
 
 ### 4. Set boundaries and export
 
@@ -124,7 +124,7 @@ npm run make:official
 
 `npm run make` creates the current version's local unsigned installer and update metadata; it does not change the version or upload a Release. `npm run make:official` applies the official signing and release-verification gates.
 
-Videos, model weights, and runtime resources required by the real end-to-end workflow are not distributed with the repository and must be supplied as verified local files on the test machine. The 125%, 150%, and 200% layout cases provide automated DPI regression coverage on the current machine; they are not cross-version Windows certification. Startup and pre-task checks determine system, architecture, and runtime-resource compatibility. See the [Windows compatibility policy](docs/windows-compatibility.md).
+Videos, model weights, and runtime resources required by the real end-to-end workflow are not distributed with the repository and must be supplied as verified local files on the test machine. The 125%, 150%, and 200% layout cases provide automated DPI regression coverage on the current machine; they are not cross-version Windows certification. Startup and pre-task checks determine system, architecture, and runtime-resource compatibility. See the [Windows compatibility policy](../windows-compatibility.md).
 
 ## Known limitations
 
@@ -132,7 +132,7 @@ Videos, model weights, and runtime resources required by the real end-to-end wor
 - The displayed bounce count is a landing-event proxy, not a ground-truth paddle-hit count. Continuous-motion highlights still use duration tiers; custom cutting displays and filters bounce counts only when a new analysis includes that metadata.
 - Windows x64 remains the primary build. Removing the Windows build-number gate does not guarantee that older Windows versions, x86 systems, or ARM64 systems can run every required dependency.
 
-More implementation and release documentation is available under [`docs`](docs).
+More implementation and release documentation is available under [`docs`](..).
 
 ## Support the project
 
