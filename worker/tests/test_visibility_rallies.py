@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import json
 from pathlib import Path
 
@@ -189,9 +190,9 @@ def test_distant_fragments_do_not_bridge_the_same_occlusion() -> None:
 
 
 def test_istanbul_tracked_trajectory_records_candidate_and_filtered_counts() -> None:
-    artifact = Path(__file__).resolve().parents[2] / "artifacts" / "blurball-v1-istanbul" / "blurball_v1.json"
-    payload = json.loads(artifact.read_text(encoding="utf-8"))
-    points = [TrajectoryPoint(**item) for item in payload["output"]["trajectory"]]
+    fixture = Path(__file__).parent / "fixtures/blurball-istanbul-trajectory.json.gz"
+    with gzip.open(fixture, "rt", encoding="utf-8") as stream:
+        points = [TrajectoryPoint(**item) for item in json.load(stream)]
     rallies = continuous_visibility_rallies(points, 60.0)
     durations = [rally.end_time - rally.start_time for rally in rallies]
 

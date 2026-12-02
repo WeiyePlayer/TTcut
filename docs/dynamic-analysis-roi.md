@@ -66,13 +66,13 @@ resolution sweep below.
 
 ## Annotated videos
 
-Both diagnostic videos use the original `1920x1080`, `60 FPS`, `20,131`-frame
-source timeline and retain the source audio:
+The diagnostic videos use the original `1920x1080`, `60 FPS`, `20,131`-frame
+timeline and retain the source audio. The archive contains the full-frame and
+dynamic ROI trajectory videos, the two additional sweep videos, and their
+preview images. [Archived ROI media](https://github.com/WeiyePlayer/TTcut/tree/9b677be09771d9868f52ab34daa0640de3b679c9/artifacts)
 
-- `artifacts/dynamic-roi/full_frame_trajectory.mp4` — full-frame baseline ball
-  points and continuous-only trajectory segments.
-- `artifacts/dynamic-roi/dynamic_roi_trajectory.mp4` — dynamic ROI ball points,
-  continuous-only trajectory segments, and the ROI outer bounding box.
+See the [baseline metrics](benchmarks/dynamic-roi/metrics.json) and the
+[conservative comparison metrics](benchmarks/dynamic-roi/conservative-metrics.json).
 
 ## ROI resolution sweep
 
@@ -94,4 +94,4 @@ only 13 visible frames and kept 38 rally groups, while its median source-point
 difference from `224x128` was 1.41 px and its 95th percentile was 4.24 px.
 These are comparison results, not an accuracy guarantee.
 
-The sweep report is `artifacts/dynamic-roi/resolution_comparison.json`.
+See the [resolution sweep report](benchmarks/dynamic-roi/resolution_comparison.json).

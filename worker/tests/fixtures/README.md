@@ -3,6 +3,8 @@
 These gzip JSON files contain detector coordinates and timestamps, not video frames.
 Production code never loads the fixtures or the reference XML.
 
+- `blurball-istanbul-trajectory.json.gz` contains all 20,131 trajectory entries from the BlurBall v1 Istanbul A/B run. Both rally filters replay these entries. See the [benchmark and archived raw output](../../../docs/benchmarks/blurball-v1-istanbul-ab.md).
+
 - `visibility-mmexport-corrections.json.gz`: full 35,485-frame detector output that reproduces the user's 96-rally analysis of `mmexport1785752902707.mp4`. User annotations identify the missing exchange, six merged pairs, four invalid candidates, and the passing prefix of original rally 66. The 99 reference cores combine those visually reviewed corrections with retained baseline intervals; they are not independent frame-by-frame labels for the entire video. Tests require separate complete core coverage, exclude annotated passes after default 2.5-second pre-roll / 1-second post-roll, and preserve 84 unreported raw intervals. Replaying this fixture is regression evidence, not three fresh inference runs.
 
 - `visibility-stability-c51.json.gz`: deterministic CUDA detector output using the stabilized source-grid crop, three actual manual calibrations, the earlier 40 rally cores and exported XML intervals, and the newly reported mixed pass/serve candidate. Tests require one-to-one complete core coverage, identical boundaries for the two latest calibrations, and stable crop coordinates. The oldest calibration can still retain one extra candidate; the fixture does not label that as an exact-count success. Full repeatability is additionally checked by three fresh packaged runs, not by replaying this fixture.
