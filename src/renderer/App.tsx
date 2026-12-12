@@ -741,6 +741,28 @@ export function App() {
                 <h2>{t.scoreboardStyle}</h2>
                 <ScoreboardStyleSelector value={settings.scoreboard_style ?? 'classic'} onChange={scoreboard_style => void saveRolls({ scoreboard_style })} translations={t} />
               </article>
+              {isMac && (
+                <article className="card hardware-settings" aria-label={t.hardwareAcceleration}>
+                  <h2>{t.hardwareAcceleration}</h2>
+                  {([
+                    ['mac_hardware_decode', t.hardwareDecode, t.hardwareDecodeDetail],
+                    ['mac_hardware_encode', t.hardwareEncode, t.hardwareEncodeDetail],
+                  ] as const).map(([key, title, detail]) => (
+                    <div className="setting-card" key={key}>
+                      <div><strong>{title}</strong><p>{detail}</p></div>
+                      <GlassRadioGroup
+                        ariaLabel={title}
+                        className="compact"
+                        idPrefix={key}
+                        name={key}
+                        onChange={(enabled) => void saveRolls({ [key]: enabled })}
+                        options={[{ value: false, label: t.off }, { value: true, label: t.on }] as const}
+                        value={settings[key] ?? false}
+                      />
+                    </div>
+                  ))}
+                </article>
+              )}
               <article className="card setting-card">
                 <div>
                   <h2>{t.normalizeVariableFrameRate}</h2>
@@ -803,7 +825,7 @@ export function App() {
               <article className="card components-card">
                 <h2>{t.components}</h2>
                 <div className="component-row"><div><strong>{t.analysisComponent}</strong><span>{bootstrap?.components.analysis.version ?? (bootstrap?.components.analysis.available ? t.available : bootstrap ? t.unavailable : '—')}</span>{bootstrap?.components.analysis.path && <span>{t.componentPath}: {bootstrap.components.analysis.path}</span>}</div><span className={`status ${bootstrap?.components.analysis.available ? 'ok' : ''}`}>{bootstrap?.components.analysis.available ? t.available : bootstrap ? t.unavailable : '—'}</span></div>
-                <div className="component-row"><div><strong>{t.mediaComponent}</strong><span>{bootstrap?.components.media.version ?? (bootstrap?.components.media.available ? t.available : bootstrap ? t.unavailable : '—')}</span>{bootstrap?.components.media.available && <span>{t.activeEncoder}: {isMac ? 'x264 / x265' : bootstrap.components.media.active_encoder === 'libx264' ? t.x264 : t.openh264}</span>}{bootstrap?.components.media.path && <span>{t.componentPath}: {bootstrap.components.media.path}</span>}</div><span className={`status ${bootstrap?.components.media.available ? 'ok' : ''}`}>{bootstrap?.components.media.available ? t.available : bootstrap ? t.unavailable : '—'}</span></div>
+                <div className="component-row"><div><strong>{t.mediaComponent}</strong><span>{bootstrap?.components.media.version ?? (bootstrap?.components.media.available ? t.available : bootstrap ? t.unavailable : '—')}</span>{bootstrap?.components.media.available && <span>{t.activeEncoder}: {isMac ? (settings.mac_hardware_encode ? t.preferVideoToolbox : 'x264 / x265') : bootstrap.components.media.active_encoder === 'libx264' ? t.x264 : t.openh264}</span>}{bootstrap?.components.media.path && <span>{t.componentPath}: {bootstrap.components.media.path}</span>}</div><span className={`status ${bootstrap?.components.media.available ? 'ok' : ''}`}>{bootstrap?.components.media.available ? t.available : bootstrap ? t.unavailable : '—'}</span></div>
                 <div className="component-row"><div><strong>{t.acceleration}</strong><span>{isMac ? 'Core ML · CPU / GPU' : bootstrap?.components.analysis.acceleration === 'directml' ? 'DirectML · GPU / CPU' : bootstrap?.components.analysis.acceleration === 'cpu' ? t.cpu : t.unavailable}</span></div></div>
               </article>
               <article className="card setup-card">

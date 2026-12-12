@@ -1,7 +1,7 @@
 import type { CutGroup, VideoMetadata } from '../shared/contracts';
 import type { MediaEncoder } from './components';
 import { buildColorSetParams, outputPixelFormat, selectMediaEncoder, videoEncodingOptions } from './media-plan';
-import { assertMediaFidelity, mediaFidelity } from '../domain/media-fidelity';
+import { assertMediaFidelity, mediaFidelity, outputVideoCodec } from '../domain/media-fidelity';
 
 function validRate(value: string | null | undefined): boolean {
   if (!value || !/^\d+\/\d+$/.test(value)) return false;
@@ -59,26 +59,37 @@ export function batchSegmentDuration(group: CutGroup, output: VideoMetadata): nu
   return Math.max(1, Math.round((group.end - group.start) * output.fps)) / output.fps;
 }
 
+// FFmpeg normalizes orientation and pixel layout before encoding each batch segment.
+export function supportsBatchVideoToolbox(video: VideoMetadata): boolean {
+  const { hdr, bit_depth, chroma } = mediaFidelity(video);
+  if (chroma !== '420') return false;
+  if (bit_depth === 8) return hdr === 'sdr';
+  return bit_depth === 10 && outputVideoCodec(video) === 'hevc'
+    && (hdr === 'sdr' || hdr === 'hdr10');
+}
+
 export function buildBatchSegmentArgs(
   input: VideoMetadata,
   output: VideoMetadata,
   group: CutGroup,
   destination: string,
   encoder: MediaEncoder,
+  videoToolbox = false,
 ): string[] {
   assertBatchFidelity(input, output);
   const duration = batchSegmentDuration(group, output);
   const rateNumerator = Number(output.nominal_fps_ratio!.split('/')[0]);
   const trackTimescale = rateNumerator * Math.max(1, Math.ceil(1000 / rateNumerator));
   const args = [
-    '-hide_banner', '-y', '-autorotate', '-ss', group.start.toFixed(6),
+    '-hide_banner', ...(videoToolbox ? ['-v', 'error'] : []), '-y', '-autorotate', '-ss', group.start.toFixed(6),
     '-t', (group.end - group.start).toFixed(6), '-i', input.path,
   ];
   const hasAudio = output.audio_codec !== null;
   if (hasAudio && input.audio_codec === null) {
     args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
   }
-  const pixelFormat = outputPixelFormat(output, encoder);
+  const main10 = videoToolbox && mediaFidelity(output).bit_depth === 10;
+  const pixelFormat = videoToolbox ? (main10 ? 'p010le' : 'yuv420p') : outputPixelFormat(output, encoder);
   const colorParams = buildColorSetParams(output);
   const videoFilters = [
     'setpts=PTS-STARTPTS',
@@ -100,7 +111,12 @@ export function buildBatchSegmentArgs(
   args.push('-filter_complex', filters.join(';'), '-map', '[vout]');
   if (hasAudio) args.push('-map', '[aout]', '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-b:a', '192000');
   args.push(
-    ...videoEncodingOptions(output, encoder), '-pix_fmt', pixelFormat,
+    ...(videoToolbox
+      ? ['-c:v', outputVideoCodec(output) + '_videotoolbox', '-allow_sw', '0', '-q:v', '75',
+        ...(main10 ? ['-profile:v', 'main10'] : []),
+        ...(outputVideoCodec(output) === 'hevc' ? ['-tag:v', 'hvc1'] : [])]
+      : videoEncodingOptions(output, encoder)),
+    '-pix_fmt', pixelFormat,
     '-fps_mode:v', 'cfr', '-r', output.nominal_fps_ratio!, '-video_track_timescale', String(trackTimescale),
     '-map_metadata', '-1', '-metadata:s:v:0', 'rotate=0', '-sn', '-dn',
     '-t', duration.toFixed(9), '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats',
@@ -108,7 +124,7 @@ export function buildBatchSegmentArgs(
   for (const [flag, value] of [['-color_range', output.color_range], ['-colorspace', output.color_space], ['-color_trc', output.color_transfer], ['-color_primaries', output.color_primaries]]) {
     if (value && value !== 'unknown') args.push(flag!, value);
   }
-  if (selectMediaEncoder(output, encoder) !== 'libopenh264') args.push('-bf', '0');
+  if (videoToolbox || selectMediaEncoder(output, encoder) !== 'libopenh264') args.push('-bf', '0');
   args.push(destination);
   return args;
 }

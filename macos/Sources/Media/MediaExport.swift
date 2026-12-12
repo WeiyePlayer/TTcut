@@ -41,19 +41,26 @@ public struct MediaExporter: Sendable {
     }
     return "yuv\(video.chroma)p" + (video.bitDepth == 10 ? "10le" : "")
   }
-  public static func encoding(_ video: VideoInfo) throws -> [String] {
+  public static func encoding(_ video: VideoInfo, videoToolbox: Bool = false) throws -> [String] {
     try video.validateHDRExport()
-    var args = [
-      "-c:v", video.encoder, "-preset", "veryfast", "-crf", "18", "-pix_fmt",
-      try pixelFormat(video),
-    ]
+    // VideoToolbox uses a 0–100 quality scale. Avoid frame reordering across VFR cuts.
+    var args = videoToolbox
+      ? ["-c:v", video.outputCodec + "_videotoolbox", "-allow_sw", "0", "-q:v", "75", "-bf", "0"]
+      : ["-c:v", video.encoder, "-preset", "veryfast", "-crf", "18"]
+    if videoToolbox && video.bitDepth == 10 {
+      args += ["-pix_fmt", "p010le", "-profile:v", "main10"]
+    } else {
+      args += ["-pix_fmt", try pixelFormat(video)]
+    }
     for (flag, value) in [
       ("-color_range", video.colorRange), ("-color_primaries", video.colorPrimaries),
       ("-color_trc", video.colorTransfer), ("-colorspace", video.colorSpace),
     ] {
       if let value { args += [flag, value] }
     }
-    if video.encoder == "libx265" {
+    if videoToolbox {
+      if video.outputCodec == "hevc" { args += ["-tag:v", "hvc1"] }
+    } else if video.encoder == "libx265" {
       var options = ["log-level=error", "repeat-headers=1", "fps=" + video.frameRate]
       if video.hdr == .hdr10 { options += ["hdr10=1"] }
       if let display = video.masteringDisplay { options += ["master-display=" + display] }
@@ -169,7 +176,7 @@ public struct MediaExporter: Sendable {
   }
   public func encode(
     video: VideoInfo, ranges: [CutRange], destination: URL, normalizeFPS: Bool = false,
-    disableBFrames: Bool = false,
+    disableBFrames: Bool = false, videoToolbox: Bool = false,
     seekStart: Double? = nil,
     scoreboards: [ScoreboardOverlay]? = nil,
     colorPlan: ExportColorPlan? = nil,
@@ -194,14 +201,14 @@ public struct MediaExporter: Sendable {
     // x265's reorder delay can produce an invalid DTS when fewer than five frames are flushed.
     // Keep the same choice for every independently encoded segment in a concatenated output.
     let shortHEVC =
-      encodingVideo.encoder == "libx265"
+      !videoToolbox && encodingVideo.encoder == "libx265"
       && (disableBFrames || ranges.reduce(0) { $0 + $1.duration } * video.fps < 5)
     let overlayInputs = scoreboards?.flatMap { ["-loop", "1", "-i", $0.imagePath] } ?? []
     let duration = ranges.reduce(0) { $0 + $1.duration }
     let packetDuration = "setts=pts=PTS:dts=DTS:duration='max(1,min(DURATION,ceil(\(Self.decimal(duration))/TB)-PTS))'"
     let args =
       Self.inputArguments(video, seekStart: seekStart) + overlayInputs + ["-filter_complex", graph] + maps
-      + (try Self.encoding(encodingVideo)) + (shortHEVC ? ["-bf", "0"] : []) + ["-bsf:v", packetDuration, destination.path]
+      + (try Self.encoding(encodingVideo, videoToolbox: videoToolbox)) + (shortHEVC ? ["-bf", "0"] : []) + ["-bsf:v", packetDuration, destination.path]
     do {
       let result = try await run(args, duration: duration, progress: progress)
       if colorPlan?.toneMapTransfer != nil, video.videoCodec == "hevc", (seekStart ?? 0) > 0,
@@ -288,6 +295,7 @@ public struct MediaExporter: Sendable {
   }
   public func merged(
     video: VideoInfo, ranges: [CutRange], destination: URL, strategy: ExportStrategy,
+    hardwareEncode: Bool = false,
     scoreboards: [ScoreboardOverlay]? = nil,
     progress: @escaping @Sendable (Double) -> Void = { _ in }
   ) async throws {
@@ -316,11 +324,49 @@ public struct MediaExporter: Sendable {
         }
       }
     }
+    func exportPass(videoToolbox: Bool) async throws {
+      try await transcode(
+        video: video, ranges: ranges, destination: destination, strategy: strategy,
+        videoToolbox: videoToolbox, scoreboards: scoreboards, colorPlan: colorPlan,
+        duration: duration, progress: progress)
+    }
+    if hardwareEncode && colorPlan.toneMapTransfer == nil && colorPlan.target.canAttemptHardwareEncode {
+      do {
+        FileHandle.standardError.write(Data("TTcut encode: \(video.outputCodec)_videotoolbox\n".utf8))
+        try await exportPass(videoToolbox: true)
+        return
+      } catch let error as TTError where Self.canRetryInSoftware(error) {
+        try Task.checkCancellation()
+        // Restart all segments together. Mixing encoder parameter sets breaks stream copy concatenation.
+        FileHandle.standardError.write(Data("TTcut hardware encode: \(error.message). retry in software\n".utf8))
+        if FileManager.default.fileExists(atPath: destination.path) {
+          try FileManager.default.removeItem(at: destination)
+        }
+      }
+    }
+    try await exportPass(videoToolbox: false)
+  }
+  private static func canRetryInSoftware(_ error: TTError) -> Bool {
+    switch error.code {
+    case "PROCESS_FAILED":
+      return error.message.localizedCaseInsensitiveContains("videotoolbox")
+    case "EXPORT_VALIDATION_FAILED", "EXPORT_SAR_MISMATCH", "EXPORT_COLOR_METADATA_LOST", "EXPORT_AV_SYNC_FAILED":
+      return true
+    default:
+      return false
+    }
+  }
+  private func transcode(
+    video: VideoInfo, ranges: [CutRange], destination: URL, strategy: ExportStrategy,
+    videoToolbox: Bool, scoreboards: [ScoreboardOverlay]?, colorPlan: ExportColorPlan,
+    duration: Double, progress: @escaping @Sendable (Double) -> Void
+  ) async throws {
     if strategy == .compatible {
-      try await encode(video: video, ranges: ranges, destination: destination, scoreboards: scoreboards, colorPlan: colorPlan, progress: progress)
+      try await encode(video: video, ranges: ranges, destination: destination, videoToolbox: videoToolbox,
+        scoreboards: scoreboards, colorPlan: colorPlan, progress: progress)
     } else if ranges.count == 1 {
       try await encode(
-        video: video, ranges: ranges, destination: destination, seekStart: ranges[0].start, scoreboards: scoreboards, colorPlan: colorPlan,
+        video: video, ranges: ranges, destination: destination, videoToolbox: videoToolbox, seekStart: ranges[0].start, scoreboards: scoreboards, colorPlan: colorPlan,
         progress: progress)
     } else {
       let work = destination.deletingLastPathComponent().appendingPathComponent(
@@ -333,7 +379,7 @@ public struct MediaExporter: Sendable {
         try Task.checkCancellation()
         let segment = work.appendingPathComponent("\(index).mp4")
         try await encode(
-          video: video, ranges: [range], destination: segment, disableBFrames: shortSegment,
+          video: video, ranges: [range], destination: segment, disableBFrames: shortSegment, videoToolbox: videoToolbox,
           seekStart: range.start, scoreboards: scoreboards.map { [$0[index]] }, colorPlan: colorPlan
         ) { part in
           progress((Double(index) + part) / Double(ranges.count + 1))

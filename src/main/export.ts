@@ -1,4 +1,5 @@
 import { renderMacMedia } from './macos/client';
+import { loadSettings } from './settings';
 import { access, mkdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -798,6 +799,7 @@ async function executeExport(
   output: string,
   partial: string,
   duration: number,
+  hardwareEncode: boolean,
   scoreboards?: readonly ScoreboardRender[],
 ): Promise<void> {
   let analysis = record.analysis;
@@ -830,7 +832,7 @@ async function executeExport(
     ownsPartial = true;
     await logLine(taskId, 'INFO', `Export target: ${output}`);
     await logLine(taskId, 'INFO', 'Export strategy: fast segmented');
-    await logLine(taskId, 'INFO', `Selected media encoder: ${selectMediaEncoder(exportColorPlan(analysis.video).target, components.mediaEncoder)}`);
+    if (process.platform !== 'darwin') await logLine(taskId, 'INFO', `Selected media encoder: ${selectMediaEncoder(exportColorPlan(analysis.video).target, components.mediaEncoder)}`);
     const highResolution = analysis.video.width > 4096 || analysis.video.height > 2160;
     const colorPlan = exportColorPlan(analysis.video);
     await mkdir(tempDirectory, { recursive: true });
@@ -838,7 +840,7 @@ async function executeExport(
     const requestedBudget = assessExportDuration(duration, duration, groups.length, analysis.video);
     await logExportTiming(taskId, 'Export timing budget (fast segmented)', requestedBudget, analysis.video);
     if (process.platform === 'darwin') {
-      const rendered = await renderMacMedia(taskId, 'export', analysis.video.path, partial, groups, (percent) => send(window, { type: 'progress', data: { taskId, kind: 'export', stage: 'cutting', percent } }), scoreboardAssets);
+      const rendered = await renderMacMedia(taskId, 'export', analysis.video.path, partial, groups, (percent) => send(window, { type: 'progress', data: { taskId, kind: 'export', stage: 'cutting', percent } }), { scoreboards: scoreboardAssets, hardwareEncode });
       if (!rendered) throw new Error('EXPORT_INVALID');
       finalMetadata = rendered;
       finalTiming = assessExportDuration(rendered.duration_seconds, duration, groups.length, analysis.video);
@@ -1150,6 +1152,7 @@ async function executeCustomArtifactExport(
   segments: readonly ValidatedCustomExportSegment[],
   outputDirectory: string,
   components: { ffmpeg: string; ffprobe: string; mediaEncoder: MediaEncoder } | null,
+  hardwareEncode: boolean,
   scoreboards?: readonly ScoreboardRender[],
   mediaFailure?: unknown,
 ): Promise<void> {
@@ -1297,7 +1300,9 @@ async function executeCustomArtifactExport(
           await getHistoryStore().assertExportSource(record);
           let outputMetadata: VideoMetadata | null;
           if (process.platform === 'darwin') {
-            outputMetadata = await renderMacMedia(taskId, 'export', video.path, partialPath, [segment], undefined, scoreboardAssets ? [scoreboardAssets[offset]!] : undefined);
+            outputMetadata = await renderMacMedia(taskId, 'export', video.path, partialPath, [segment], undefined, {
+              scoreboards: scoreboardAssets ? [scoreboardAssets[offset]!] : undefined, hardwareEncode,
+            });
           } else {
           const seekStart = selectSeekStart(segment.start, keyframes);
           const validation = await encodeExportSegment(window, taskId, components, {
@@ -1432,6 +1437,8 @@ export async function startExport(window: BrowserWindow, rawRequest: ExportReque
   if (!groups.length) throw new Error('NO_RALLIES');
   if (artifactExport && (!customSegments || outputs.combinedVideo)) throw new Error('INVALID_EXPORT_OUTPUTS');
   const needsMedia = outputs.combinedVideo || outputs.rallyVideos;
+  const hardwareEncode = needsMedia && process.platform === 'darwin'
+    && (await loadSettings()).mac_hardware_encode === true;
   let mediaFailure: unknown;
   const components = needsMedia ? await resolveUsableMediaComponents().catch((error: unknown) => {
     if (!artifactExport) throw error;
@@ -1457,6 +1464,7 @@ export async function startExport(window: BrowserWindow, rawRequest: ExportReque
         mediaAvailable && components?.ffmpeg && components.ffprobe && components.mediaEncoder !== 'unavailable'
           ? { ffmpeg: components.ffmpeg, ffprobe: components.ffprobe, mediaEncoder: components.mediaEncoder }
           : null,
+        hardwareEncode,
         scoreboards,
         mediaFailure,
       );
@@ -1479,6 +1487,6 @@ export async function startExport(window: BrowserWindow, rawRequest: ExportReque
   const partial = path.join(path.dirname(output), `.${path.basename(output, '.mp4')}.${taskId}.partial.mp4`);
   const duration = expectedOutputDuration(groups);
   beginTrackedTask(taskId);
-  void executeExport(window, taskId, request, record, mediaComponents, groups, output, partial, duration, scoreboards);
+  void executeExport(window, taskId, request, record, mediaComponents, groups, output, partial, duration, hardwareEncode, scoreboards);
   return taskId;
 }

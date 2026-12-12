@@ -82,6 +82,21 @@ public struct VideoInfo: Codable, Equatable, Sendable {
   public var url: URL { URL(fileURLWithPath: path) }
   public var name: String { url.lastPathComponent }
   public var hasAudio: Bool { audioCodec != nil }
+  // The reader rotates decoded frames and converts their reported color space after mapping.
+  public var canAttemptHardwareDecode: Bool {
+    guard rotation % 90 == 0, chroma == "420", hdr != .dolbyVision, hdr != .hdr10Plus else { return false }
+    switch (videoCodec, bitDepth) {
+    case ("h264", 8), ("hevc", 8): return ["yuv420p", "yuvj420p", "nv12"].contains(pixelFormat)
+    case ("hevc", 10): return ["yuv420p10le", "p010le"].contains(pixelFormat)
+    default: return false
+    }
+  }
+  public var canAttemptHardwareEncode: Bool {
+    guard chroma == "420" else { return false }
+    if bitDepth == 8 { return hdr == .sdr }
+    // VideoToolbox can insert Dolby Vision RPU metadata into an HLG-only stream.
+    return bitDepth == 10 && outputCodec == "hevc" && (hdr == .sdr || hdr == .hdr10)
+  }
   public var outputCodec: String { hdr != .sdr || videoCodec == "hevc" ? "hevc" : "h264" }
   public var encoder: String { outputCodec == "hevc" ? "libx265" : "libx264" }
   public var timingQuantum: Double {
@@ -238,6 +253,7 @@ public struct AnalysisRequest: Codable, Sendable {
   public var confidence = 0.7
   public var stage1Confidence = 0.3
   public var stage2Confidence = 0.7
+  public var hardwareDecode: Bool?
   public var rallyRecognitionMethod: RallyRecognitionMethod?
   public var modelsDirectory: String
   public init(taskID: String, operation: String, video: VideoInfo, modelsDirectory: String) {

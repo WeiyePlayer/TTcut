@@ -941,6 +941,8 @@ export const appSettingsSchema = z.object({
   pre_roll_seconds: z.union(PRE_ROLL_VALUES.map((value) => z.literal(value))),
   post_roll_seconds: z.union(POST_ROLL_VALUES.map((value) => z.literal(value))),
   normalize_variable_frame_rate: z.boolean().default(false),
+  mac_hardware_decode: z.boolean().optional(),
+  mac_hardware_encode: z.boolean().optional(),
   scoreboard_style: scoreboardStyleSchema.optional(),
 }).strict();
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { batchOutputProfile, batchSegmentDuration, buildBatchSegmentArgs } from '../src/main/batch-media-plan';
+import { batchOutputProfile, batchSegmentDuration, buildBatchSegmentArgs, supportsBatchVideoToolbox } from '../src/main/batch-media-plan';
 import type { CutGroup, VideoMetadata } from '../src/shared/contracts';
 
 const video: VideoMetadata = {
@@ -10,6 +10,17 @@ const video: VideoMetadata = {
 const group: CutGroup = { start: 1.123, end: 4.567, rawStart: 2, rawEnd: 3, rallyIds: ['rally_001'] };
 
 describe('merged video encoding plan', () => {
+  it('keeps ten-bit HEVC output in Main10 and excludes HLG from hardware encoding', () => {
+    const input = { ...video, video_codec: 'hevc', pixel_format: 'yuv420p10le', color_transfer: 'smpte2084' };
+    const profile = batchOutputProfile(input, false);
+    expect(supportsBatchVideoToolbox(profile)).toBe(true);
+    expect(supportsBatchVideoToolbox({ ...input, color_transfer: 'arib-std-b67' })).toBe(false);
+    const args = buildBatchSegmentArgs(input, profile, group, 'out.mp4', 'libx264', true);
+    expect(args[args.indexOf('-c:v') + 1]).toBe('hevc_videotoolbox');
+    expect(args[args.indexOf('-pix_fmt') + 1]).toBe('p010le');
+    expect(args[args.indexOf('-profile:v') + 1]).toBe('main10');
+  });
+
   it('uses the nominal rational frame rate, then the average, without mutating the input', () => {
     const output = batchOutputProfile(video, true);
     expect(output.fps).toBeCloseTo(30000 / 1001, 8);

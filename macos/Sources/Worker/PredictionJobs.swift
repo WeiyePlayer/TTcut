@@ -19,8 +19,8 @@ final class PredictionJobs: @unchecked Sendable {
   private var finished = false
   private var failure: Error?
 
-  init(video: VideoInfo, roi: AnalysisROI, intervals: [CutRange]?) throws {
-    let decoder = try Decoder(video)
+  init(video: VideoInfo, roi: AnalysisROI, intervals: [CutRange]?, videoToolbox: Bool) throws {
+    let decoder = try Decoder(video, videoToolbox: videoToolbox)
     DispatchQueue(label: "ttcut.fp16.decode", qos: .userInitiated).async {
       defer {
         self.condition.lock()

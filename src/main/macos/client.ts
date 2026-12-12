@@ -83,12 +83,12 @@ export async function probeMacVideo(sourcePath: string, signal?: AbortSignal): P
     throw error;
   }
 }
-export async function renderMacMedia(taskId: string, operation: 'export' | 'normalize' | 'preview' | 'cover', sourcePath: string, destination: string, ranges: readonly { start: number; end: number }[] = [], onProgress: (percent: number) => void = () => {}, scoreboards?: readonly ScoreboardAsset[]): Promise<VideoMetadata | null> {
+export async function renderMacMedia(taskId: string, operation: 'export' | 'normalize' | 'preview' | 'cover', sourcePath: string, destination: string, ranges: readonly { start: number; end: number }[] = [], onProgress: (percent: number) => void = () => {}, options?: { scoreboards?: readonly ScoreboardAsset[] | undefined; hardwareEncode: boolean }): Promise<VideoMetadata | null> {
   await mkdir(path.dirname(destination), { recursive: true });
   const staging = await mkdtemp(path.join(path.dirname(destination), `.ttcut-native-${taskId}-`));
   const partial = path.join(staging, path.basename(destination));
   try {
-    const result = await callNative('TTcutMediaWorker', { operation, sourcePath, destination: partial, ranges: ranges.map(({ start, end }) => ({ start, end, clipIDs: [] })), strategy: 'fastSegmented', ...(scoreboards ? { scoreboards } : {}) }, {
+    const result = await callNative('TTcutMediaWorker', { operation, sourcePath, destination: partial, ranges: ranges.map(({ start, end }) => ({ start, end, clipIDs: [] })), strategy: 'fastSegmented', ...(operation === 'export' && options) }, {
       taskId, onProgress: (event) => onProgress(event.total ? event.current! / event.total * 100 : 0),
     });
     if (result.outputPath !== partial) throw new Error('NATIVE_DESTINATION_MISMATCH');

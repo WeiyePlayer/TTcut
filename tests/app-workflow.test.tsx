@@ -313,10 +313,28 @@ describe('App workflow notices and multi-task entry', () => {
     expect(screen.getByText('INVALID_INPUT')).toBeVisible();
   });
 
+  it('keeps Mac hardware decoding and encoding independent and off by default', async () => {
+    Object.defineProperty(window.ttcut, 'platform', { value: 'darwin' });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: '设置' }));
+    const decode = within(screen.getByRole('radiogroup', { name: '分析时使用硬件解码' }));
+    const encode = within(screen.getByRole('radiogroup', { name: '导出时使用硬件编码' }));
+    expect(decode.getByRole('radio', { name: '关闭' })).toBeChecked();
+    expect(encode.getByRole('radio', { name: '关闭' })).toBeChecked();
+    fireEvent.click(decode.getByRole('radio', { name: '开启' }));
+    await waitFor(() => expect(decode.getByRole('radio', { name: '开启' })).toBeChecked());
+    expect(encode.getByRole('radio', { name: '关闭' })).toBeChecked();
+    fireEvent.click(encode.getByRole('radio', { name: '开启' }));
+    await waitFor(() => expect(window.ttcut.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      mac_hardware_decode: true, mac_hardware_encode: true,
+    })));
+  });
+
   it('groups both timing controls into one card and applies the glass-radio style to settings choices', async () => {
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: '设置' }));
 
+    expect(screen.queryByRole('heading', { name: '硬件加速' })).toBeNull();
     const timingCard = document.querySelector('.timing-settings-card');
     expect(timingCard).not.toBeNull();
     expect(document.querySelectorAll('.timing-settings-card')).toHaveLength(1);
