@@ -16,7 +16,7 @@ const state = vi.hoisted(() => ({
   probe: vi.fn(),
   videos: '',
 }));
-vi.mock('electron', () => ({ dialog: {}, app: { getPath: (name: string) => (name === 'videos' ? state.videos : '') } }));
+vi.mock('electron', () => ({ dialog: {}, app: { getPath: (name: string) => (name === 'videos' || name === 'userData' ? state.videos : '') } }));
 vi.mock('../src/main/logger', () => ({ logLine: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../src/main/history', () => ({ getHistoryStore: () => ({ open: state.open, markVisible: state.markVisible }) }));
 vi.mock('../src/main/media-protocol', () => ({ registerMediaPath: (value: string) => `media:${value}` }));
@@ -32,6 +32,7 @@ vi.mock('../src/main/export', async (importOriginal) => ({
 }));
 
 import { startBatchExport } from '../src/main/batch-export';
+import { logLine } from '../src/main/logger';
 import { assertExportPreconditions } from '../src/main/export';
 import { cancelAllTasksAndWait, cancelTask, hasActiveTasks } from '../src/main/processes';
 
@@ -126,6 +127,99 @@ describe('batch export task', () => {
     const segmentCalls = state.run.mock.calls.filter((call) => call[6]?.segmentIndex);
     expect(segmentCalls).toHaveLength(1);
     expect(segmentCalls[0]![3]).toContain(state.records.get(ids[1]!)!.analysis.video.path);
+  });
+
+  describe.skipIf(process.platform !== 'darwin')('macOS hardware encoding', () => {
+    beforeEach(async () => {
+      await writeFile(path.join(state.videos, 'settings.json'), JSON.stringify({ mac_hardware_encode: true }));
+      for (const record of state.records.values()) {
+        Object.assign(record.analysis.video, { pixel_format: 'yuv420p', rotation: 0, color_range: 'tv', color_space: 'bt709' });
+      }
+    });
+
+    it('retries both sources in software even when the hardware failure cannot be logged', async () => {
+      vi.mocked(logLine).mockRejectedValueOnce(new Error('EACCES'));
+      state.run.mockImplementationOnce(async (_window, _id, _exe, args: string[]) => writeFile(args.at(-1)!, 'first'))
+        .mockRejectedValueOnce(Object.assign(new Error('EXPORT_FAILED'), { stderrTail: '[h264_videotoolbox] cannot encode' }));
+      await startBatchExport(windowStub, request);
+      await vi.waitFor(() => expect(state.events.some(e => e.type === 'batch-export-result')).toBe(true));
+      const segments = state.run.mock.calls.filter(call => call[6]?.segmentIndex).map(call => call[3] as string[]);
+      expect(logLine).toHaveBeenCalledWith(expect.any(String), 'WARN', expect.stringContaining('VideoToolbox'));
+      expect(segments.map(args => args[args.indexOf('-c:v') + 1])).toEqual([
+        'h264_videotoolbox', 'h264_videotoolbox', 'libx264', 'libx264',
+      ]);
+      expect(await readdir(root)).toEqual(['video-0_TTcut_合并集锦.mp4']);
+    });
+
+    it.each([1, 2, 4, 5])('sets one HEVC reordering policy when the last segment has %i frames', async frames => {
+      for (const record of state.records.values()) record.analysis.video.video_codec = 'hevc';
+      const last = state.records.get(ids[1]!)!.analysis;
+      last.video.duration_seconds = frames / 30;
+      Object.assign(last.rallies[0]!, { start_time_seconds: 0, end_time_seconds: frames / 30 });
+      await startBatchExport(windowStub, request);
+      await vi.waitFor(() => expect(state.events.some(e => e.type === 'batch-export-result')).toBe(true));
+      const segments = state.run.mock.calls.filter(call => call[6]?.segmentIndex).map(call => call[3] as string[]);
+      expect(segments).toHaveLength(2);
+      for (const args of segments) {
+        expect(args[args.indexOf('-q:v') + 1]).toBe('60');
+        expect(args[args.indexOf('-bf') + 1]).toBe(frames < 5 ? '0' : '2');
+      }
+    });
+
+    it('restarts HEVC without B-frames when a segment actually contains only two frames', async () => {
+      for (const record of state.records.values()) record.analysis.video.video_codec = 'hevc';
+      state.validate.mockResolvedValueOnce({ metadata: { frame_count: 90 } })
+        .mockResolvedValueOnce({ metadata: { frame_count: 2 } });
+      await startBatchExport(windowStub, request);
+      await vi.waitFor(() => expect(state.events.some(e => e.type === 'batch-export-result')).toBe(true));
+      const segments = state.run.mock.calls.filter(call => call[6]?.segmentIndex).map(call => call[3] as string[]);
+      expect(segments.map(args => args[args.indexOf('-bf') + 1])).toEqual(['2', '2', '0', '0']);
+      expect(segments.every(args => args.includes('hevc_videotoolbox'))).toBe(true);
+      expect(await readdir(root)).toEqual(['video-0_TTcut_合并集锦.mp4']);
+    });
+
+    it('re-encodes both HDR10 sources with libx265 if the second segment loses MaxCLL', async () => {
+      const { validateExportOutput } = await vi.importActual<typeof import('../src/main/export')>('../src/main/export');
+      const fidelity = { hdr: 'hdr10', bit_depth: 10, chroma: '420', mastering_display: null, max_cll: '1000,400' };
+      for (const record of state.records.values()) {
+        Object.assign(record.analysis.video, {
+          video_codec: 'hevc', pixel_format: 'yuv420p10le', color_space: 'bt2020nc',
+          color_primaries: 'bt2020', color_transfer: 'smpte2084', media_fidelity: fidelity,
+        });
+      }
+      state.validate.mockResolvedValueOnce({ metadata: { frame_count: 90 } }).mockImplementationOnce(async (file, timing, profile) => {
+        await writeFile(file, Buffer.alloc(1024));
+        state.probe.mockResolvedValueOnce({ ...profile, media_fidelity: { ...fidelity, max_cll: null } });
+        return validateExportOutput(file, timing, profile, 'normalized');
+      });
+
+      await startBatchExport(windowStub, request);
+      await vi.waitFor(() => expect(state.events.some(e => e.type === 'batch-export-result')).toBe(true));
+      expect(logLine).toHaveBeenCalledWith(expect.any(String), 'WARN', expect.stringContaining('EXPORT_HDR_METADATA_LOST'));
+      const segments = state.run.mock.calls.filter(call => call[6]?.segmentIndex).map(call => call[3] as string[]);
+      expect(segments.map(args => args[args.indexOf('-c:v') + 1])).toEqual([
+        'hevc_videotoolbox', 'hevc_videotoolbox', 'libx265', 'libx265',
+      ]);
+      expect(await readdir(root)).toEqual(['video-0_TTcut_合并集锦.mp4']);
+    });
+
+    it('keeps hardware encoding after normalizing rotation and missing color tags', async () => {
+      Object.assign(state.records.get(ids[1]!)!.analysis.video, { rotation: 90, color_space: null, color_range: null });
+      await startBatchExport(windowStub, request);
+      await vi.waitFor(() => expect(state.events.some(e => e.type === 'batch-export-result')).toBe(true));
+      const segments = state.run.mock.calls.filter(call => call[6]?.segmentIndex);
+      expect(segments).toHaveLength(2);
+      for (const call of segments) expect(call[3]).toContain('h264_videotoolbox');
+    });
+
+    it('keeps H.264 10-bit batches on the software encoder', async () => {
+      for (const record of state.records.values()) record.analysis.video.pixel_format = 'yuv420p10le';
+      await startBatchExport(windowStub, request);
+      await vi.waitFor(() => expect(state.events.some(e => e.type === 'batch-export-result')).toBe(true));
+      const segments = state.run.mock.calls.filter(call => call[6]?.segmentIndex);
+      expect(segments).toHaveLength(2);
+      for (const call of segments) expect(call[3]).toContain('libx264');
+    });
   });
 
   it('returns an empty-selection error without publishing a file', async () => {

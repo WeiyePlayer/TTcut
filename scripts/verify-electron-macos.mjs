@@ -113,6 +113,63 @@ try {
   });
   const segment={clip_id:'manual_11111111-1111-4111-8111-111111111111',source:'manual',display_index:1,start_time_seconds:0.5,end_time_seconds:1.5};
   const request={analysis_id:analysis.analysisId,destination:'source',selection:{mode:'custom',segments:[segment]}};
+  await check('Mac settings select VideoToolbox for analysis and export',async()=>{
+    const source=path.join(run,'hardware.mp4');
+    const generated=spawnSync(ffmpeg,['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rate=60:duration=2',
+      '-c:v','libx264','-pix_fmt','yuv420p',source],{encoding:'utf8'});
+    assert.equal(generated.status,0,generated.stderr);
+    const original=(await page.evaluate(()=>window.ttcut.bootstrap())).settings;
+    const taskLog=id=>readFile(path.join(bootstrap.logsPath,id+'.log'),'utf8');
+    try {
+      await page.evaluate(settings=>window.ttcut.saveSettings({...settings,mac_hardware_decode:true,mac_hardware_encode:true}),original);
+      const result=await task('startAnalysis',{...input,videoPath:source});
+      assert.equal(result.type,'analysis-result',JSON.stringify(result));
+      const decoded=await taskLog(result.taskId);
+      assert.match(decoded,/decode: videotoolbox/);
+      assert.doesNotMatch(decoded,/retry in software/);
+      const exported=await task('startExport',{...request,analysis_id:result.analysisId});
+      assert.equal(exported.type,'export-result',JSON.stringify(exported));
+      const encoded=await taskLog(exported.taskId);
+      assert.match(encoded,/encode: h264_videotoolbox/);
+      assert.doesNotMatch(encoded,/retry in software/);
+      const output=await page.evaluate(p=>window.ttcut.probeVideo(p),exported.data.outputPath);
+      assert.equal(output.video_codec,'h264');
+      assert.equal(output.frame_count,60);
+      await page.evaluate(id=>window.ttcut.deleteHistory(id),result.analysisId);
+      const tenBit=path.join(run,'hardware-main10.mp4');
+      const main10=spawnSync(ffmpeg,['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rate=30:duration=2',
+        '-c:v','libx265','-pix_fmt','yuv420p10le','-x265-params','pools=2:frame-threads=2:log-level=error',tenBit],{encoding:'utf8'});
+      assert.equal(main10.status,0,main10.stderr);
+      const hevc=await task('startAnalysis',{...input,videoPath:tenBit});
+      assert.equal(hevc.type,'analysis-result',JSON.stringify(hevc));
+      const hevcExport=await task('startExport',{...request,analysis_id:hevc.analysisId});
+      assert.equal(hevcExport.type,'export-result',JSON.stringify(hevcExport));
+      const logs=await taskLog(hevc.taskId)+await taskLog(hevcExport.taskId);
+      assert.match(logs,/decode: videotoolbox/);
+      assert.match(logs,/encode: hevc_videotoolbox/);
+      assert.doesNotMatch(logs,/retry in software/);
+      const tenBitOutput=await page.evaluate(p=>window.ttcut.probeVideo(p),hevcExport.data.outputPath);
+      assert.equal(tenBitOutput.video_codec,'hevc');
+      assert.equal(tenBitOutput.native_video.bitDepth,10);
+      assert.equal(tenBitOutput.frame_count,30);
+      // A short opening segment must not lose two frames of track duration at the join.
+      const shortExport=await task('startExport',{...request,analysis_id:hevc.analysisId,
+        selection:{mode:'custom',segments:[
+          {...segment,start_time_seconds:0,end_time_seconds:1/30},
+          {...segment,clip_id:'manual_22222222-2222-4222-8222-222222222222',display_index:2,end_time_seconds:1},
+        ]}});
+      assert.equal(shortExport.type,'export-result',JSON.stringify(shortExport));
+      const shortLog=await taskLog(shortExport.taskId);
+      assert.match(shortLog,/encode: hevc_videotoolbox/);
+      assert.doesNotMatch(shortLog,/retry in software/);
+      const shortOutput=await page.evaluate(p=>window.ttcut.probeVideo(p),shortExport.data.outputPath);
+      assert.equal(shortOutput.frame_count,16);
+      assert.ok(Math.abs(shortOutput.video_duration_seconds-16/30)<0.001);
+      await page.evaluate(id=>window.ttcut.deleteHistory(id),hevc.analysisId);
+    } finally {
+      await page.evaluate(settings=>window.ttcut.saveSettings(settings),original);
+    }
+  });
   const combined=await check('Electron-selected manual range combined export',async()=>{const result=await task('startExport',request);assert.equal(result.type,'export-result',JSON.stringify(result));assert.ok((await stat(result.data.outputPath)).size>0);return result.data.outputPath;});
   await check('separate rally MP4 and Premiere XML export',async()=>{const result=await task('startExport',{...request,outputs:{combined_video:false,rally_videos:true,premiere_xml:true}});assert.equal(result.type,'export-result',JSON.stringify(result));assert.equal(result.data.rallyVideos.length,1,JSON.stringify(result));assert.ok(result.data.premiereXml);assert.ok((await readFile(result.data.premiereXml.outputPath,'utf8')).includes('<xmeml'));});
   await check('cancel analysis and release task slot',async()=>{const id=await page.evaluate(async value=>window.ttcut.startAnalysis(value),input);await page.evaluate(id=>window.ttcut.cancelTask(id),id);await page.waitForFunction(id=>window.__events.some(e=>e.taskId===id&&e.code==='ANALYSIS_CANCELLED'),id);});

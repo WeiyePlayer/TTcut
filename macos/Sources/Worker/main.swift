@@ -11,22 +11,31 @@ struct PreparedFrame: Sendable {
   var pixels: [Float]
 }
 
+private struct VideoToolboxFailure: Error {
+  let reason: TTError
+}
+
 final class Decoder {
   let handle: OpaquePointer
   let video: VideoInfo
-  init(_ video: VideoInfo) throws {
+  private static func readerError() -> Error {
+    let error = nativeError()
+    if tt_last_error_is_hardware_decode() != 0 { return VideoToolboxFailure(reason: error) }
+    return error
+  }
+  init(_ video: VideoInfo, videoToolbox: Bool = false) throws {
     self.video = video
     guard
       let handle = tt_reader_open(
-        video.path, Int32(video.rotation), video.hdr == .sdr ? 0 : 1, video.fps)
-    else { throw nativeError() }
+        video.path, Int32(video.rotation), video.hdr == .sdr ? 0 : 1, video.fps, videoToolbox ? 1 : 0)
+    else { throw Self.readerError() }
     self.handle = handle
   }
   deinit { tt_reader_close(handle) }
   func next() throws -> TTFrame? {
     var frame = TTFrame()
     let status = tt_reader_next(handle, &frame)
-    if status < 0 { throw nativeError() }
+    if status < 0 { throw Self.readerError() }
     guard status > 0 else { return nil }
     guard frame.width == video.width, frame.height == video.height else {
       throw TTError("DECODED_DIMENSIONS_CHANGED")
@@ -207,7 +216,7 @@ final class Worker {
   }
   func trajectories(
     calibration: Calibration, predictor: Inference, threshold: Float, intervals: [CutRange]?,
-    roi requestedROI: AnalysisROI? = nil
+    roi requestedROI: AnalysisROI? = nil, videoToolbox: Bool = false
   ) async throws -> [TrajectoryPoint] {
     let roi = try requestedROI ?? AnalysisROI(calibration: calibration)
     var points: [TrajectoryPoint] = []
@@ -240,7 +249,7 @@ final class Worker {
         }
       }
     }
-    let source = try PredictionJobs(video: request.video, roi: roi, intervals: intervals)
+    let source = try PredictionJobs(video: request.video, roi: roi, intervals: intervals, videoToolbox: videoToolbox)
     defer { source.close() }
     typealias Pending = (job: PredictionJob, task: Task<MLMultiArray?, Error>)
     var pending: [Pending] = []
@@ -302,12 +311,25 @@ final class Worker {
       ? baseROI.stabilizedForVisibility(
         sourceWidth: request.video.width, sourceHeight: request.video.height)
       : baseROI
-    var points = try await trajectories(
-      calibration: calibration, predictor: predictor,
-      threshold: Float(
-        continuous ? VisibilityRallies.confidenceThreshold
-          : request.mode == .twoStage ? request.stage1Confidence : request.confidence),
-      intervals: nil, roi: analysisROI)
+    let useVideoToolbox = request.hardwareDecode == true && continuous
+      && request.mode == .full && request.video.canAttemptHardwareDecode
+    func firstPass(videoToolbox: Bool) async throws -> [TrajectoryPoint] {
+      try await trajectories(
+        calibration: calibration, predictor: predictor,
+        threshold: Float(
+          continuous ? VisibilityRallies.confidenceThreshold
+            : request.mode == .twoStage ? request.stage1Confidence : request.confidence),
+        intervals: nil, roi: analysisROI, videoToolbox: videoToolbox)
+    }
+    var points: [TrajectoryPoint]
+    do {
+      points = try await firstPass(videoToolbox: useVideoToolbox)
+    } catch let failure as VideoToolboxFailure {
+      try Task.checkCancellation()
+      // Restart the whole pass so three-frame windows and trajectory state stay aligned.
+      FileHandle.standardError.write(Data("TTcut videotoolbox: \(failure.reason.message). retry in software\n".utf8))
+      points = try await firstPass(videoToolbox: false)
+    }
     if continuous {
       let config = VisibilityMotionConfig(
         analysisWidthPixels: Double(analysisROI.width),

@@ -11,6 +11,7 @@ import { beginTrackedTask, endTrackedTask } from '../processes';
 import { getHistoryStore } from '../history';
 import { callNative, probeMacVideo, renderMacMedia } from './client';
 import { logLine } from '../logger';
+import { loadSettings } from '../settings';
 import { removeProcessingCache } from '../processing-media';
 
 type AnalysisOptions = Parameters<typeof import('../analysis').startAnalysis>[1];
@@ -116,6 +117,7 @@ export async function startMacAnalysis(window: BrowserWindow, value: AnalysisOpt
   void (async () => {
     let terminal: AppEvent; let data: AnalysisResultV1 | undefined; let createdCache: string | undefined; let saved = false;
     try {
+      const hardwareDecode = (await loadSettings()).mac_hardware_decode === true;
       const originalIdentity = await identity(value.videoPath);
       const source = await probeMacVideo(value.videoPath, controller.signal);
       await logLine(taskId, 'INFO', `Analysis input: ${JSON.stringify({
@@ -170,7 +172,7 @@ export async function startMacAnalysis(window: BrowserWindow, value: AnalysisOpt
           await logLine(taskId, 'WARN', String(error));
         } finally { await rm(partial, { force: true }); }
       }
-      const result = await callNative('TTcutWorker', { ...base, operation: 'analyze', video: video.native_video, calibration: nativeCalibration(calibration) }, { taskId, onProgress: progress });
+      const result = await callNative('TTcutWorker', { ...base, operation: 'analyze', hardwareDecode, video: video.native_video, calibration: nativeCalibration(calibration) }, { taskId, onProgress: progress });
       if (!result.roi || !result.visibilityRallies || !result.bounceTimes || result.rallyTimebaseVersion !== 1 || !result.observedPauses) throw new Error('NATIVE_ANALYSIS_RESULT_MISSING');
       const roi = result.roi;
       const bounceTimes = [...new Set(result.bounceTimes)].sort((a, b) => a - b);

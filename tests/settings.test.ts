@@ -54,6 +54,13 @@ describe('settings migration', () => {
     expect(JSON.parse(await readFile(path.join(state.userData, 'settings.json'), 'utf8'))).toEqual(settings);
   });
 
+  it('persists Mac acceleration choices without interpreting strings as enabled', async () => {
+    const settings = { ...await loadSettings(), mac_hardware_decode: false, mac_hardware_encode: true };
+    await saveSettings(settings);
+    await expect(loadSettings()).resolves.toEqual(settings);
+    await expect(saveSettings({ ...settings, mac_hardware_decode: 'false' })).rejects.toThrow();
+  });
+
   it('drops persisted model selection while preserving the remaining settings', async () => {
     await writeFile(path.join(state.userData, 'settings.json'), JSON.stringify({
       language: 'zh-CN', calibration_method: 'automatic', ball_model_profile: 'blurball_v1',

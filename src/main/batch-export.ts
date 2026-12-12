@@ -8,8 +8,9 @@ import type { AppEvent } from '../shared/api';
 import { IPC } from '../shared/ipc';
 import { createCutGroups, SelectionError } from '../domain/segments';
 import { getHistoryStore } from './history';
+import { loadSettings } from './settings';
 import { resolveUsableMediaComponents } from './components';
-import { assertBatchFidelity, batchOutputProfile, batchSegmentDuration, buildBatchSegmentArgs } from './batch-media-plan';
+import { assertBatchFidelity, batchOutputProfile, batchSegmentDuration, buildBatchSegmentArgs, supportsBatchVideoToolbox } from './batch-media-plan';
 import { exportSourceVideo } from './export-source';
 import { outputVideoCodec } from '../domain/media-fidelity';
 import { buildConcatArgs, buildConcatManifest } from './media-plan';
@@ -27,6 +28,7 @@ async function executeBatchExport(window: BrowserWindow, taskId: string, request
   let temporaryDirectory: string | null = null;
   let terminal: AppEvent = { type: 'error', taskId, code: 'EXPORT_FAILED', message: 'Batch export did not complete' };
   try {
+    const hardwareEncode = process.platform === 'darwin' && (await loadSettings()).mac_hardware_encode === true;
     const records = await Promise.all(request.items.map((item) => getHistoryStore().open(item.analysis_id)));
     signal.throwIfAborted();
     // Cached analyses from an earlier failed individual export may still be deferred.
@@ -71,35 +73,73 @@ async function executeBatchExport(window: BrowserWindow, taskId: string, request
     await assertExportPreconditions(segments[0]!.video.path, outputDirectory, taskId, duration, profile, components.mediaEncoder);
     signal.throwIfAborted();
     temporaryDirectory = await mkdtemp(path.join(outputDirectory, `.ttcut-batch-${taskId}-`));
-    const names: string[] = [];
-    let elapsed = 0;
-    for (const [index, segment] of segments.entries()) {
+    const { ffmpeg, mediaEncoder } = components;
+    // The concat step copies packets. Reordering must be consistent across all segments.
+    const minimumReorderedFrames = 5;
+    const shortSegment = durations.some(seconds => Math.round(seconds * profile.fps) < minimumReorderedFrames);
+    const renderBatch = async (directory: string, videoToolbox: boolean) => {
+      let disableBFrames = shortSegment;
+      const hardwareHEVC = videoToolbox && outputVideoCodec(profile) === 'hevc';
+      const names: string[] = [];
+      let elapsed = 0;
+      while (names.length < segments.length) {
+        const index = names.length;
+        const segment = segments[index]!;
+        signal.throwIfAborted();
+        const name = `segment-${String(index).padStart(6, '0')}.mp4`;
+        const segmentPath = path.join(directory, name);
+        await runFfmpeg(window, taskId, ffmpeg,
+          buildBatchSegmentArgs(segment.video, profile, segment.group, segmentPath, mediaEncoder, videoToolbox, disableBFrames),
+          durations[index]!, 'cutting-and-exporting', { segmentIndex: index + 1 }, {
+            startPercent: elapsed / duration * 85,
+            endPercent: (elapsed + durations[index]!) / duration * 85,
+          });
+        const result = await validateExportOutput(segmentPath, { targetSeconds: durations[index]!, segmentCount: 1 }, profile, 'normalized', signal);
+        if (hardwareHEVC && !disableBFrames && result.metadata.frame_count != null
+          && result.metadata.frame_count < minimumReorderedFrames) {
+          // Sparse input may produce fewer frames than the CFR target. Overwrite the staged files from index zero.
+          disableBFrames = true;
+          names.length = 0;
+          elapsed = 0;
+          continue;
+        }
+        names.push(name);
+        elapsed += durations[index]!;
+      }
+      const manifest = path.join(directory, 'segments.ffconcat');
+      await writeFile(manifest, buildConcatManifest(names, durations), 'utf8');
+      const partial = path.join(directory, 'combined.mp4');
+      await runFfmpeg(window, taskId, ffmpeg, buildConcatArgs(manifest, partial, profile), duration,
+        'concatenating', undefined, { startPercent: 85, endPercent: 95 });
+      const validation = await validateExportOutput(partial, { targetSeconds: duration, segmentCount: 1 }, profile, 'normalized', signal);
+      await validateExportOutput(partial, { targetSeconds: requestedDuration, segmentCount: segments.length }, profile, 'normalized', signal);
+      if (Math.abs(validation.metadata.fps - profile.fps) > profile.fps * 0.001) throw new Error('EXPORT_FRAME_RATE_MISMATCH');
+      // Decode the entire output, not just its header or first frame, before publishing success.
+      await runFfmpeg(window, taskId, ffmpeg,
+        ['-hide_banner', '-v', 'error', '-xerror', '-i', partial, '-map', '0:v:0', '-map', '0:a?',
+          '-f', 'null', '-progress', 'pipe:1', '-nostats', '-'],
+        duration, 'validating', undefined, { startPercent: 95, endPercent: 99 });
+      return partial;
+    };
+    const videoToolbox = hardwareEncode && supportsBatchVideoToolbox(profile)
+      && segments.every(({ video }) => supportsBatchVideoToolbox(video));
+    let partial: string;
+    try {
+      partial = await renderBatch(temporaryDirectory, videoToolbox);
+    } catch (error) {
       signal.throwIfAborted();
-      const name = `segment-${String(index).padStart(6, '0')}.mp4`;
-      const segmentPath = path.join(temporaryDirectory, name);
-      names.push(name);
-      await runFfmpeg(window, taskId, components.ffmpeg,
-        buildBatchSegmentArgs(segment.video, profile, segment.group, segmentPath, components.mediaEncoder),
-        durations[index]!, 'cutting-and-exporting', { segmentIndex: index + 1 }, {
-          startPercent: elapsed / duration * 85,
-          endPercent: (elapsed + durations[index]!) / duration * 85,
-        });
-      await validateExportOutput(segmentPath, { targetSeconds: durations[index]!, segmentCount: 1 }, profile, 'normalized', signal);
-      elapsed += durations[index]!;
+      const encoderFailure = error instanceof Error && 'stderrTail' in error
+        && typeof error.stderrTail === 'string' && /(?:h264|hevc)_videotoolbox/i.test(error.stderrTail);
+      const invalidVideo = error instanceof Error && (error.message.startsWith('EXPORT_METADATA_MISMATCH:')
+        || ['EXPORT_FRAME_RATE_MISMATCH', 'EXPORT_TIMESTAMP_INVALID', 'EXPORT_BIT_DEPTH_MISMATCH',
+          'EXPORT_CHROMA_MISMATCH', 'EXPORT_HDR_MISMATCH', 'EXPORT_HDR_METADATA_LOST'].includes(error.message));
+      if (!videoToolbox || !(encoderFailure || invalidVideo)) throw error;
+      // Concatenation copies the video stream, so never mix hardware and software segments.
+      await logLine(taskId, 'WARN', `VideoToolbox batch failed. Retrying in software. ${String(error)}`).catch(() => undefined);
+      await rm(temporaryDirectory, { recursive: true, force: true });
+      temporaryDirectory = await mkdtemp(path.join(outputDirectory, `.ttcut-batch-${taskId}-`));
+      partial = await renderBatch(temporaryDirectory, false);
     }
-    const manifest = path.join(temporaryDirectory, 'segments.ffconcat');
-    await writeFile(manifest, buildConcatManifest(names, durations), 'utf8');
-    const partial = path.join(temporaryDirectory, 'combined.mp4');
-    await runFfmpeg(window, taskId, components.ffmpeg, buildConcatArgs(manifest, partial, profile), duration,
-      'concatenating', undefined, { startPercent: 85, endPercent: 95 });
-    const validation = await validateExportOutput(partial, { targetSeconds: duration, segmentCount: 1 }, profile, 'normalized', signal);
-    await validateExportOutput(partial, { targetSeconds: requestedDuration, segmentCount: segments.length }, profile, 'normalized', signal);
-    if (Math.abs(validation.metadata.fps - profile.fps) > profile.fps * 0.001) throw new Error('EXPORT_FRAME_RATE_MISMATCH');
-    // Decode the entire output, not just its header or first frame, before publishing success.
-    await runFfmpeg(window, taskId, components.ffmpeg,
-      ['-hide_banner', '-v', 'error', '-xerror', '-i', partial, '-map', '0:v:0', '-map', '0:a?',
-        '-f', 'null', '-progress', 'pipe:1', '-nostats', '-'],
-      duration, 'validating', undefined, { startPercent: 95, endPercent: 99 });
     signal.throwIfAborted();
     let output: string;
     for (;;) {

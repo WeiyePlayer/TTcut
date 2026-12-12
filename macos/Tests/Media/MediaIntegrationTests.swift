@@ -123,7 +123,7 @@ final class MediaIntegrationTests: XCTestCase {
       try await exporter.merged(
         video: video, ranges: [CutRange(0.25, 1.75)], destination: output, strategy: .compatible)
       _ = try await exporter.validate(output, source: video, duration: 1.5, segments: 1)
-      let reader = try XCTUnwrap(tt_reader_open(source.path, 0, 1, video.fps))
+      let reader = try XCTUnwrap(tt_reader_open(source.path, 0, 1, video.fps, 0))
       defer { tt_reader_close(reader) }
       var frame = TTFrame()
       XCTAssertEqual(tt_reader_next(reader, &frame), 1, String(cString: tt_last_error()))
@@ -421,7 +421,7 @@ final class MediaIntegrationTests: XCTestCase {
     XCTAssertEqual(video.colorTransfer, "smpte2084")
     XCTAssertEqual(video.bitDepth, 10)
     XCTAssertEqual(video.frameCount, 24)
-    let reader = try XCTUnwrap(tt_reader_open(source.path, 0, 1, video.fps))
+    let reader = try XCTUnwrap(tt_reader_open(source.path, 0, 1, video.fps, 0))
     defer { tt_reader_close(reader) }
     var decoded = 0
     while true {
