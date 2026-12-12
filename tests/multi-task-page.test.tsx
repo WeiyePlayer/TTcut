@@ -116,6 +116,66 @@ describe('multi-task clipping', () => {
       analysisId: `${index}${'1'.repeat(7)}-1111-4111-8111-111111111111`, calibration, data: analysis(path) }));
   }
 
+  describe('row reorder animation', () => {
+    const rowHeight = 150;
+    let animate: ReturnType<typeof vi.fn>;
+    let viewportShift: number;
+
+    beforeEach(() => {
+      animate = vi.fn();
+      viewportShift = 0;
+      const layoutTop = (element: Element) => [...(element.parentElement?.children ?? [])].indexOf(element) * rowHeight;
+      Object.defineProperty(Element.prototype, 'animate', { configurable: true, value: animate });
+      vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockImplementation(() => document.body);
+      vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) { return layoutTop(this); });
+      // Viewport coordinates also move with scrolling and with animations that are still playing.
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        return { top: layoutTop(this) + viewportShift } as DOMRect;
+      });
+    });
+
+    afterEach(() => { Reflect.deleteProperty(Element.prototype, 'animate'); });
+
+    async function startBatch() {
+      render(<MultiTaskPage initialVideos={videos} preRoll={2.5} postRoll={1} onOpenAnalysis={vi.fn()} />);
+      for (let index = 1; index <= videos.length; index += 1) {
+        await waitFor(() => expect(startAutoCalibration).toHaveBeenCalledTimes(index));
+        await finishCalibration(`calibration-task-${index}`);
+      }
+      fireEvent.click(screen.getByRole('button', { name: '开始分析剪辑' }));
+      await waitFor(() => expect(startAnalysis).toHaveBeenCalledTimes(1));
+    }
+
+    function reportProgress(taskId: string, percent: number) {
+      act(() => listener?.({ type: 'progress', data: { taskId, kind: 'analysis', stage: 'analysis', percent } }));
+    }
+
+    it('leaves rows still when progress arrives after the page has scrolled', async () => {
+      await startBatch();
+      for (let update = 1; update <= 5; update += 1) {
+        viewportShift = update % 2 ? -36 : 36;
+        reportProgress('analysis-task-1', update * 10);
+      }
+      expect(screen.getByText('35%')).toBeInTheDocument();
+      expect(animate).not.toHaveBeenCalled();
+    });
+
+    it('plays a real reorder once without restarting it on later progress', async () => {
+      await startBatch();
+      act(() => listener?.({ type: 'error', taskId: 'analysis-task-1', code: 'ANALYSIS_CANCELLED', message: 'cancelled' }));
+      await waitFor(() => expect(startAnalysis).toHaveBeenCalledTimes(2));
+      const moves = () => animate.mock.calls.map(([keyframes]) => (keyframes as Keyframe[])[0]!.transform).sort();
+      expect(moves()).toEqual([`translateY(${-rowHeight}px)`, `translateY(${rowHeight}px)`]);
+
+      for (let update = 1; update <= 5; update += 1) {
+        viewportShift = update % 2 ? -100 : 100;
+        reportProgress('analysis-task-2', update * 10);
+      }
+      expect(screen.getByText('35%')).toBeInTheDocument();
+      expect(animate).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('keeps good inputs and displays a removable failed probe row', async () => {
     vi.mocked(window.ttcut.probeVideo).mockImplementation(async (path: string) => {
       if (path === videos[1]!.path) throw new Error('VIDEO_UNREADABLE');
