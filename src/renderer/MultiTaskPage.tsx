@@ -164,7 +164,7 @@ export function MultiTaskPage({
   const taskEventHandlerRef = useRef<(event: AppEvent) => void>(() => undefined);
   const scheduleRef = useRef<() => void>(() => undefined);
   const rowRefs = useRef(new Map<string, HTMLElement>());
-  const previousRects = useRef(new Map<string, DOMRect>());
+  const previousRowTops = useRef(new Map<string, number>());
   const optionsRef = useRef({
     preRoll,
     postRoll,
@@ -462,19 +462,22 @@ export function MultiTaskPage({
   }, [initialVideos]);
 
   useLayoutEffect(() => {
-    const nextRects = new Map<string, DOMRect>();
+    // Progress updates also run this effect. Viewport coordinates include scrolling and the transform
+    // of a row that is still moving, so comparing them would restart the animation with a growing offset.
+    const nextRowTops = new Map<string, number>();
     rowRefs.current.forEach((element, id) => {
-      const next = element.getBoundingClientRect();
-      nextRects.set(id, next);
-      const previous = previousRects.current.get(id);
-      if (previous && previous.top !== next.top) {
+      if (!element.offsetParent) return; // Hidden while another view is open.
+      const next = element.offsetTop;
+      nextRowTops.set(id, next);
+      const previous = previousRowTops.current.get(id);
+      if (previous !== undefined && previous !== next) {
         element.animate(
-          [{ transform: `translateY(${previous.top - next.top}px)` }, { transform: 'translateY(0)' }],
+          [{ transform: `translateY(${previous - next}px)` }, { transform: 'translateY(0)' }],
           { duration: 240, easing: 'linear' },
         );
       }
     });
-    previousRects.current = nextRects;
+    previousRowTops.current = nextRowTops;
   }, [items]);
 
   useEffect(() => window.ttcut.onTaskEvent(taskEventHandlerRef.current = (event: AppEvent) => {
