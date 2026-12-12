@@ -152,6 +152,19 @@ try {
       assert.equal(tenBitOutput.video_codec,'hevc');
       assert.equal(tenBitOutput.native_video.bitDepth,10);
       assert.equal(tenBitOutput.frame_count,30);
+      // A short opening segment must not lose two frames of track duration at the join.
+      const shortExport=await task('startExport',{...request,analysis_id:hevc.analysisId,
+        selection:{mode:'custom',segments:[
+          {...segment,start_time_seconds:0,end_time_seconds:1/30},
+          {...segment,clip_id:'manual_22222222-2222-4222-8222-222222222222',display_index:2,end_time_seconds:1},
+        ]}});
+      assert.equal(shortExport.type,'export-result',JSON.stringify(shortExport));
+      const shortLog=await taskLog(shortExport.taskId);
+      assert.match(shortLog,/encode: hevc_videotoolbox/);
+      assert.doesNotMatch(shortLog,/retry in software/);
+      const shortOutput=await page.evaluate(p=>window.ttcut.probeVideo(p),shortExport.data.outputPath);
+      assert.equal(shortOutput.frame_count,16);
+      assert.ok(Math.abs(shortOutput.video_duration_seconds-16/30)<0.001);
       await page.evaluate(id=>window.ttcut.deleteHistory(id),hevc.analysisId);
     } finally {
       await page.evaluate(settings=>window.ttcut.saveSettings(settings),original);

@@ -151,6 +151,33 @@ describe('batch export task', () => {
       expect(await readdir(root)).toEqual(['video-0_TTcut_合并集锦.mp4']);
     });
 
+    it.each([1, 2, 4, 5])('sets one HEVC reordering policy when the last segment has %i frames', async frames => {
+      for (const record of state.records.values()) record.analysis.video.video_codec = 'hevc';
+      const last = state.records.get(ids[1]!)!.analysis;
+      last.video.duration_seconds = frames / 30;
+      Object.assign(last.rallies[0]!, { start_time_seconds: 0, end_time_seconds: frames / 30 });
+      await startBatchExport(windowStub, request);
+      await vi.waitFor(() => expect(state.events.some(e => e.type === 'batch-export-result')).toBe(true));
+      const segments = state.run.mock.calls.filter(call => call[6]?.segmentIndex).map(call => call[3] as string[]);
+      expect(segments).toHaveLength(2);
+      for (const args of segments) {
+        expect(args[args.indexOf('-q:v') + 1]).toBe('60');
+        expect(args[args.indexOf('-bf') + 1]).toBe(frames < 5 ? '0' : '2');
+      }
+    });
+
+    it('restarts HEVC without B-frames when a segment actually contains only two frames', async () => {
+      for (const record of state.records.values()) record.analysis.video.video_codec = 'hevc';
+      state.validate.mockResolvedValueOnce({ metadata: { frame_count: 90 } })
+        .mockResolvedValueOnce({ metadata: { frame_count: 2 } });
+      await startBatchExport(windowStub, request);
+      await vi.waitFor(() => expect(state.events.some(e => e.type === 'batch-export-result')).toBe(true));
+      const segments = state.run.mock.calls.filter(call => call[6]?.segmentIndex).map(call => call[3] as string[]);
+      expect(segments.map(args => args[args.indexOf('-bf') + 1])).toEqual(['2', '2', '0', '0']);
+      expect(segments.every(args => args.includes('hevc_videotoolbox'))).toBe(true);
+      expect(await readdir(root)).toEqual(['video-0_TTcut_合并集锦.mp4']);
+    });
+
     it('re-encodes both HDR10 sources with libx265 if the second segment loses MaxCLL', async () => {
       const { validateExportOutput } = await vi.importActual<typeof import('../src/main/export')>('../src/main/export');
       const fidelity = { hdr: 'hdr10', bit_depth: 10, chroma: '420', mastering_display: null, max_cll: '1000,400' };
@@ -160,7 +187,7 @@ describe('batch export task', () => {
           color_primaries: 'bt2020', color_transfer: 'smpte2084', media_fidelity: fidelity,
         });
       }
-      state.validate.mockResolvedValueOnce(undefined).mockImplementationOnce(async (file, timing, profile) => {
+      state.validate.mockResolvedValueOnce({ metadata: { frame_count: 90 } }).mockImplementationOnce(async (file, timing, profile) => {
         await writeFile(file, Buffer.alloc(1024));
         state.probe.mockResolvedValueOnce({ ...profile, media_fidelity: { ...fidelity, max_cll: null } });
         return validateExportOutput(file, timing, profile, 'normalized');

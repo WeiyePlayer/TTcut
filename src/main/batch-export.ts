@@ -74,21 +74,36 @@ async function executeBatchExport(window: BrowserWindow, taskId: string, request
     signal.throwIfAborted();
     temporaryDirectory = await mkdtemp(path.join(outputDirectory, `.ttcut-batch-${taskId}-`));
     const { ffmpeg, mediaEncoder } = components;
+    // The concat step copies packets. Reordering must be consistent across all segments.
+    const minimumReorderedFrames = 5;
+    const shortSegment = durations.some(seconds => Math.round(seconds * profile.fps) < minimumReorderedFrames);
     const renderBatch = async (directory: string, videoToolbox: boolean) => {
+      let disableBFrames = shortSegment;
+      const hardwareHEVC = videoToolbox && outputVideoCodec(profile) === 'hevc';
       const names: string[] = [];
       let elapsed = 0;
-      for (const [index, segment] of segments.entries()) {
+      while (names.length < segments.length) {
+        const index = names.length;
+        const segment = segments[index]!;
         signal.throwIfAborted();
         const name = `segment-${String(index).padStart(6, '0')}.mp4`;
         const segmentPath = path.join(directory, name);
-        names.push(name);
         await runFfmpeg(window, taskId, ffmpeg,
-          buildBatchSegmentArgs(segment.video, profile, segment.group, segmentPath, mediaEncoder, videoToolbox),
+          buildBatchSegmentArgs(segment.video, profile, segment.group, segmentPath, mediaEncoder, videoToolbox, disableBFrames),
           durations[index]!, 'cutting-and-exporting', { segmentIndex: index + 1 }, {
             startPercent: elapsed / duration * 85,
             endPercent: (elapsed + durations[index]!) / duration * 85,
           });
-        await validateExportOutput(segmentPath, { targetSeconds: durations[index]!, segmentCount: 1 }, profile, 'normalized', signal);
+        const result = await validateExportOutput(segmentPath, { targetSeconds: durations[index]!, segmentCount: 1 }, profile, 'normalized', signal);
+        if (hardwareHEVC && !disableBFrames && result.metadata.frame_count != null
+          && result.metadata.frame_count < minimumReorderedFrames) {
+          // Sparse input may produce fewer frames than the CFR target. Overwrite the staged files from index zero.
+          disableBFrames = true;
+          names.length = 0;
+          elapsed = 0;
+          continue;
+        }
+        names.push(name);
         elapsed += durations[index]!;
       }
       const manifest = path.join(directory, 'segments.ffconcat');

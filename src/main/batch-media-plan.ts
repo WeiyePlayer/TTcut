@@ -75,6 +75,7 @@ export function buildBatchSegmentArgs(
   destination: string,
   encoder: MediaEncoder,
   videoToolbox = false,
+  disableBFrames = false,
 ): string[] {
   assertBatchFidelity(input, output);
   const duration = batchSegmentDuration(group, output);
@@ -88,7 +89,8 @@ export function buildBatchSegmentArgs(
   if (hasAudio && input.audio_codec === null) {
     args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
   }
-  const main10 = videoToolbox && mediaFidelity(output).bit_depth === 10;
+  const hardwareHEVC = videoToolbox && outputVideoCodec(output) === 'hevc';
+  const main10 = hardwareHEVC && mediaFidelity(output).bit_depth === 10;
   const pixelFormat = videoToolbox ? (main10 ? 'p010le' : 'yuv420p') : outputPixelFormat(output, encoder);
   const colorParams = buildColorSetParams(output);
   const videoFilters = [
@@ -112,9 +114,9 @@ export function buildBatchSegmentArgs(
   if (hasAudio) args.push('-map', '[aout]', '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-b:a', '192000');
   args.push(
     ...(videoToolbox
-      ? ['-c:v', outputVideoCodec(output) + '_videotoolbox', '-allow_sw', '0', '-q:v', '75',
+      ? ['-c:v', outputVideoCodec(output) + '_videotoolbox', '-allow_sw', '0', '-q:v', hardwareHEVC ? '60' : '75',
         ...(main10 ? ['-profile:v', 'main10'] : []),
-        ...(outputVideoCodec(output) === 'hevc' ? ['-tag:v', 'hvc1'] : [])]
+        ...(hardwareHEVC ? ['-tag:v', 'hvc1'] : [])]
       : videoEncodingOptions(output, encoder)),
     '-pix_fmt', pixelFormat,
     '-fps_mode:v', 'cfr', '-r', output.nominal_fps_ratio!, '-video_track_timescale', String(trackTimescale),
@@ -124,7 +126,7 @@ export function buildBatchSegmentArgs(
   for (const [flag, value] of [['-color_range', output.color_range], ['-colorspace', output.color_space], ['-color_trc', output.color_transfer], ['-color_primaries', output.color_primaries]]) {
     if (value && value !== 'unknown') args.push(flag!, value);
   }
-  if (videoToolbox || selectMediaEncoder(output, encoder) !== 'libopenh264') args.push('-bf', '0');
+  if (videoToolbox || selectMediaEncoder(output, encoder) !== 'libopenh264') args.push('-bf', hardwareHEVC && !disableBFrames ? '2' : '0');
   args.push(destination);
   return args;
 }

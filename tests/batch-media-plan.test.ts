@@ -10,6 +10,18 @@ const video: VideoMetadata = {
 const group: CutGroup = { start: 1.123, end: 4.567, rawStart: 2, rawEnd: 3, rallyIds: ['rally_001'] };
 
 describe('merged video encoding plan', () => {
+  it.each([
+    ['h264', '75', '0'],
+    ['hevc', '60', '2'],
+  ] as const)('selects the VideoToolbox quality and reordering policy for %s output', (codec, quality, bf) => {
+    const profile = { ...batchOutputProfile(video, false), video_codec: codec };
+    const args = buildBatchSegmentArgs(video, profile, group, 'out.mp4', 'libx264', true);
+    expect(args[args.indexOf('-c:v') + 1]).toBe(codec + '_videotoolbox');
+    expect(args[args.indexOf('-q:v') + 1]).toBe(quality);
+    expect(args[args.indexOf('-bf') + 1]).toBe(bf);
+    expect(args.lastIndexOf('-bf')).toBe(args.indexOf('-bf'));
+  });
+
   it('keeps ten-bit HEVC output in Main10 and excludes HLG from hardware encoding', () => {
     const input = { ...video, video_codec: 'hevc', pixel_format: 'yuv420p10le', color_transfer: 'smpte2084' };
     const profile = batchOutputProfile(input, false);

@@ -41,11 +41,18 @@ public struct MediaExporter: Sendable {
     }
     return "yuv\(video.chroma)p" + (video.bitDepth == 10 ? "10le" : "")
   }
-  public static func encoding(_ video: VideoInfo, videoToolbox: Bool = false) throws -> [String] {
+  private static let minimumReorderedFrames = 5
+  private struct ShortHEVCSegment: Error {}
+
+  public static func encoding(
+    _ video: VideoInfo, videoToolbox: Bool = false, disableBFrames: Bool = false
+  ) throws -> [String] {
     try video.validateHDRExport()
-    // VideoToolbox uses a 0–100 quality scale. Avoid frame reordering across VFR cuts.
+    // A positive -bf allows VideoToolbox to choose its own frame reordering pattern.
+    let hevc = video.outputCodec == "hevc"
     var args = videoToolbox
-      ? ["-c:v", video.outputCodec + "_videotoolbox", "-allow_sw", "0", "-q:v", "75", "-bf", "0"]
+      ? ["-c:v", video.outputCodec + "_videotoolbox", "-allow_sw", "0",
+         "-q:v", hevc ? "60" : "75", "-bf", hevc && !disableBFrames ? "2" : "0"]
       : ["-c:v", video.encoder, "-preset", "veryfast", "-crf", "18"]
     if videoToolbox && video.bitDepth == 10 {
       args += ["-pix_fmt", "p010le", "-profile:v", "main10"]
@@ -59,7 +66,7 @@ public struct MediaExporter: Sendable {
       if let value { args += [flag, value] }
     }
     if videoToolbox {
-      if video.outputCodec == "hevc" { args += ["-tag:v", "hvc1"] }
+      if hevc { args += ["-tag:v", "hvc1"] }
     } else if video.encoder == "libx265" {
       var options = ["log-level=error", "repeat-headers=1", "fps=" + video.frameRate]
       if video.hdr == .hdr10 { options += ["hdr10=1"] }
@@ -198,17 +205,20 @@ public struct MediaExporter: Sendable {
       encodingVideo.variableFrameRate = false
     }
     let (graph, maps) = filter(video: encodingVideo, ranges: ranges, normalizeFPS: normalizeFPS, scoreboards: scoreboards, toneMapFilters: colorPlan?.filters ?? [])
-    // x265's reorder delay can produce an invalid DTS when fewer than five frames are flushed.
-    // Keep the same choice for every independently encoded segment in a concatenated output.
-    let shortHEVC =
-      !videoToolbox && encodingVideo.encoder == "libx265"
-      && (disableBFrames || ranges.reduce(0) { $0 + $1.duration } * video.fps < 5)
     let overlayInputs = scoreboards?.flatMap { ["-loop", "1", "-i", $0.imagePath] } ?? []
     let duration = ranges.reduce(0) { $0 + $1.duration }
-    let packetDuration = "setts=pts=PTS:dts=DTS:duration='max(1,min(DURATION,ceil(\(Self.decimal(duration))/TB)-PTS))'"
+    let shortHEVC = encodingVideo.outputCodec == "hevc"
+      && (disableBFrames || (!videoToolbox && duration * video.fps < Double(Self.minimumReorderedFrames)))
+    let end = "ceil(\(Self.decimal(duration))/TB)"
+    // Without reordering, NEXT_PTS is the next display time. VideoToolbox may report
+    // just one tick for the last VFR frame, shifting every subsequent clip earlier.
+    let ticks = videoToolbox && shortHEVC && video.variableFrameRate
+      ? "if(gt(NEXT_PTS,PTS),NEXT_PTS,\(end))-PTS" : "min(DURATION,\(end)-PTS)"
+    let packetDuration = "setts=pts=PTS:dts=DTS:duration='max(1,\(ticks))'"
     let args =
       Self.inputArguments(video, seekStart: seekStart) + overlayInputs + ["-filter_complex", graph] + maps
-      + (try Self.encoding(encodingVideo, videoToolbox: videoToolbox)) + (shortHEVC ? ["-bf", "0"] : []) + ["-bsf:v", packetDuration, destination.path]
+      + (try Self.encoding(encodingVideo, videoToolbox: videoToolbox, disableBFrames: shortHEVC))
+      + (shortHEVC && !videoToolbox ? ["-bf", "0"] : []) + ["-bsf:v", packetDuration, destination.path]
     do {
       let result = try await run(args, duration: duration, progress: progress)
       if colorPlan?.toneMapTransfer != nil, video.videoCodec == "hevc", (seekStart ?? 0) > 0,
@@ -241,10 +251,14 @@ public struct MediaExporter: Sendable {
     message.range(of: #"(?:(?:PPS|SPS|VPS)[^\n]*(?:out of range|not available|missing|non-existing|does not exist)|(?:missing|non-existing)[^\n]*(?:PPS|SPS|VPS))"#,
       options: [.regularExpression, .caseInsensitive]) != nil
   }
-  public func validate(_ url: URL, source: VideoInfo, duration: Double, segments: Int, requireSDRMetadata: Bool = false) async throws
-    -> VideoInfo
-  {
+  public func validate(
+    _ url: URL, source: VideoInfo, duration: Double, segments: Int,
+    requireSDRMetadata: Bool = false, checkReordering: Bool = false
+  ) async throws -> VideoInfo {
     let info = try await MediaProbe(paths: paths).inspect(url)
+    if checkReordering, let count = info.frameCount, count < Self.minimumReorderedFrames {
+      throw ShortHEVCSegment()
+    }
     if requireSDRMetadata && (info.hdr != .sdr || info.dolbyVision != nil || info.masteringDisplay != nil || info.maxCLL != nil) {
       throw TTError("EXPORT_HDR_MISMATCH", "SDR 输出仍包含 HDR 元数据")
     }
@@ -324,16 +338,29 @@ public struct MediaExporter: Sendable {
         }
       }
     }
+    // All segments of one copied stream must use the same reordering policy.
+    let tryHardware = hardwareEncode && colorPlan.toneMapTransfer == nil && colorPlan.target.canAttemptHardwareEncode
+    var disableBFrames = tryHardware && ranges.contains {
+      $0.duration * video.fps + 1e-9 < Double(Self.minimumReorderedFrames)
+    }
     func exportPass(videoToolbox: Bool) async throws {
       try await transcode(
         video: video, ranges: ranges, destination: destination, strategy: strategy,
-        videoToolbox: videoToolbox, scoreboards: scoreboards, colorPlan: colorPlan,
-        duration: duration, progress: progress)
+        videoToolbox: videoToolbox, disableBFrames: disableBFrames, scoreboards: scoreboards,
+        colorPlan: colorPlan, duration: duration, progress: progress)
     }
-    if hardwareEncode && colorPlan.toneMapTransfer == nil && colorPlan.target.canAttemptHardwareEncode {
+    if tryHardware {
       do {
         FileHandle.standardError.write(Data("TTcut encode: \(video.outputCodec)_videotoolbox\n".utf8))
-        try await exportPass(videoToolbox: true)
+        do {
+          try await exportPass(videoToolbox: true)
+        } catch is ShortHEVCSegment {
+          // Average FPS can overestimate the frame count in a sparse VFR interval.
+          try Task.checkCancellation()
+          FileHandle.standardError.write(Data("TTcut: short HEVC segment, restarting without B-frames\n".utf8))
+          disableBFrames = true
+          try await exportPass(videoToolbox: true)
+        }
         return
       } catch let error as TTError where Self.canRetryInSoftware(error) {
         try Task.checkCancellation()
@@ -358,23 +385,27 @@ public struct MediaExporter: Sendable {
   }
   private func transcode(
     video: VideoInfo, ranges: [CutRange], destination: URL, strategy: ExportStrategy,
-    videoToolbox: Bool, scoreboards: [ScoreboardOverlay]?, colorPlan: ExportColorPlan,
+    videoToolbox: Bool, disableBFrames: Bool, scoreboards: [ScoreboardOverlay]?, colorPlan: ExportColorPlan,
     duration: Double, progress: @escaping @Sendable (Double) -> Void
   ) async throws {
+    let checkReordering = videoToolbox && colorPlan.target.outputCodec == "hevc" && !disableBFrames
     if strategy == .compatible {
-      try await encode(video: video, ranges: ranges, destination: destination, videoToolbox: videoToolbox,
+      try await encode(video: video, ranges: ranges, destination: destination, disableBFrames: disableBFrames, videoToolbox: videoToolbox,
         scoreboards: scoreboards, colorPlan: colorPlan, progress: progress)
     } else if ranges.count == 1 {
       try await encode(
-        video: video, ranges: ranges, destination: destination, videoToolbox: videoToolbox, seekStart: ranges[0].start, scoreboards: scoreboards, colorPlan: colorPlan,
-        progress: progress)
+        video: video, ranges: ranges, destination: destination, disableBFrames: disableBFrames,
+        videoToolbox: videoToolbox, seekStart: ranges[0].start, scoreboards: scoreboards,
+        colorPlan: colorPlan, progress: progress)
     } else {
       let work = destination.deletingLastPathComponent().appendingPathComponent(
         ".segments-" + UUID().uuidString, isDirectory: true)
       try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
       defer { try? FileManager.default.removeItem(at: work) }
       var lines = [String]()
-      let shortSegment = ranges.contains { $0.duration * video.fps < 5 }
+      let shortSegment = disableBFrames || (!videoToolbox && ranges.contains {
+        $0.duration * video.fps < Double(Self.minimumReorderedFrames)
+      })
       for (index, range) in ranges.enumerated() {
         try Task.checkCancellation()
         let segment = work.appendingPathComponent("\(index).mp4")
@@ -384,7 +415,7 @@ public struct MediaExporter: Sendable {
         ) { part in
           progress((Double(index) + part) / Double(ranges.count + 1))
         }
-        _ = try await validate(segment, source: colorPlan.target, duration: range.duration, segments: 1, requireSDRMetadata: colorPlan.toneMapTransfer != nil)
+        _ = try await validate(segment, source: colorPlan.target, duration: range.duration, segments: 1, requireSDRMetadata: colorPlan.toneMapTransfer != nil, checkReordering: checkReordering)
         lines.append("file '\(index).mp4'")
       }
       let list = work.appendingPathComponent("segments.txt")
@@ -396,7 +427,7 @@ public struct MediaExporter: Sendable {
         ], duration: duration
       ) { part in progress((Double(ranges.count) + part) / Double(ranges.count + 1)) }
     }
-    _ = try await validate(destination, source: colorPlan.target, duration: duration, segments: ranges.count, requireSDRMetadata: colorPlan.toneMapTransfer != nil)
+    _ = try await validate(destination, source: colorPlan.target, duration: duration, segments: ranges.count, requireSDRMetadata: colorPlan.toneMapTransfer != nil, checkReordering: checkReordering)
   }
   static func coverToneFilter(_ video: VideoInfo) -> String {
     video.hdr == .sdr
