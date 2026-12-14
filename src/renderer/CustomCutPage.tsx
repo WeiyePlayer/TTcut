@@ -198,6 +198,7 @@ export function CustomCutPage({
   clips,
   scoreboard = { enabled: false, x: 0.78, y: 0.04 },
   onScoreboardChange = () => undefined,
+  onScoreboardNormalize = onScoreboardChange,
   playbackMode,
   onPlaybackModeChange,
   translations,
@@ -224,6 +225,8 @@ export function CustomCutPage({
   clips: readonly CustomRallyClip[];
   scoreboard?: ScoreboardPosition & { enabled: boolean };
   onScoreboardChange?: (value: ScoreboardPosition & { enabled: boolean }) => void;
+  /** Automatic fit of a stored scoreboard into this video's frame; not a user edit. */
+  onScoreboardNormalize?: (value: ScoreboardPosition & { enabled: boolean }) => void;
   playbackMode: CustomPlaybackMode;
   onPlaybackModeChange: (mode: CustomPlaybackMode) => void;
   translations: Messages;
@@ -306,9 +309,9 @@ export function CustomCutPage({
 
   useEffect(() => {
     if (scoreboard.enabled && (scoreboard.x > scoreboardMaxX || scoreboard.y > scoreboardMaxY || (scoreboard.scale ?? 1) > scoreboardScaleLimit)) {
-      onScoreboardChange({ ...scoreboard, scale: scoreboardScale, x: Math.min(scoreboard.x, scoreboardMaxX), y: Math.min(scoreboard.y, scoreboardMaxY) });
+      onScoreboardNormalize({ ...scoreboard, scale: scoreboardScale, x: Math.min(scoreboard.x, scoreboardMaxX), y: Math.min(scoreboard.y, scoreboardMaxY) });
     }
-  }, [scoreboard, scoreboardMaxX, scoreboardMaxY, scoreboardScale, scoreboardScaleLimit, onScoreboardChange]);
+  }, [scoreboard, scoreboardMaxX, scoreboardMaxY, scoreboardScale, scoreboardScaleLimit, onScoreboardNormalize]);
 
   const openGuide = useCallback(() => {
     const intent = preview.getPlaybackIntent();

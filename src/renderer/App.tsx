@@ -22,6 +22,7 @@ import type { AppEvent, BootstrapData, SelectedVideo } from '../shared/api';
 import { DONATION_URL, GITHUB_URL, RELEASES_URL, WEBSITE_URL } from '../shared/urls';
 import { formatTimestamp } from '../domain/time';
 import { exportExclusions } from '../domain/segments';
+import { groupHistoryEntries } from '../domain/history-groups';
 import { scoreboardDisplayDimensions, scoreboardName } from '../domain/scoreboard';
 import { createCustomClipDraft, customExportSegments, resolvedSelectedClipScores, setCustomClipSelected, type CustomRallyClip } from '../domain/custom-clips';
 import type { CustomPlaybackMode } from '../domain/custom-playback';
@@ -46,7 +47,45 @@ import contactAuthorQr from './assets/contact-author-qr.png';
 type View = 'auto' | 'history' | 'settings' | 'multi';
 type Step = 'select' | 'calibrate' | 'analyzing' | 'empty' | 'mode' | 'custom' | 'cutting' | 'complete' | 'error';
 type ScoreboardSetting = ScoreboardPosition & { enabled: boolean };
+type CustomOutputs = NonNullable<ExportRequest['outputs']>;
+/** The editor state as last loaded or confirmed saved; identical references mean nothing changed. */
+type CustomEditorSnapshot = {
+  clips: CustomRallyClip[] | null;
+  playbackMode: CustomPlaybackMode;
+  scoreboard: ScoreboardSetting;
+  /** The editor's automatic fit of `scoreboard` into the frame, equally unedited. */
+  fittedScoreboard?: ScoreboardSetting;
+  outputs: CustomOutputs;
+};
 const DEFAULT_SCOREBOARD: ScoreboardSetting = { enabled: false, x: 0.78, y: 0.04, scale: 1, left_name: 'A', right_name: 'B' };
+/** Short local date and time for history versions; unparseable legacy values are shown as stored. */
+function historyTime(value: string, language: Language): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat(language, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(date);
+}
+
+function historyVersionLabel(entry: HistorySummaryV1, t: Messages, language: Language): string {
+  if (entry.has_draft) {
+    return entry.draft_saved_at ? interpolate(t.historyDraftSavedAt, { time: historyTime(entry.draft_saved_at, language) }) : t.historyLegacyDraft;
+  }
+  return interpolate(t.historyAnalyzedAt, { time: historyTime(entry.analyzed_at, language) });
+}
+
+/** A source with one version keeps the original wording; versions name their date and draft. */
+function deleteHistoryMessage(entry: HistorySummaryV1, entries: HistorySummaryV1[], t: Messages, language: Language): string {
+  const versionCount = entry.source_key ? entries.filter((candidate) => candidate.source_key === entry.source_key).length : 1;
+  if (versionCount <= 1 && !entry.has_draft) return t.deleteHistoryConfirm;
+  const time = historyTime(entry.has_draft && entry.draft_saved_at ? entry.draft_saved_at : entry.analyzed_at, language);
+  return interpolate(entry.has_draft ? t.deleteHistoryVersionDraft : t.deleteHistoryVersionAnalysis, { time });
+}
+
+const defaultCustomOutputs = (): CustomOutputs => ({ combined_video: true, rally_videos: false, premiere_xml: false });
+const sameOutputs = (left: CustomOutputs, right: CustomOutputs) => left.combined_video === right.combined_video
+  && left.rally_videos === right.rally_videos && left.premiere_xml === right.premiere_xml;
+const sameCustomSnapshot = (left: CustomEditorSnapshot | null, right: CustomEditorSnapshot) => Boolean(left
+  && left.clips === right.clips && left.playbackMode === right.playbackMode
+  && (left.scoreboard === right.scoreboard || left.fittedScoreboard === right.scoreboard) && left.outputs === right.outputs);
 type VideoTaskOwner = 'single' | 'multi' | null;
 type PointName = keyof Calibration['points'];
 
@@ -138,6 +177,7 @@ export function App() {
   const [customSaveVersion, setCustomSaveVersion] = useState(0);
   const [customResetVersion, setCustomResetVersion] = useState(0);
   const customSaveRef = useRef<Promise<void>>(Promise.resolve());
+  const customBaselineRef = useRef<CustomEditorSnapshot | null>(null);
   const [customOutputs, setCustomOutputs] = useState<NonNullable<ExportRequest['outputs']>>({
     combined_video: true,
     rally_videos: false,
@@ -162,7 +202,9 @@ export function App() {
   const [historyEntries, setHistoryEntries] = useState<HistorySummaryV1[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
-  const [historyConfirmation, setHistoryConfirmation] = useState<{ kind: 'delete'; id: string } | { kind: 'clear' } | null>(null);
+  const [historyConfirmation, setHistoryConfirmation] = useState<{ kind: 'delete'; entry: HistorySummaryV1 } | { kind: 'clear' } | null>(null);
+  const [expandedHistoryGroups, setExpandedHistoryGroups] = useState<ReadonlySet<string>>(() => new Set());
+  const historyGroups = useMemo(() => groupHistoryEntries(historyEntries), [historyEntries]);
   const [missingComponents, setMissingComponents] = useState<string[] | null>(null);
   const exportOriginRef = useRef<'mode' | 'custom'>('mode');
   const updateVideoTaskOwner = useCallback((owner: VideoTaskOwner) => {
@@ -280,12 +322,18 @@ export function App() {
   useEffect(() => {
     setCustomSaveError(false);
     if (!analysisId || customDraft === null) return;
+    const snapshot: CustomEditorSnapshot = {
+      clips: customDraft, playbackMode: customPlaybackMode, scoreboard: customScoreboardDraft, outputs: customOutputs,
+    };
+    // Loading a draft or opening the editor is not an edit: only persist state
+    // that differs from what was loaded or already saved.
+    if (sameCustomSnapshot(customBaselineRef.current, snapshot)) return;
     let current = true;
     customSaveRef.current = window.ttcut.saveCustomEditorDraft(analysisId, {
       schema_version: 1, clips: customDraft, playbackMode: customPlaybackMode, scoreboard: customScoreboard, outputs: customOutputs,
-    }).catch(() => { if (current) setCustomSaveError(true); });
+    }).then(() => { customBaselineRef.current = snapshot; }, () => { if (current) setCustomSaveError(true); });
     return () => { current = false; };
-  }, [analysisId, customDraft, customPlaybackMode, customScoreboard, customOutputs, customSaveVersion]);
+  }, [analysisId, customDraft, customPlaybackMode, customScoreboard, customScoreboardDraft, customOutputs, customSaveVersion]);
   useEffect(() => {
     if (!toast) return;
     const timeout = window.setTimeout(() => setToast(null), 3_000);
@@ -384,26 +432,58 @@ export function App() {
   const openCustomEditor = () => {
     if (!analysis) return;
     setMode('custom');
-    if (customDraft === null) resetCustomEditor();
+    if (customDraft === null) resetCustomEditor(false);
     setStep('custom');
   };
 
-  const resetCustomEditor = () => {
+  // Fitting an unedited scoreboard to the frame keeps the state unedited; after
+  // a real edit the fitted value is simply part of the next save. The original
+  // stays accepted too: the parent's save effect may still see it this commit.
+  const normalizeCustomScoreboard = useCallback((value: ScoreboardSetting) => {
+    const baseline = customBaselineRef.current;
+    if (baseline && (baseline.scoreboard === customScoreboardDraft || baseline.fittedScoreboard === customScoreboardDraft)) {
+      customBaselineRef.current = { ...baseline, fittedScoreboard: value };
+    }
+    setCustomScoreboard(value);
+  }, [customScoreboardDraft]);
+
+  /** Applies editor state without treating it as an edit; nothing is saved until it changes. */
+  const loadCustomEditorState = (snapshot: CustomEditorSnapshot) => {
+    customBaselineRef.current = snapshot;
+    loadCustomDraft(snapshot.clips);
+    setCustomPlaybackMode(snapshot.playbackMode);
+    setCustomScoreboard(snapshot.scoreboard);
+    setCustomOutputs(snapshot.outputs);
+  };
+
+  /** `persist` marks an explicit user reset; the editor's first draft is only a baseline. */
+  const resetCustomEditor = (persist: boolean) => {
     if (!analysis) return;
-    loadCustomDraft(createCustomClipDraft(
-      analysis.rallies,
-      settings.pre_roll_seconds,
-      settings.post_roll_seconds,
-      analysis.video.duration_seconds,
-      analysis.video.fps,
-      rallyRecognitionMethod(analysis),
-      exportExclusions(analysis),
-    ));
-    setCustomPlaybackMode('source');
-    setCustomScoreboard(DEFAULT_SCOREBOARD);
-    setCustomOutputs({ combined_video: true, rally_videos: false, premiere_xml: false });
+    const snapshot: CustomEditorSnapshot = {
+      clips: createCustomClipDraft(
+        analysis.rallies,
+        settings.pre_roll_seconds,
+        settings.post_roll_seconds,
+        analysis.video.duration_seconds,
+        analysis.video.fps,
+        rallyRecognitionMethod(analysis),
+        exportExclusions(analysis),
+      ),
+      playbackMode: 'source',
+      scoreboard: DEFAULT_SCOREBOARD,
+      outputs: defaultCustomOutputs(),
+    };
+    if (persist) {
+      loadCustomDraft(snapshot.clips);
+      setCustomPlaybackMode(snapshot.playbackMode);
+      setCustomScoreboard(snapshot.scoreboard);
+      setCustomOutputs(snapshot.outputs);
+    } else {
+      loadCustomEditorState(snapshot);
+    }
     setCustomResetVersion((value) => value + 1);
   };
+
 
   const startAnalysis = async () => {
     if (!video || !metadata || (useManualCalibration && (!calibrationValue || calibrationIssue)) || !platformSupported || !bootstrap?.components.analysis.available) return;
@@ -448,10 +528,14 @@ export function App() {
     updateVideoTaskOwner('single');
     setStep('cutting'); setProgress({ percent: 0, stage: 'preparing' });
     try {
-      if (selection.mode === 'custom' && customDraft) {
+      const exportSnapshot: CustomEditorSnapshot = {
+        clips: customDraft, playbackMode: customPlaybackMode, scoreboard: customScoreboardDraft,
+        outputs: outputs && !sameOutputs(outputs, customOutputs) ? outputs : customOutputs,
+      };
+      if (selection.mode === 'custom' && customDraft && !sameCustomSnapshot(customBaselineRef.current, exportSnapshot)) {
         customSaveRef.current = window.ttcut.saveCustomEditorDraft(analysisId, {
-          schema_version: 1, clips: customDraft, playbackMode: customPlaybackMode, scoreboard: customScoreboard, outputs: outputs ?? customOutputs,
-        }).then(() => setCustomSaveError(false), () => setCustomSaveError(true));
+          schema_version: 1, clips: customDraft, playbackMode: customPlaybackMode, scoreboard: customScoreboard, outputs: exportSnapshot.outputs,
+        }).then(() => { customBaselineRef.current = exportSnapshot; setCustomSaveError(false); }, () => setCustomSaveError(true));
         // The current ranges are part of the export request even when draft
         // persistence fails; Main separately validates their source for export.
         await customSaveRef.current;
@@ -555,13 +639,16 @@ export function App() {
         : null);
       setAnalysisId(opened.analysisId);
       setPoints(opened.calibration.points);
+      const draft = opened.customEditorDraft;
       setMode('all');
       setBounceThreshold(5);
       setDurationTier('rally');
-      loadCustomDraft(opened.customEditorDraft?.clips ?? null);
-      setCustomScoreboard(opened.customEditorDraft?.scoreboard ?? DEFAULT_SCOREBOARD);
-      setCustomPlaybackMode(opened.customEditorDraft?.playbackMode ?? 'source');
-      setCustomOutputs(opened.customEditorDraft?.outputs ?? { combined_video: true, rally_videos: false, premiere_xml: false });
+      loadCustomEditorState({
+        clips: draft?.clips ?? null,
+        playbackMode: draft?.playbackMode ?? 'source',
+        scoreboard: draft?.scoreboard ?? DEFAULT_SCOREBOARD,
+        outputs: draft?.outputs ?? defaultCustomOutputs(),
+      });
       setExportResult(null);
       setError(null);
       setStep('mode');
@@ -580,7 +667,7 @@ export function App() {
     setHistoryError(null);
     try {
       if (confirmation.kind === 'clear') await window.ttcut.clearHistory();
-      else await window.ttcut.deleteHistory(confirmation.id);
+      else await window.ttcut.deleteHistory(confirmation.entry.id);
       await loadHistory();
     } catch (caught) {
       setHistoryError(errorCode(caught));
@@ -854,14 +941,33 @@ export function App() {
               <div className="empty-state history-empty"><span>○</span><h1>{t.noHistory}</h1><p>{t.noHistoryDetail}</p><button className="primary" onClick={() => requestView('auto')}>{t.startFirstAnalysis}</button></div>
             ) : (
               <div className="history-grid">
-                {historyEntries.map((entry) => {
-                  const unavailable = entry.source_status !== 'available';
-                  return <article className={`history-card card ${unavailable ? 'unavailable' : ''}`} key={entry.id}>
-                    <button className="history-open" disabled={unavailable || Boolean(activeTask || videoTaskOwner)} onClick={() => void openHistory(entry.id)}>
-                      <div className="history-cover">{entry.cover_url ? <img src={entry.cover_url} alt="" /> : <span>{t.coverUnavailable}</span>}</div>
-                      <div className="history-info"><strong title={entry.video_name}>{entry.video_name}</strong><div><span>{interpolate(t.historyRallies, { count: entry.rally_count })}</span><span>{formatTimestamp(entry.duration_seconds)}</span></div>{unavailable && <small>{entry.source_status === 'missing' ? t.historyMissing : t.historyChanged}</small>}</div>
+                {historyGroups.map(({ key, primary, versions }) => {
+                  const unavailable = primary.source_status !== 'available';
+                  const busy = Boolean(activeTask || videoTaskOwner);
+                  const expanded = expandedHistoryGroups.has(key);
+                  const toggleVersions = () => setExpandedHistoryGroups((current) => {
+                    const next = new Set(current);
+                    if (next.has(key)) next.delete(key); else next.add(key);
+                    return next;
+                  });
+                  return <article className={`history-card card ${unavailable ? 'unavailable' : ''}`} key={key}>
+                    <button className="history-open" disabled={unavailable || busy} onClick={() => void openHistory(primary.id)}>
+                      <div className="history-cover">{primary.cover_url ? <img src={primary.cover_url} alt="" /> : <span>{t.coverUnavailable}</span>}{primary.has_draft && <span className="history-cover-label">{historyVersionLabel(primary, t, settings.language)}</span>}</div>
+                      <div className="history-info"><strong title={primary.video_name}>{primary.video_name}</strong><div><span>{interpolate(t.historyRallies, { count: primary.rally_count })}</span><span>{formatTimestamp(primary.duration_seconds)}</span></div>{unavailable && <small>{primary.source_status === 'missing' ? t.historyMissing : t.historyChanged}</small>}</div>
                     </button>
-                    <button className="history-delete" disabled={Boolean(activeTask || videoTaskOwner)} aria-label={interpolate(t.deleteHistoryItem, { name: entry.video_name })} onClick={() => setHistoryConfirmation({ kind: 'delete', id: entry.id })}>×</button>
+                    {versions.length > 1 && <button className="history-versions-toggle" aria-expanded={expanded} aria-label={expanded ? t.historyHideVersions : interpolate(t.historyVersionCount, { count: versions.length })} onClick={toggleVersions}>{interpolate(t.historyVersionCount, { count: versions.length })}</button>}
+                    {versions.length > 1 && expanded && <ul className="history-versions" aria-label={interpolate(t.historyVersionsLabel, { name: primary.video_name })}>
+                      {versions.map((version) => {
+                        const versionUnavailable = version.source_status !== 'available';
+                        const label = historyVersionLabel(version, t, settings.language);
+                        return <li key={version.id}>
+                          <div><span>{label}</span><small>{interpolate(t.historyRallies, { count: version.rally_count })}{version.completion_kind === 'export' ? ` · ${t.historyExportedMark}` : ''}</small></div>
+                          <button className="text-button" disabled={versionUnavailable || busy} onClick={() => void openHistory(version.id)}>{t.historyOpenVersion}</button>
+                          <button className="history-version-delete" disabled={busy} aria-label={interpolate(t.deleteHistoryVersionItem, { name: version.video_name, time: historyTime(version.draft_saved_at ?? version.analyzed_at, settings.language) })} onClick={() => setHistoryConfirmation({ kind: 'delete', entry: version })}>×</button>
+                        </li>;
+                      })}
+                    </ul>}
+                    {versions.length === 1 && <button className="history-delete" disabled={busy} aria-label={interpolate(t.deleteHistoryItem, { name: primary.video_name })} onClick={() => setHistoryConfirmation({ kind: 'delete', entry: primary })}>×</button>}
                   </article>;
                 })}
               </div>
@@ -968,6 +1074,7 @@ export function App() {
                 clips={customDraft}
                 scoreboard={customScoreboard}
                 onScoreboardChange={setCustomScoreboard}
+                onScoreboardNormalize={normalizeCustomScoreboard}
                 playbackMode={customPlaybackMode}
                 onPlaybackModeChange={setCustomPlaybackMode}
                 translations={t}
@@ -983,7 +1090,7 @@ export function App() {
                 onRedo={customHistory.redo}
                 onEditStart={customHistory.begin}
                 onEditEnd={customHistory.commit}
-                onReset={resetCustomEditor}
+                onReset={() => resetCustomEditor(true)}
                 saveError={customSaveError}
                 onRetrySave={() => setCustomSaveVersion((version) => version + 1)}
                 onToggleAll={(selected) => {
@@ -1115,7 +1222,7 @@ export function App() {
       )}
       {languageTransition && <div className="language-loader"><span /></div>}
       {missingComponents && <div className="modal-backdrop"><div className="modal" role="dialog" aria-modal="true" aria-label={t.componentCheckTitle}><h2>{t.componentCheckTitle}</h2><p>{interpolate(t.missingComponentsMessage, { components: missingComponents.join(settings.language === 'zh-CN' ? '、' : ', ') })}</p><p>{t.componentCheckHelp}</p><div><button className="secondary" onClick={() => void window.ttcut.revealLogs()}>{t.logs}</button><button className="primary" onClick={() => setMissingComponents(null)}>{t.confirm}</button></div></div></div>}
-      {historyConfirmation && <div className="modal-backdrop"><div className="modal" role="dialog" aria-modal="true"><h2>{historyConfirmation.kind === 'clear' ? t.clearHistoryTitle : t.deleteHistoryTitle}</h2><p>{historyConfirmation.kind === 'clear' ? t.clearHistoryConfirm : t.deleteHistoryConfirm}</p><div><button className="secondary" onClick={() => setHistoryConfirmation(null)}>{t.cancel}</button><button className="primary destructive-confirm" onClick={() => void confirmHistoryAction()}>{t.confirmDelete}</button></div></div></div>}
+      {historyConfirmation && <div className="modal-backdrop"><div className="modal" role="dialog" aria-modal="true"><h2>{historyConfirmation.kind === 'clear' ? t.clearHistoryTitle : t.deleteHistoryTitle}</h2><p>{historyConfirmation.kind === 'clear' ? t.clearHistoryConfirm : deleteHistoryMessage(historyConfirmation.entry, historyEntries, t, settings.language)}</p><div><button className="secondary" onClick={() => setHistoryConfirmation(null)}>{t.cancel}</button><button className="primary destructive-confirm" onClick={() => void confirmHistoryAction()}>{t.confirmDelete}</button></div></div></div>}
       {closeDialog && <div className="modal-backdrop"><div className="modal" role="dialog" aria-modal="true"><h2>{t.closeTitle}</h2><p>{t.closeDetail}</p><div><button className="secondary" onClick={() => { setCloseDialog(false); void window.ttcut.confirmClose('cancel'); }}>{t.cancel}</button><button className="secondary" onClick={() => { setCloseDialog(false); void window.ttcut.confirmClose('minimize'); }}>{t.minimize}</button><button className="primary" onClick={() => void window.ttcut.confirmClose('exit')}>{t.exit}</button></div></div></div>}
     </div>
   );

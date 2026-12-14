@@ -692,6 +692,18 @@ td input { accent-color: var(--blue); }
 .history-card.unavailable .history-cover { opacity: .58; }
 .history-delete { position: absolute; right: 9px; bottom: 10px; width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; font-size: 18px; }
 .history-delete:hover { color: #a1261f; background: #fff0ef; }
+.history-cover-label, .history-versions-toggle { position: absolute; z-index: 1; max-width: calc(100% - 20px); padding: 3px 8px; border-radius: 6px; background: rgba(0,0,0,.62); color: white; font-size: 11px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.history-cover-label { left: 8px; bottom: 8px; pointer-events: none; }
+.history-versions-toggle { top: 8px; right: 8px; border: 0; cursor: pointer; }
+.history-versions-toggle:hover, .history-versions-toggle[aria-expanded="true"] { background: rgba(0,0,0,.8); }
+.history-versions { margin: 0; padding: 4px 14px 12px; list-style: none; border-top: 1px solid var(--line); display: grid; gap: 2px; }
+.history-versions li { display: grid; grid-template-columns: minmax(0, 1fr) auto 28px; align-items: center; gap: 6px; padding: 6px 0; }
+.history-versions li + li { border-top: 1px solid var(--line); }
+.history-versions li > div { display: grid; gap: 2px; min-width: 0; }
+.history-versions li > div span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.history-versions li > div small { color: var(--muted); font-size: 11px; }
+.history-version-delete { width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; font-size: 16px; }
+.history-version-delete:hover:not(:disabled) { color: #a1261f; background: #fff0ef; }
 
 .support-prompt {
   position: fixed; z-index: 90; top: 56px; right: 20px; width: min(390px, calc(100vw - 40px)); padding: 17px 20px;

@@ -1,5 +1,5 @@
 import { renderMacMedia, probeMacVideo } from './macos/client';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
@@ -44,6 +44,14 @@ function sameSource(left: HistorySource, right: HistorySource): boolean {
   return normalizedIdentityPath(left.path) === normalizedIdentityPath(right.path)
     && left.size === right.size
     && left.modified_time_ms === right.modified_time_ms;
+}
+
+/** Stable, opaque key for grouping versions that share one source fingerprint. */
+export function historySourceKey(source: HistorySource): string {
+  return createHash('sha256')
+    .update(`${normalizedIdentityPath(source.path)}\0${source.size}\0${source.modified_time_ms}`)
+    .digest('hex')
+    .slice(0, 32);
 }
 
 function removeLegacyTableDetection(value: unknown): { value: unknown; changed: boolean } {
@@ -224,39 +232,98 @@ export class HistoryStore {
 
   private async upsertRecord(analysis: AnalysisResultV1, calibration: Calibration, visibleInHistory: boolean): Promise<HistoryRecordV1> {
     const source = await this.sourceFor(analysis.source_video?.path ?? analysis.video.path);
-    const index = await this.loadIndex();
-    // A pending run must never replace the last successful result. Promote it
-    // only after export succeeds (or an explicit analysis-only completion).
-    const existing = visibleInHistory ? await this.findMatchingRecord(source, true) : null;
+    // Every analysis run is a new version with its own ID. A pending run is
+    // committed only after export succeeds (or an explicit analysis-only
+    // completion), so it never replaces the last successful result.
     const record = historyRecordSchema.parse({
       schema_version: 1,
-      id: existing?.id ?? randomUUID(),
+      id: randomUUID(),
       analyzed_at: new Date().toISOString(),
       source,
       calibration,
       analysis,
       visible_in_history: visibleInHistory,
-      completion_kind: visibleInHistory ? 'analysis' : existing?.completion_kind ?? 'analysis',
-      output_path: visibleInHistory ? null : existing?.output_path ?? null,
+      completion_kind: 'analysis',
+      output_path: null,
     });
-    await this.writeJsonAtomic(this.recordPath(record.id), record);
-    await this.saveIndex(visibleInHistory ? [
-      { id: record.id, analyzed_at: record.analyzed_at },
-      ...index.entries.filter((entry) => entry.id !== record.id),
-    ] : index.entries.filter((entry) => entry.id !== record.id));
-    await rm(this.coverPath(record.id), { force: true }).catch(() => undefined);
-    await this.ensureCover(record);
-    const previousCache = existing ? processingCachePath(existing.analysis) : null;
-    const currentCache = processingCachePath(record.analysis);
-    if (previousCache && previousCache !== currentCache) {
-      const remaining = await Promise.all((await readdir(this.recordsRoot(), { withFileTypes: true }).catch(() => []))
-        .filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
-        .map((entry) => this.loadRecord(entry.name.slice(0, -5))));
-      if (!remaining.some((candidate) => candidate && processingCachePath(candidate.analysis) === previousCache)) {
-        await removeProcessingCache(existing!.analysis);
-      }
+    if (!visibleInHistory) {
+      await this.writeJsonAtomic(this.recordPath(record.id), record);
+      await this.ensureCover(record);
+      return record;
     }
+    const index = await this.loadIndex();
+    const superseded = await this.supersededVersions(record, index);
+    await this.writeJsonAtomic(this.recordPath(record.id), record);
+    try {
+      await this.commitIndex(record, index, superseded);
+    } catch (error) {
+      await rm(this.recordPath(record.id), { force: true }).catch(() => undefined);
+      throw error;
+    }
+    await this.ensureCover(record);
+    await this.removeSupersededVersions(superseded);
     return record;
+  }
+
+  /**
+   * Visible versions of the same source that a newly committed analysis makes
+   * redundant. Versions carrying an editor draft are never superseded; among
+   * draftless versions only the newest successful result survives, plus the
+   * newest non-empty one when the committed result has no rallies.
+   */
+  private async supersededVersions(committed: HistoryRecordV1, index: HistoryIndex): Promise<HistoryRecordV1[]> {
+    const versions: HistoryRecordV1[] = [];
+    // Index order is newest first, so the first non-empty version is the newest.
+    for (const entry of index.entries) {
+      if (entry.id === committed.id) continue;
+      const candidate = await this.loadRecord(entry.id);
+      if (candidate?.visible_in_history && sameSource(candidate.source, committed.source)) versions.push(candidate);
+    }
+    const newestNonEmpty = committed.analysis.rallies.length === 0
+      ? versions.find((version) => version.analysis.rallies.length > 0)
+      : undefined;
+    return versions.filter((version) => !version.custom_editor_draft && version !== newestNonEmpty);
+  }
+
+  private async commitIndex(committed: HistoryRecordV1, index: HistoryIndex, superseded: HistoryRecordV1[]): Promise<void> {
+    const removed = new Set([committed.id, ...superseded.map((record) => record.id)]);
+    await this.saveIndex([
+      { id: committed.id, analyzed_at: committed.analyzed_at },
+      ...index.entries.filter((entry) => !removed.has(entry.id)),
+    ]);
+  }
+
+  /** Runs only after the committing index write succeeded; failures leave orphans, never lost versions. */
+  private async removeSupersededVersions(superseded: HistoryRecordV1[]): Promise<void> {
+    if (!superseded.length) return;
+    try {
+      await Promise.all(superseded.flatMap((record) => [
+        rm(this.recordPath(record.id), { force: true }),
+        rm(this.coverPath(record.id), { force: true }),
+      ]));
+      await this.releaseProcessingCaches(superseded);
+    } catch (error) {
+      await logLine('history', 'WARN', `Could not remove superseded history versions: ${String(error)}`).catch(() => undefined);
+    }
+  }
+
+  /** Removes the processing caches of deleted records that no remaining record still references. */
+  private async releaseProcessingCaches(deleted: HistoryRecordV1[]): Promise<void> {
+    const candidates = deleted.filter((record) => processingCachePath(record.analysis));
+    if (!candidates.length) return;
+    const remaining = await Promise.all((await readdir(this.recordsRoot(), { withFileTypes: true }).catch(() => []))
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
+      .map((entry) => this.loadRecord(entry.name.slice(0, -5))));
+    const referenced = new Set(remaining.flatMap((record) => {
+      const cache = record ? processingCachePath(record.analysis) : null;
+      return cache ? [cache] : [];
+    }));
+    for (const record of candidates) {
+      const cache = processingCachePath(record.analysis)!;
+      if (referenced.has(cache)) continue;
+      referenced.add(cache);
+      await removeProcessingCache(record.analysis);
+    }
   }
 
   async markVisible(id: string, completionKind: 'analysis' | 'export', outputPath: string | null = null): Promise<void> {
@@ -267,28 +334,35 @@ export class HistoryStore {
     // Export completion updates the persisted analysis, not its task-local
     // fallback, and does not depend on an analysis cache that may have vanished.
     const record = completionKind === 'export' ? await this.verifiedRecord(id) : await this.open(id);
-    const updated = historyRecordSchema.parse({
+    const now = new Date().toISOString();
+    await this.commitVersion(record, historyRecordSchema.parse({
       ...record,
-      analyzed_at: new Date().toISOString(),
+      // A pending run is committed now. Exporting an already visible version
+      // keeps its analysis time so recency of analysis stays meaningful.
+      analyzed_at: record.visible_in_history ? record.analyzed_at : now,
       visible_in_history: true,
       completion_kind: completionKind,
       output_path: outputPath,
-    });
-    await this.writeJsonAtomic(this.recordPath(updated.id), updated);
+      ...(completionKind === 'export' ? { exported_at: now } : {}),
+    }));
+  }
+
+  /**
+   * Persists an updated version of an existing record and its index entry.
+   * Promoting a pending run commits a new analysis and may supersede draftless
+   * versions; updating a version that is already visible never prunes others.
+   */
+  private async commitVersion(previous: HistoryRecordV1, updated: HistoryRecordV1): Promise<void> {
     const index = await this.loadIndex();
-    await this.saveIndex([
-      { id: updated.id, analyzed_at: updated.analyzed_at },
-      ...index.entries.filter((entry) => entry.id !== updated.id),
-    ]);
-    // The new successful result supersedes the previous visible result, while
-    // other pending runs and their processing media remain independently owned.
-    for (const entry of index.entries) {
-      if (entry.id === updated.id) continue;
-      const previous = await this.loadRecord(entry.id);
-      if (previous?.visible_in_history && sameSource(previous.source, updated.source)) {
-        await this.deleteRecord(previous.id);
-      }
+    const superseded = previous.visible_in_history ? [] : await this.supersededVersions(updated, index);
+    await this.writeJsonAtomic(this.recordPath(updated.id), updated);
+    try {
+      await this.commitIndex(updated, index, superseded);
+    } catch (error) {
+      await this.writeJsonAtomic(this.recordPath(previous.id), previous).catch(() => undefined);
+      throw error;
     }
+    await this.removeSupersededVersions(superseded);
   }
 
   async saveCustomEditorDraft(id: string, value: unknown): Promise<void> {
@@ -312,7 +386,21 @@ export class HistoryStore {
       if (draft.outputs.combined_video === (draft.outputs.rally_videos || draft.outputs.premiere_xml)) {
         throw new Error('INVALID_CUSTOM_DRAFT');
       }
-      await this.writeJsonAtomic(this.recordPath(parsedId), { ...record, custom_editor_draft: draft });
+      const updated = historyRecordSchema.parse({
+        ...record,
+        custom_editor_draft: draft,
+        draft_saved_at: new Date().toISOString(),
+        draft_revision: (record.draft_revision ?? 0) + 1,
+      });
+      if (record.visible_in_history) {
+        // Editing never changes the version's position in the index.
+        await this.writeJsonAtomic(this.recordPath(parsedId), updated);
+        return;
+      }
+      // A draft is user work: a pending run that receives one becomes a
+      // visible version so it can be found again and is never treated as a
+      // task-owned temporary record.
+      await this.commitVersion(record, { ...updated, visible_in_history: true, analyzed_at: new Date().toISOString() });
     });
   }
 
@@ -407,6 +495,25 @@ export class HistoryStore {
     return this.mutate(() => this.deleteRecord(id));
   }
 
+  /**
+   * Cleanup for a task's own pending record. Visible versions and records
+   * carrying a draft belong to the user's history and are left untouched.
+   * Returns whether the record was deleted.
+   */
+  async deletePendingAnalysis(id: string): Promise<boolean> {
+    const parsedId = z.string().uuid().parse(id);
+    return this.mutate(async () => {
+      const record = await this.loadRecord(parsedId);
+      if (!record) return false;
+      if (record.visible_in_history || record.custom_editor_draft) {
+        await logLine('history', 'INFO', `Kept history record ${parsedId} during task cleanup`).catch(() => undefined);
+        return false;
+      }
+      await this.deleteRecord(parsedId);
+      return true;
+    });
+  }
+
   private async deleteRecord(id: string): Promise<void> {
     const parsedId = z.string().uuid().parse(id);
     const record = await this.loadRecord(parsedId);
@@ -416,14 +523,7 @@ export class HistoryStore {
       rm(this.coverPath(parsedId), { force: true }),
     ]);
     await this.saveIndex(index.entries.filter((entry) => entry.id !== parsedId));
-    if (record && processingCachePath(record.analysis)) {
-      const remaining = await Promise.all((await readdir(this.recordsRoot(), { withFileTypes: true }).catch(() => []))
-        .filter((entry) => entry.isFile() && entry.name.endsWith('.json') && entry.name !== `${parsedId}.json`)
-        .map((entry) => this.loadRecord(entry.name.slice(0, -5))));
-      const deletedCache = processingCachePath(record.analysis);
-      const stillReferenced = remaining.some((candidate) => candidate && processingCachePath(candidate.analysis) === deletedCache);
-      if (!stillReferenced) await removeProcessingCache(record.analysis);
-    }
+    if (record) await this.releaseProcessingCaches([record]);
   }
 
   async clear(): Promise<void> {

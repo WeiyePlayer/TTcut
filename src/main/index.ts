@@ -33,7 +33,7 @@ import { startExport } from './export';
 import { startBatchExport } from './batch-export';
 import { getLogDirectory, logLine } from './logger';
 import { installRuntimeDiagnostics, attachWindowDiagnostics } from './runtime-diagnostics';
-import { getHistoryStore } from './history';
+import { getHistoryStore, historySourceKey } from './history';
 import { clearMediaPaths, installMediaProtocol, registeredVideoPath, registerMediaPath, unregisterMediaPath } from './media-protocol';
 import { disposePreviewMedia, hasPreviewMedia, preparePreviewMedia } from './preview-media';
 import { disposePreviewFrames, extractPreviewFrame, hasPreviewFrames } from './preview-frame';
@@ -238,6 +238,10 @@ function registerIpc(): void {
       source_status: sourceStatus,
       completion_kind: record.completion_kind,
       output_path: record.output_path,
+      source_key: historySourceKey(record.source),
+      has_draft: Boolean(record.custom_editor_draft),
+      draft_saved_at: record.draft_saved_at ?? null,
+      exported_at: record.exported_at ?? null,
     })));
   });
   ipcMain.handle(IPC.historyOpen, async (_event, id: unknown) => {
@@ -271,7 +275,9 @@ function registerIpc(): void {
   ipcMain.handle(IPC.analysisDelete, async (_event, id: unknown) => {
     if (hasActiveTasks()) throw new Error('TASK_BUSY');
     if (typeof id !== 'string') throw new Error('INVALID_REQUEST');
-    await getHistoryStore().delete(id);
+    // Batch rows only release their own pending analysis; visible history
+    // versions and drafts are removed exclusively from the history page.
+    await getHistoryStore().deletePendingAnalysis(id);
   });
   ipcMain.handle(IPC.historyClear, async () => {
     if (hasActiveTasks()) throw new Error('TASK_BUSY');

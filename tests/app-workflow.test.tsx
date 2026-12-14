@@ -1390,4 +1390,94 @@ describe('App workflow notices and multi-task entry', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open logs folder' }));
     expect(window.ttcut.revealLogs).toHaveBeenCalledTimes(1);
   });
+
+  it('saves a draft only after the clips or editor settings actually change', async () => {
+    bootstrap.settings.language = 'en';
+    const id = '11111111-1111-4111-8111-111111111111';
+    const selected = { path: 'C:/video/first.mp4', name: 'first.mp4', size: 100, mediaUrl: 'ttcut-media://first' };
+    const analysis = analysisResultSchema.parse({ schema_version: 1, video: metadata(selected.path), rallies: [
+      { id: 'rally_001', index: 1, bounce_count: 5, start_time_seconds: 1, end_time_seconds: 5 },
+      { id: 'rally_002', index: 2, bounce_count: 6, start_time_seconds: 8, end_time_seconds: 12 },
+    ] });
+    selectVideos.mockResolvedValue([selected]);
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose or drop a file here' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Start analysis' }));
+    await act(async () => { await Promise.resolve(); });
+    act(() => taskListener?.({ type: 'analysis-result', taskId: 'analysis-task-1', analysisId: id, calibration, data: analysis }));
+    fireEvent.click(await screen.findByRole('button', { name: /Custom/ }));
+    expect(await screen.findByRole('region', { name: 'Custom cut timeline' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Custom/ }));
+    await act(async () => { await Promise.resolve(); });
+    expect(window.ttcut.saveCustomEditorDraft).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Rally 2' }));
+    await waitFor(() => expect(window.ttcut.saveCustomEditorDraft).toHaveBeenCalledTimes(1));
+    expect(window.ttcut.saveCustomEditorDraft).toHaveBeenLastCalledWith(id, expect.objectContaining({
+      clips: expect.arrayContaining([expect.objectContaining({ sourceRallyId: 'rally_002', selected: false })]),
+    }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Rally 2' }));
+    await waitFor(() => expect(window.ttcut.saveCustomEditorDraft).toHaveBeenCalledTimes(2));
+  });
+
+  it('groups history versions without growing the card and opens a stored draft without rewriting it', async () => {
+    bootstrap.settings.language = 'en';
+    const draftId = '11111111-1111-4111-8111-111111111111';
+    const latestId = '22222222-2222-4222-8222-222222222222';
+    const selected = { path: 'C:/video/match.mp4', name: 'match.mp4', size: 100, mediaUrl: 'ttcut-media://match' };
+    const analysis = analysisResultSchema.parse({ schema_version: 1, video: metadata(selected.path), rallies: [
+      { id: 'rally_001', index: 1, bounce_count: 5, start_time_seconds: 1, end_time_seconds: 2 },
+      { id: 'rally_002', index: 2, bounce_count: 6, start_time_seconds: 6, end_time_seconds: 7 },
+    ] });
+    // A stored scoreboard outside this frame is fitted on open; that is not an edit.
+    const draft: CustomEditorDraft = { schema_version: 1, playbackMode: 'loop',
+      scoreboard: { enabled: true, x: 0.99, y: 0.97, scale: 3, left_name: '甲', right_name: '乙' },
+      outputs: { combined_video: false, rally_videos: false, premiere_xml: true },
+      clips: [
+        { clipId: 'clip_1', source: 'detected', sourceRallyId: 'rally_001', rallyIndex: 1, bounceCount: 5,
+          defaultStart: 0, defaultEnd: 3, start: 0, end: 2.5, selected: true },
+        { clipId: 'clip_2', source: 'detected', sourceRallyId: 'rally_002', rallyIndex: 2, bounceCount: 6,
+          defaultStart: 3.5, defaultEnd: 8, start: 3.5, end: 8, selected: false },
+      ] };
+    window.ttcut.openHistory = vi.fn(async (id: string) => ({ analysisId: id, video: selected, analysis, calibration,
+      ...(id === draftId ? { customEditorDraft: structuredClone(draft) } : {}) }));
+    window.ttcut.deleteHistory = vi.fn().mockResolvedValue(undefined);
+    const common = { schema_version: 1 as const, video_name: selected.name, duration_seconds: 10, cover_url: null,
+      source_status: 'available' as const, completion_kind: 'analysis' as const, output_path: null, source_key: 'match' };
+    vi.mocked(window.ttcut.listHistory).mockResolvedValue([
+      { ...common, id: latestId, analyzed_at: '2026-12-14T09:10:00.000Z', rally_count: 2, has_draft: false },
+      { ...common, id: draftId, analyzed_at: '2026-12-12T09:00:00.000Z', rally_count: 2, has_draft: true,
+        draft_saved_at: '2026-12-13T13:36:00.000Z' },
+    ]);
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'History' }));
+    expect(await screen.findAllByText('match.mp4')).toHaveLength(1);
+    expect(screen.getByText(/^Last modified /)).toBeVisible();
+    expect(screen.queryByRole('button', { name: /Continue/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete the history for match.mp4' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '2 versions' }));
+    const versions = screen.getByRole('list', { name: 'History versions of match.mp4' });
+    expect(within(versions).getAllByRole('listitem')).toHaveLength(2);
+    // Versions are listed by recent activity, so the newer analysis comes first.
+    expect(within(versions).getAllByRole('listitem')[0]).toHaveTextContent(/^Analyzed /);
+    expect(within(versions).getAllByRole('listitem')[1]).toHaveTextContent(/^Last modified /);
+    fireEvent.click(within(versions).getAllByRole('button', { name: /^Delete the .* version of match\.mp4$/ })[0]!);
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent(/The analysis version from .* will be deleted\. Other versions are kept\./);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(window.ttcut.deleteHistory).toHaveBeenCalledWith(latestId));
+
+    // The card opens the most recently edited draft; Custom shows it unchanged.
+    fireEvent.click(screen.getByText('match.mp4').closest('button')!);
+    fireEvent.click(await screen.findByRole('button', { name: /Custom/ }));
+    expect(await screen.findByRole('region', { name: 'Custom cut timeline' })).toBeVisible();
+    expect(window.ttcut.openHistory).toHaveBeenLastCalledWith(draftId);
+    expect(screen.getByRole('checkbox', { name: 'Rally 2' })).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Loop playback' })).toBeVisible();
+    await act(async () => { await Promise.resolve(); });
+    expect(window.ttcut.saveCustomEditorDraft).not.toHaveBeenCalled();
+  });
 });
+
