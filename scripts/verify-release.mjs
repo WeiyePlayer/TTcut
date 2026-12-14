@@ -28,8 +28,13 @@ async function auditModels(resourceRoot, label, manifest) {
   check(existsSync(modelRoot), `${label} model directory is missing.`);
   if (!existsSync(modelRoot)) return;
   const names = (await readdir(modelRoot)).sort();
-  const expected = manifest.models.map((model) => model.filename).sort();
+  const expected = [...manifest.models, ...manifest.policies].map((model) => model.filename).sort();
   check(JSON.stringify(names) === JSON.stringify(expected), `${label} model set is incorrect: ${names.join(', ')}`);
+  for (const policy of manifest.policies) {
+    const file = path.join(modelRoot, policy.filename);
+    check(policy.filename.endsWith('.json'), `${label} contains a non-JSON policy: ${policy.filename}`);
+    if (existsSync(file)) check(await sha256(file) === policy.sha256, `${label}/${policy.filename} hash mismatch.`);
+  }
   for (const model of manifest.models) {
     const file = path.join(modelRoot, model.filename);
     check(model.filename.endsWith('.onnx'), `${label} contains a non-ONNX model: ${model.filename}`);
@@ -53,7 +58,8 @@ async function auditWorker(directory, label) {
   const source = (await Promise.all(files.filter((file) => file.endsWith('.py')).map((file) => readFile(file, 'utf8')))).join('\n');
   check(!/^\s*(?:import torch|from torch)/m.test(source), `${label} imports Torch.`);
   check(relative.includes('requirements-onnx.txt'), `${label} is missing requirements-onnx.txt.`);
-  for (const required of ['ttcut_worker/onnx_models.py', 'ttcut_worker/blurball_predictor.py', 'ttcut_worker/table_analyze.py']) {
+  for (const required of ['ttcut_worker/onnx_models.py', 'ttcut_worker/blurball_predictor.py', 'ttcut_worker/table_analyze.py',
+    'ttcut_worker/mobilenet_analysis.py', 'ttcut_worker/mobilenet_decoder.py', 'ttcut_worker/mobilenet_onnx.py', 'ttcut_worker/mobilenet_sampling.py']) {
     check(relative.includes(required), `${label} is missing ${required}.`);
   }
 }
@@ -109,8 +115,9 @@ async function auditPreview(directory, label, stagedManifest = null) {
 }
 
 const manifest = JSON.parse(await readFile(path.join(root, 'resources', 'model-manifest.json'), 'utf8'));
-check(manifest.schema_version === 2 && manifest.opset === 20, 'Model manifest must be schema v2/opset 20.');
-check(JSON.stringify(manifest.models.map((model) => model.filename).sort()) === JSON.stringify(['blurball_best.onnx', 'table_analyze.onnx']), 'Model manifest must contain exactly the two production ONNX files.');
+check(manifest.schema_version === 3 && manifest.opset === 20, 'Model manifest must be schema v3/opset 20.');
+check(JSON.stringify(manifest.models.map((model) => model.filename).sort()) === JSON.stringify(['blurball_best.onnx', 'mobilenet_small.onnx', 'table_analyze.onnx']), 'Model manifest must contain exactly the three production ONNX files.');
+check(JSON.stringify((manifest.policies ?? []).map((policy) => policy.filename)) === JSON.stringify(['rally_decoder_v5_merged75v_ema_6fps.json']), 'Model manifest must contain exactly the fast-mode decoder policy.');
 
 for (const removed of [
   'src/main/component-manager.ts', 'src/main/component-import.ts', 'src/main/component-catalog.ts',

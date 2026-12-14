@@ -88,9 +88,15 @@ def main():
              "--disable-autodetect", "--enable-zlib", "--enable-gpl", "--enable-libx264", "--enable-libx265", "--enable-libzimg", "--enable-videotoolbox", "--enable-audiotoolbox",
              "--extra-cflags=-mmacosx-version-min=15.0", f"--extra-ldflags=-mmacosx-version-min=15.0 -Wl,-rpath,{PREFIX / 'lib'}"], src)
         run(["make", "-j", JOBS], src); run(["make", "install"], src)
-    if not (PREFIX / "lib/libopencv_imgproc.a").exists():
+    # Fast mode needs OpenCV's own JPEG round trip so macOS matches the Python
+    # reference bit for bit. Only the bundled libjpeg-turbo codec is enabled.
+    if not (PREFIX / "lib/libopencv_imgcodecs.a").exists():
         src = source("opencv"); build = WORK / "opencv-build"
-        cmake(src, build, ["-DBUILD_LIST=core,imgproc", "-DBUILD_SHARED_LIBS=OFF", "-DBUILD_TESTS=OFF", "-DBUILD_PERF_TESTS=OFF", "-DBUILD_EXAMPLES=OFF",
+        cmake(src, build, ["-DBUILD_LIST=core,imgproc,imgcodecs", "-DBUILD_SHARED_LIBS=OFF",
+                           "-DWITH_JPEG=ON", "-DBUILD_JPEG=ON", "-DWITH_PNG=OFF", "-DWITH_SPNG=OFF", "-DWITH_TIFF=OFF", "-DWITH_WEBP=OFF",
+                           "-DWITH_OPENJPEG=OFF", "-DWITH_JASPER=OFF", "-DWITH_OPENEXR=OFF", "-DWITH_AVIF=OFF", "-DWITH_JPEGXL=OFF", "-DWITH_GDAL=OFF",
+                           "-DWITH_GDCM=OFF", "-DWITH_IMGCODEC_HDR=OFF", "-DWITH_IMGCODEC_SUNRASTER=OFF", "-DWITH_IMGCODEC_PXM=OFF", "-DWITH_IMGCODEC_PFM=OFF",
+                           "-DBUILD_TESTS=OFF", "-DBUILD_PERF_TESTS=OFF", "-DBUILD_EXAMPLES=OFF",
                            "-DBUILD_opencv_apps=OFF", "-DWITH_IPP=OFF", "-DWITH_OPENCL=OFF", "-DWITH_LAPACK=OFF", "-DWITH_EIGEN=OFF", "-DWITH_ITT=OFF", "-DBUILD_JAVA=OFF",
                            "-DBUILD_opencv_python2=OFF", "-DBUILD_opencv_python3=OFF"])
         run(["cmake", "--install", build])

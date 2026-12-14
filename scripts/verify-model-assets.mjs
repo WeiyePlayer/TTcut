@@ -6,11 +6,14 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(await readFile(path.join(root, 'resources', 'model-manifest.json'), 'utf8'));
 
-if (manifest.schema_version !== 2 || manifest.opset !== 20 || !Array.isArray(manifest.models) || manifest.models.length !== 2) {
-  throw new Error('Model manifest must contain exactly two schema-v2 opset-20 ONNX entries.');
+if (manifest.schema_version !== 3 || manifest.opset !== 20 || !Array.isArray(manifest.models) || manifest.models.length !== 3
+  || !Array.isArray(manifest.policies) || manifest.policies.length !== 1) {
+  throw new Error('Model manifest must contain exactly three schema-v3 opset-20 ONNX entries and one decoder policy.');
 }
 
-const expectedNames = new Set(['table_analyze.onnx', 'blurball_best.onnx']);
+const FAST_CHECKPOINT_SHA256 = '3ae84a103f1ba6a7e1662c465a17ab2899f4764d5b4380a189da82774f4f459a';
+const FAST_POLICY_SHA256 = '1296809b240496f31e4df6e7c1a12ae3dfc44a6330f48c5ab9471f828a92cf5f';
+const expectedNames = new Set(['table_analyze.onnx', 'blurball_best.onnx', 'mobilenet_small.onnx']);
 const modelsDirectory = path.join(root, 'resources', 'models');
 const forbiddenLocalTestWeights = new Set(['analyze.pt', 'tracknet_best.pt']);
 for (const entry of await readdir(modelsDirectory)) {
@@ -38,3 +41,17 @@ for (const model of manifest.models) {
 }
 
 if (expectedNames.size) throw new Error(`Missing model manifest entries: ${[...expectedNames].join(', ')}`);
+
+// The fast-mode ONNX and its decoder policy are bound to one frozen checkpoint.
+const fastModel = manifest.models.find((model) => model.filename === 'mobilenet_small.onnx');
+const [policy] = manifest.policies;
+if (fastModel.source_sha256 !== FAST_CHECKPOINT_SHA256 || policy.filename !== 'rally_decoder_v5_merged75v_ema_6fps.json'
+  || policy.sha256 !== FAST_POLICY_SHA256 || policy.bound_checkpoint_sha256 !== FAST_CHECKPOINT_SHA256) {
+  throw new Error('Fast-mode model and decoder policy are not bound to the frozen checkpoint.');
+}
+const policyBytes = await readFile(path.join(modelsDirectory, policy.filename)).catch(() => null);
+if (!policyBytes || policyBytes.length !== policy.size_bytes
+  || createHash('sha256').update(policyBytes).digest('hex') !== policy.sha256) {
+  throw new Error(`Bundled decoder policy is missing or changed: ${policy.filename}`);
+}
+console.log(`Verified decoder policy ${policy.filename}: ${policyBytes.length} bytes, sha256=${policy.sha256}`);

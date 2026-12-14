@@ -4,6 +4,8 @@ import {
   DURATION_HIGHLIGHT_SECONDS,
   DURATION_HIGHLIGHT_TIER_VALUES,
   rallyRecognitionMethod,
+  usesDurationHighlights,
+  type AnalysisMode,
   type AnalysisResultV1,
   type AppSettings,
   type Calibration,
@@ -110,7 +112,7 @@ export function App() {
   const [settings, setSettings] = useState<AppSettings>({
     language: 'zh-CN', calibration_method: 'automatic',
     pre_roll_seconds: 2.5, post_roll_seconds: 1,
-    normalize_variable_frame_rate: false,
+    normalize_variable_frame_rate: false, analysis_mode: 'standard',
   });
   const [view, setView] = useState<View>('auto');
   const [step, setStep] = useState<Step>('select');
@@ -165,6 +167,8 @@ export function App() {
   const [historyConfirmation, setHistoryConfirmation] = useState<{ kind: 'delete'; id: string } | { kind: 'clear' } | null>(null);
   const [missingComponents, setMissingComponents] = useState<string[] | null>(null);
   const exportOriginRef = useRef<'mode' | 'custom'>('mode');
+  // The mode of the single-video analysis in flight; settings may change meanwhile.
+  const runModeRef = useRef<AnalysisMode>('standard');
   const updateVideoTaskOwner = useCallback((owner: VideoTaskOwner) => {
     videoTaskOwnerRef.current = owner;
     setVideoTaskOwnerState(owner);
@@ -226,7 +230,7 @@ export function App() {
             ? `固定帧率预处理失败，已使用原始可变帧率视频继续分析（${event.data.processing.warning_code ?? 'CFR_FALLBACK'}）。`
             : `CFR preprocessing failed; analysis continued with the original VFR video (${event.data.processing.warning_code ?? 'CFR_FALLBACK'}).`);
         }
-        setPoints(event.calibration.points);
+        setPoints(event.calibration?.points ?? {});
         setStep(event.data.rallies.length ? 'mode' : 'empty');
       } else if (event.type === 'calibration-result' || event.type === 'batch-export-result') {
         return;
@@ -257,7 +261,7 @@ export function App() {
         if (event.code === 'ANALYSIS_CANCELLED') {
           setActiveTask(null);
           if (videoTaskOwnerRef.current === 'single') updateVideoTaskOwner(null);
-          setStep('calibrate');
+          setStep(runModeRef.current === 'fast' ? 'select' : 'calibrate');
           return;
         }
         setActiveTask(null);
@@ -330,7 +334,12 @@ export function App() {
     if (!selected) return;
     try {
       const info = await window.ttcut.probeVideo(selected.path);
-      setVideo(selected); setMetadata(info); setPoints({}); setAnalysis(null); setAnalysisId(null); setAnalysisWarning(null); setForceManual(false); setError(null); setStep('calibrate'); setView('auto');
+      const fast = settingsRef.current.analysis_mode === 'fast';
+      setVideo(selected); setMetadata(info); setPoints({}); setAnalysis(null); setAnalysisId(null); setAnalysisWarning(null); setForceManual(false); setError(null); setView('auto');
+      runModeRef.current = fast ? 'fast' : 'standard';
+      // Fast mode has no table step: analysis starts as soon as the video is probed.
+      if (fast) await startAnalysis({ video: selected, metadata: info, mode: 'fast' });
+      else setStep('calibrate');
     } catch (caught) {
       setError({ code: errorCode(caught) }); setStep('error');
     }
@@ -369,7 +378,8 @@ export function App() {
     points: normalizeCalibrationPoints(pointOrder.map((name) => points[name]!)),
   } : null;
   const calibrationIssue = calibrationValue ? validateCalibration(calibrationValue) : null;
-  const analysisUsesContinuousVisibility = analysis ? rallyRecognitionMethod(analysis) === 'continuous_visibility' : false;
+  const analysisUsesContinuousVisibility = analysis ? usesDurationHighlights(rallyRecognitionMethod(analysis)) : false;
+  const analysisIsFast = analysis ? rallyRecognitionMethod(analysis) === 'mobilenet_small' : runModeRef.current === 'fast';
   const highlights = analysis?.rallies.filter((rally) => (
     analysisUsesContinuousVisibility
       ? rally.end_time_seconds - rally.start_time_seconds > DURATION_HIGHLIGHT_SECONDS[durationTier]
@@ -405,17 +415,26 @@ export function App() {
     setCustomResetVersion((value) => value + 1);
   };
 
-  const startAnalysis = async () => {
-    if (!video || !metadata || (useManualCalibration && (!calibrationValue || calibrationIssue)) || !platformSupported || !bootstrap?.components.analysis.available) return;
+  const startAnalysis = async (fastRun?: { video: SelectedVideo; metadata: VideoMetadata; mode: 'fast' }) => {
+    const runVideo = fastRun?.video ?? video;
+    if (!platformSupported || !bootstrap?.components.analysis.available) {
+      if (fastRun) setStep('select');
+      return;
+    }
+    if (!runVideo || (!fastRun && (!metadata || (useManualCalibration && (!calibrationValue || calibrationIssue))))) return;
+    runModeRef.current = fastRun ? 'fast' : 'standard';
     updateVideoTaskOwner('single');
     setStep('analyzing'); setProgress({ percent: 0, stage: 'load_model' });
     try {
       setActiveTask(await window.ttcut.startAnalysis({
-        videoPath: video.path,
-        calibrationChoice: useManualCalibration ? { method: 'manual', calibration: calibrationValue! } : { method: 'automatic' },
+        videoPath: runVideo.path,
+        calibrationChoice: fastRun
+          ? { method: 'none' }
+          : useManualCalibration ? { method: 'manual', calibration: calibrationValue! } : { method: 'automatic' },
         device: 'auto',
         historyVisibility: 'visible',
-        normalizeVariableFrameRate: settings.normalize_variable_frame_rate,
+        normalizeVariableFrameRate: settingsRef.current.normalize_variable_frame_rate,
+        analysisMode: fastRun ? 'fast' : 'standard',
       }));
     } catch (caught) {
       if (videoTaskOwnerRef.current === 'single') updateVideoTaskOwner(null);
@@ -554,7 +573,8 @@ export function App() {
         ? { code: opened.analysis.processing.warning_code, message: opened.analysis.processing.warning_code }
         : null);
       setAnalysisId(opened.analysisId);
-      setPoints(opened.calibration.points);
+      setPoints(opened.calibration?.points ?? {});
+      runModeRef.current = rallyRecognitionMethod(opened.analysis) === 'mobilenet_small' ? 'fast' : 'standard';
       setMode('all');
       setBounceThreshold(5);
       setDurationTier('rally');
@@ -691,6 +711,7 @@ export function App() {
               initialVideos={multiVideos}
               preRoll={settings.pre_roll_seconds}
               postRoll={settings.post_roll_seconds}
+              analysisMode={settings.analysis_mode}
               normalizeVariableFrameRate={settings.normalize_variable_frame_rate}
               language={settings.language}
               onTaskStateChange={handleMultiTaskStateChange}
@@ -735,6 +756,21 @@ export function App() {
                   onChange={(language) => void changeLanguage(language)}
                   options={[{ value: 'zh-CN', label: t.chinese }, { value: 'en', label: t.english }] as const}
                   value={settings.language as Language}
+                />
+              </article>
+              <article className="card setting-card">
+                <div><h2>{t.analysisMode}</h2></div>
+                <GlassRadioGroup
+                  ariaLabel={t.analysisMode}
+                  className="compact"
+                  idPrefix="settings-analysis-mode"
+                  name="settings-analysis-mode"
+                  onChange={(analysis_mode) => void saveRolls({ analysis_mode })}
+                  options={[
+                    { value: 'standard', label: t.analysisModeStandard },
+                    { value: 'fast', label: t.analysisModeFast },
+                  ] as const}
+                  value={settings.analysis_mode}
                 />
               </article>
               <article className="card scoreboard-style-setting">
@@ -931,7 +967,7 @@ export function App() {
               <div className="progress-stage">
                 <div className="progress-orb"><span>{Math.round(progress.percent)}%</span></div>
                 <h1>{step === 'analyzing' ? (tableRecognitionStage ? stageText : t.analyzing) : stageText}</h1>
-                <p>{step === 'analyzing' ? (tableRecognitionStage ? stageText : t.analyzingDetail) : video?.name}</p>
+                <p>{step === 'analyzing' && runModeRef.current !== 'fast' ? (tableRecognitionStage ? stageText : t.analyzingDetail) : video?.name}</p>
                 <div className="progress-track"><span style={{ width: `${progress.percent}%` }} /></div>
                 <strong>{stageText}</strong>
                 {activeTask && <button className="secondary" onClick={() => void window.ttcut.cancelTask(activeTask)}>{t.cancel}</button>}
@@ -939,7 +975,7 @@ export function App() {
             )}
 
             {step === 'empty' && (
-              <div className="empty-state"><span>○</span><h1>{t.noRallies}</h1><p>{t.noRalliesDetail}</p><div className="footer-actions"><button className="secondary" onClick={reset}>{t.chooseAnother}</button><button className="primary" onClick={recalibrate}>{t.recalibrate}</button></div></div>
+              <div className="empty-state"><span>○</span><h1>{t.noRallies}</h1>{!analysisIsFast && <p>{t.noRalliesDetail}</p>}<div className="footer-actions"><button className="secondary" onClick={reset}>{t.chooseAnother}</button>{!analysisIsFast && <button className="primary" onClick={recalibrate}>{t.recalibrate}</button>}</div></div>
             )}
 
             {step === 'mode' && analysis && (
@@ -1069,7 +1105,7 @@ export function App() {
                   <button className="primary" onClick={() => {
                     const returnToCustom = error.code === 'INVALID_CUSTOM_SEGMENTS' && exportOriginRef.current === 'custom' && analysis;
                     setError(null);
-                    setStep(returnToCustom ? 'custom' : video && metadata ? 'calibrate' : 'select');
+                    setStep(returnToCustom ? 'custom' : video && metadata && !analysisIsFast ? 'calibrate' : 'select');
                   }}>{t.retry}</button>
                 </div>
               </div>

@@ -7,7 +7,9 @@ import {
   type CutSelectionV1,
   type Rally,
   type RallyRecognitionMethod,
+  usesDurationHighlights,
 } from '../shared/contracts';
+import { isSmallRally, smallClipEnd, smallClipStart } from './small-rally-policy';
 
 const EPSILON = 1e-9;
 export const FINAL_RALLY_TAIL_SECONDS = 1;
@@ -41,10 +43,30 @@ export function finalRallyTailSeconds(method: RallyRecognitionMethod): number {
   return method === 'bounce_events' ? FINAL_RALLY_TAIL_SECONDS : 0;
 }
 
+/** Fast results ignore the configured rolls: their own serve-aware policy applies. */
 export function rallyLeadInStart(rally: Rally, preRollSeconds: number, method: RallyRecognitionMethod): number {
+  if (method === 'mobilenet_small' && isSmallRally(rally)) return smallClipStart(rally);
   const boundary = method === 'continuous_visibility' && 'lead_in_start_time_seconds' in rally
     ? rally.lead_in_start_time_seconds ?? 0 : 0;
   return Math.max(0, rally.start_time_seconds - preRollSeconds, Math.min(rally.start_time_seconds, boundary));
+}
+
+export function rallyClipEnd(
+  rally: Rally,
+  groupEnd: number,
+  postRollSeconds: number,
+  videoDuration: number,
+  method: RallyRecognitionMethod,
+): number {
+  if (method === 'mobilenet_small' && isSmallRally(rally)) return smallClipEnd({ ...rally, end_time_seconds: groupEnd }, videoDuration);
+  // Only bounce recognition needs the fixed tail; always apply the configured roll.
+  return Math.min(videoDuration, groupEnd + finalRallyTailSeconds(method) + postRollSeconds);
+}
+
+/** Raw gaps below this are joined before rolls; fast rallies only join when their clips touch. */
+function rawMergeGapSeconds(method: RallyRecognitionMethod): number {
+  if (method === 'mobilenet_small') return 0;
+  return method === 'hybrid_motion_bounce' ? 3 : 5 - EPSILON;
 }
 
 export class SelectionError extends Error {
@@ -72,7 +94,7 @@ export function selectRallies(result: AnalysisResultV1, selection: CutSelectionV
     if (criterion.kind === 'bounce_count' && !hasBounceCounts(result)) {
       throw new SelectionError('INVALID_HIGHLIGHT_CRITERION');
     }
-    if (criterion.kind === 'duration_tier' && method !== 'continuous_visibility') {
+    if (criterion.kind === 'duration_tier' && !usesDurationHighlights(method)) {
       throw new SelectionError('INVALID_HIGHLIGHT_CRITERION');
     }
     const filtered = criterion.kind === 'bounce_count'
@@ -120,7 +142,7 @@ export function buildCutGroups(
   for (const rally of ordered) {
     const current = raw.at(-1);
     if (current && !excludedBetween(current.rawEnd, rally.start_time_seconds)
-      && rally.start_time_seconds - current.rawEnd < (recognitionMethod === 'hybrid_motion_bounce' ? 3 : 5 - EPSILON)) {
+      && rally.start_time_seconds - current.rawEnd < rawMergeGapSeconds(recognitionMethod)) {
       current.rawEnd = Math.max(current.rawEnd, rally.end_time_seconds);
       current.rallyIds.push(rally.id);
     } else {
@@ -135,9 +157,9 @@ export function buildCutGroups(
   const expanded: CutGroup[] = [];
   for (const group of raw) {
     const firstRally = ordered.find((rally) => rally.id === group.rallyIds[0])!;
+    const lastRally = ordered.find((rally) => rally.id === group.rallyIds.at(-1))!;
     const rollStart = rallyLeadInStart(firstRally, preRollSeconds, recognitionMethod);
-    // Only bounce recognition needs the fixed tail; always apply the configured roll.
-    const rollEnd = Math.min(videoDuration, group.rawEnd + finalRallyTailSeconds(recognitionMethod) + postRollSeconds);
+    const rollEnd = rallyClipEnd(lastRally, group.rawEnd, postRollSeconds, videoDuration, recognitionMethod);
     const [start, end] = clampRollToExclusions(rollStart, rollEnd, group.rawStart, group.rawEnd, excludedFragments);
     if (end <= start) continue;
     const previous = expanded.at(-1);

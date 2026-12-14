@@ -16,6 +16,14 @@ const assets = [
     sourceVariable: 'TTCUT_BLURBALL_SOURCE',
     label: 'BlurBall',
   },
+  {
+    // Fast processing mode (exported to mobilenet_small.onnx / converted for Core ML).
+    target: path.join(modelRoot, 'student_last.pt'),
+    source: process.env.TTCUT_MOBILENET_SMALL_SOURCE?.trim(),
+    sourceVariable: 'TTCUT_MOBILENET_SMALL_SOURCE',
+    label: 'MobileNetV3-Small fast-mode',
+    sha256: '3ae84a103f1ba6a7e1662c465a17ab2899f4764d5b4380a189da82774f4f459a',
+  },
 ];
 
 async function fileExists(filePath) {
@@ -31,5 +39,8 @@ for (const asset of assets) {
     await copyFile(asset.source, asset.target);
   }
   const content = await readFile(asset.target);
+  if (asset.sha256 && createHash('sha256').update(content).digest('hex') !== asset.sha256) {
+    throw new Error(`The ${asset.label} checkpoint is not the frozen release checkpoint: ${asset.target}`);
+  }
   console.log(`${path.basename(asset.target)} ${content.length} ${createHash('sha256').update(content).digest('hex')}`);
 }

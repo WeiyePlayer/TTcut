@@ -102,6 +102,22 @@ for (const model of modelManifest.models) {
     license_files: ['THIRD_PARTY_NOTICES.md'],
   });
 }
+for (const policy of modelManifest.policies ?? []) {
+  components.push({
+    type: 'data',
+    name: policy.filename,
+    version: `sha256:${policy.sha256}`,
+    hashes: [{ alg: 'SHA-256', content: policy.sha256 }],
+    licenses: [{ license: { name: 'NOASSERTION' } }],
+    properties: [
+      { name: 'ttcut:policy-id', value: policy.policy_id },
+      { name: 'ttcut:bound-checkpoint-sha256', value: policy.bound_checkpoint_sha256 },
+      { name: 'ttcut:distribution', value: 'installer-resource' },
+      { name: 'ttcut:resource-path', value: `resources/models/${policy.filename}` },
+    ],
+    license_files: ['THIRD_PARTY_NOTICES.md'],
+  });
+}
 components.push({
   type: 'framework',
   name: 'FFmpeg libx264 optional media component',

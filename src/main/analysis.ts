@@ -3,10 +3,12 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { BrowserWindow } from 'electron';
 import {
+  MOBILENET_SMALL,
   analysisRequestSchema,
   analysisResultSchema,
   calibrationResultSchema,
   workerEventSchema,
+  type AnalysisMode,
   type AnalysisResultV1,
   type BallModelProfile,
   type Calibration,
@@ -74,6 +76,22 @@ function workerEnvironment(
     TTCUT_TABLE_ANALYZE_WEIGHTS: components.tableAnalyzeWeights,
   };
 }
+
+/** Fast analysis decodes with the bundled FFmpeg; end-user machines have none on PATH. */
+function fastWorkerEnvironment(
+  components: Awaited<ReturnType<typeof resolveUsableAnalysisComponents>>,
+  media: { ffmpeg: string; ffprobe: string },
+): NodeJS.ProcessEnv {
+  return {
+    ...analysisProcessEnvironment(process.env),
+    TTCUT_MOBILENET_SMALL_WEIGHTS: components.mobilenetSmallWeights,
+    TTCUT_MOBILENET_SMALL_POLICY: components.mobilenetSmallPolicy,
+    TTCUT_FFMPEG: media.ffmpeg,
+    TTCUT_FFPROBE: media.ffprobe,
+  };
+}
+
+const HDR_TRANSFERS = new Set(['smpte2084', 'arib-std-b67']);
 
 async function runWorker<T>(options: {
   taskId: string;
@@ -177,10 +195,13 @@ export async function startAnalysis(
     device: 'auto' | 'cuda' | 'cpu';
     historyVisibility: 'visible' | 'deferred';
     normalizeVariableFrameRate: boolean;
+    analysisMode?: AnalysisMode;
   },
 ): Promise<string> {
   if (process.platform === 'darwin') return startMacAnalysis(window, value);
   if (hasActiveTasks()) throw new Error('TASK_BUSY');
+  const fast = value.analysisMode === 'fast';
+  if (fast !== (value.calibrationChoice.method === 'none')) throw new Error('INVALID_REQUEST');
   let sourceMetadata = await probeVideo(value.videoPath);
   if ((value.calibrationChoice.method === 'manual' || value.calibrationChoice.method === 'precalibrated')
     && (sourceMetadata.width !== value.calibrationChoice.calibration.video_width
@@ -195,6 +216,7 @@ export async function startAnalysis(
   const effectiveAnalysisMode: BlurBallAnalysisMode = 'full';
   const python = analysisComponents.python;
   const mediaComponents = await resolveUsableMediaComponents();
+  if (fast && (!mediaComponents.ffmpeg || !mediaComponents.ffprobe)) throw new Error('MEDIA_COMPONENT_MISSING');
   const encoder = mediaComponents.mediaEncoder === 'unavailable' ? null : mediaComponents.mediaEncoder;
   const controller = beginTrackedTask(taskId);
   let processing: ProcessingMediaOutcome | null = null;
@@ -242,8 +264,9 @@ export async function startAnalysis(
       // again after calibration so VFR detection and the cache identity belong
       // to the exact source that will enter the processing stage.
       sourceMetadata = await probeVideo(value.videoPath, controller.signal);
-      if (sourceMetadata.width !== calibrationChoice.calibration.video_width
-        || sourceMetadata.height !== calibrationChoice.calibration.video_height) {
+      const chosenCalibration = 'calibration' in calibrationChoice ? calibrationChoice.calibration : undefined;
+      if (chosenCalibration && (sourceMetadata.width !== chosenCalibration.video_width
+        || sourceMetadata.height !== chosenCalibration.video_height)) {
         throw workerFailure('INVALID_CALIBRATION', 'The source dimensions changed during calibration.');
       }
 
@@ -353,7 +376,21 @@ export async function startAnalysis(
       }
       if (!processing) throw workerFailure('CFR_PROCESSING_MEDIA_MISSING', 'Processing media was not prepared.');
       const processingMedia = processing;
-      const request = analysisRequestSchema.parse({
+      const request = fast ? analysisRequestSchema.parse({
+        schema_version: 6,
+        task_id: taskId,
+        video_path: processingMedia.metadata.path,
+        device: requestedDevice,
+        video_metadata: {
+          ...workerVideoMetadata(processingMedia.metadata),
+          width: processingMedia.metadata.width,
+          height: processingMedia.metadata.height,
+          hdr: HDR_TRANSFERS.has(processingMedia.metadata.color_transfer ?? ''),
+        },
+        analysis_mode: 'fast',
+        rally_recognition: { method: 'mobilenet_small' },
+        sampling_fps: MOBILENET_SMALL.analysis_fps,
+      }) : analysisRequestSchema.parse({
         schema_version: ballModelProfile === 'tracknet_v1' ? 4 : 5,
         task_id: taskId,
         video_path: processingMedia.metadata.path,
@@ -370,11 +407,13 @@ export async function startAnalysis(
         module: 'ttcut_worker.worker',
         runtimeVariant: analysisComponents.runtimeVariant,
         cwd: analysisComponents.worker,
-        env: workerEnvironment(
-          analysisComponents,
-          ballModelProfile === 'blurball_v1',
-          ballModelProfile === 'tracknet_v1',
-        ),
+        env: fast
+          ? fastWorkerEnvironment(analysisComponents, { ffmpeg: mediaComponents.ffmpeg!, ffprobe: mediaComponents.ffprobe! })
+          : workerEnvironment(
+            analysisComponents,
+            ballModelProfile === 'blurball_v1',
+            ballModelProfile === 'tracknet_v1',
+          ),
         request,
         parseResult: (data): AnalysisResultV1 => analysisResultSchema.parse(data),
         onProgress: (event) => emitProgress(
@@ -397,8 +436,9 @@ export async function startAnalysis(
           warning_code: processingMedia.warningCode,
         },
       });
-      const calibration: Calibration | undefined = data.calibration ?? calibrationChoice.calibration;
-      if (!calibration) throw workerFailure('ANALYSIS_CALIBRATION_MISSING', 'Worker did not return calibration.');
+      // Fast results are calibration-free; never attach a placeholder table.
+      const calibration: Calibration | undefined = fast ? undefined : data.calibration ?? chosenCalibration;
+      if (!fast && !calibration) throw workerFailure('ANALYSIS_CALIBRATION_MISSING', 'Worker did not return calibration.');
       if (controller.cancelRequested || controller.signal.aborted) {
         throw workerFailure('ANALYSIS_CANCELLED', 'Analysis was cancelled.', { cancelled: true });
       }
@@ -417,7 +457,8 @@ export async function startAnalysis(
         decodedFrames: workerResult.video.frame_count,
         rallyCount: workerResult.rallies.length,
         calibration,
-        model: ballModelProfile,
+        model: fast ? 'mobilenet_small' : ballModelProfile,
+        smallModel: 'small_model' in workerResult ? workerResult.small_model : undefined,
         modelInput: workerResult.model_provenance?.main_input,
         analysisRoi: workerResult.model_provenance?.roi,
         trajectory: workerResult.model_provenance?.trajectory,
@@ -427,7 +468,7 @@ export async function startAnalysis(
       if (controller.cancelRequested || controller.signal.aborted) {
         throw workerFailure('ANALYSIS_CANCELLED', 'Analysis was cancelled.', { cancelled: true });
       }
-      terminalEvent = { type: 'analysis-result', taskId, analysisId: record.id, calibration, data };
+      terminalEvent = { type: 'analysis-result', taskId, analysisId: record.id, ...(calibration ? { calibration } : {}), data };
     } catch (error) {
       const cancelled = controller.cancelRequested
         || (error instanceof CfrNormalizationError && error.cancelled)
@@ -469,9 +510,9 @@ export async function startAnalysis(
     codec: sourceMetadata.video_codec, width: sourceMetadata.width, height: sourceMetadata.height,
     fps: sourceMetadata.fps, frameCount: sourceMetadata.frame_count,
     variableFrameRate: sourceMetadata.variable_frame_rate,
-    calibrationMethod: value.calibrationChoice.method, analysisMode: effectiveAnalysisMode,
-    rallyRecognitionMethod: ballModelProfile === 'tracknet_v1' ? 'continuous_visibility' : 'hybrid_motion_bounce',
-    confidenceThreshold: 0.30,
+    calibrationMethod: value.calibrationChoice.method, analysisMode: fast ? 'fast' : effectiveAnalysisMode,
+    rallyRecognitionMethod: fast ? 'mobilenet_small' : ballModelProfile === 'tracknet_v1' ? 'continuous_visibility' : 'hybrid_motion_bounce',
+    ...(fast ? { samplingFps: MOBILENET_SMALL.analysis_fps } : { confidenceThreshold: 0.30 }),
     normalizeVariableFrameRate: value.normalizeVariableFrameRate,
   })}`).catch(() => undefined);
   return taskId;

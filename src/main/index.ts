@@ -18,6 +18,7 @@ import {
   BLURBALL_ANALYSIS_MODE_VALUES,
   RALLY_RECOGNITION_METHOD_VALUES,
   appSettingsSchema,
+  ANALYSIS_MODE_DEFAULT,
   calibrationChoiceSchema,
   exportRequestSchema,
   historySummarySchema,
@@ -211,12 +212,18 @@ function registerIpc(): void {
     if (historyVisibility !== 'visible' && historyVisibility !== 'deferred') throw new Error('INVALID_REQUEST');
     const normalizeVariableFrameRate = record.normalizeVariableFrameRate;
     if (typeof normalizeVariableFrameRate !== 'boolean') throw new Error('INVALID_REQUEST');
+    const analysisMode = record.analysisMode ?? ANALYSIS_MODE_DEFAULT;
+    if (analysisMode !== 'standard' && analysisMode !== 'fast') throw new Error('INVALID_REQUEST');
+    const calibrationChoice = calibrationChoiceSchema.parse(record.calibrationChoice);
+    // Fast analysis never calibrates; standard analysis always does.
+    if ((analysisMode === 'fast') !== (calibrationChoice.method === 'none')) throw new Error('INVALID_REQUEST');
     return startAnalysis(currentWindow(), {
       videoPath: record.videoPath,
-      calibrationChoice: calibrationChoiceSchema.parse(record.calibrationChoice),
+      calibrationChoice,
       device,
       historyVisibility,
       normalizeVariableFrameRate,
+      analysisMode,
     });
   });
   ipcMain.handle(IPC.exportStart, async (_event, value: unknown) => {

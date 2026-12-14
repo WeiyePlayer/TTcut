@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "opset": 20,
   "exporter": {
     "python": "3.12.13",
@@ -64,6 +64,43 @@
         ],
         "dtype": "float32"
       }
+    },
+    {
+      "model_id": "mobilenet_small_rally",
+      "identifier": "student_last",
+      "filename": "mobilenet_small.onnx",
+      "size_bytes": 6363940,
+      "sha256": "d7f0b74a16ca2280d33407109530de76f5f8d617dfcbf6de99bb7144ac7e695e",
+      "source_filename": "student_last.pt",
+      "source_sha256": "3ae84a103f1ba6a7e1662c465a17ab2899f4764d5b4380a189da82774f4f459a",
+      "input": {
+        "name": "input",
+        "shape": [
+          "batch",
+          3,
+          256,
+          "width"
+        ],
+        "dtype": "float32"
+      },
+      "output": {
+        "name": "logits",
+        "shape": [
+          "batch",
+          3
+        ],
+        "dtype": "float32"
+      }
+    }
+  ],
+  "policies": [
+    {
+      "policy_id": "rally_decoder_v5",
+      "model_id": "54429b3382cb9e85-6fps-merged75v-ema-refit-v5",
+      "filename": "rally_decoder_v5_merged75v_ema_6fps.json",
+      "size_bytes": 12547,
+      "sha256": "1296809b240496f31e4df6e7c1a12ae3dfc44a6330f48c5ab9471f828a92cf5f",
+      "bound_checkpoint_sha256": "3ae84a103f1ba6a7e1662c465a17ab2899f4764d5b4380a189da82774f4f459a"
     }
   ]
 }

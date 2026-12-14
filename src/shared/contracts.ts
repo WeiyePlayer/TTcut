@@ -13,7 +13,7 @@ export const BLURBALL_CONFIDENCE_THRESHOLD_STEP = 0.05;
 export const BLURBALL_ANALYSIS_MODE_VALUES = ['full', 'two_stage'] as const;
 export const BLURBALL_ANALYSIS_MODE_DEFAULT = 'full' as const;
 export const BLURBALL_REFINEMENT_EXPANSION_SECONDS = 0.75;
-export const RALLY_RECOGNITION_METHOD_VALUES = ['bounce_events', 'continuous_visibility', 'hybrid_motion_bounce'] as const;
+export const RALLY_RECOGNITION_METHOD_VALUES = ['bounce_events', 'continuous_visibility', 'hybrid_motion_bounce', 'mobilenet_small'] as const;
 export const RALLY_RECOGNITION_METHOD_DEFAULT = 'hybrid_motion_bounce' as const;
 export const DURATION_HIGHLIGHT_TIER_VALUES = ['short_rally', 'rally', 'long_rally'] as const;
 export const DURATION_HIGHLIGHT_SECONDS = {
@@ -22,6 +22,20 @@ export const DURATION_HIGHLIGHT_SECONDS = {
   long_rally: 4.8,
 } as const;
 export const BALL_MODEL_PROFILE_VALUES = ['tracknet_v1', 'blurball_v1'] as const;
+export const ANALYSIS_MODE_VALUES = ['standard', 'fast'] as const;
+export const ANALYSIS_MODE_DEFAULT = 'standard' as const;
+export const MOBILENET_SMALL = {
+  checkpoint_sha256: '3ae84a103f1ba6a7e1662c465a17ab2899f4764d5b4380a189da82774f4f459a',
+  config_sha256: '1296809b240496f31e4df6e7c1a12ae3dfc44a6330f48c5ab9471f828a92cf5f',
+  model_id: '54429b3382cb9e85-6fps-merged75v-ema-refit-v5',
+  algorithm: 'huji_evidence_refinement_v1',
+  analysis_fps: 6,
+  min_play_seconds: 2,
+  input_height: 256,
+  policy_filename: 'rally_decoder_v5_merged75v_ema_6fps.json',
+  /** Same bytes on both platforms: OpenCV INTER_AREA, JPEG Q95 round trip, ImageNet RGB. */
+  preprocessing: 'full_frame_cv2_area_height256_jpeg95_cv2_rgb_imagenet_v1',
+} as const;
 const LEGACY_RESULT_MODEL_PROFILES = BALL_MODEL_PROFILE_VALUES;
 
 const finiteNumber = z.number().finite();
@@ -239,10 +253,23 @@ export const calibrationSchema = z.object({
   }).strict(),
 }).strict();
 
+const manualCalibrationChoiceSchema = z.object({ method: z.literal('manual'), calibration: calibrationSchema }).strict();
+const automaticCalibrationChoiceSchema = z.object({ method: z.literal('automatic') }).strict();
+const precalibratedCalibrationChoiceSchema = z.object({ method: z.literal('precalibrated'), calibration: calibrationSchema, table_analysis: tableAnalysisSchema.optional() }).strict();
+
+// Calibrated standard-mode workers never receive `none`.
+const workerCalibrationChoiceSchema = z.discriminatedUnion('method', [
+  manualCalibrationChoiceSchema,
+  automaticCalibrationChoiceSchema,
+  precalibratedCalibrationChoiceSchema,
+]);
+
+// `none` is valid only for fast analysis, which never calibrates the table.
 export const calibrationChoiceSchema = z.discriminatedUnion('method', [
-  z.object({ method: z.literal('manual'), calibration: calibrationSchema }).strict(),
-  z.object({ method: z.literal('automatic') }).strict(),
-  z.object({ method: z.literal('precalibrated'), calibration: calibrationSchema, table_analysis: tableAnalysisSchema.optional() }).strict(),
+  manualCalibrationChoiceSchema,
+  automaticCalibrationChoiceSchema,
+  precalibratedCalibrationChoiceSchema,
+  z.object({ method: z.literal('none') }).strict(),
 ]);
 
 const analysisVideoMetadataSchema = z.object({
@@ -258,7 +285,7 @@ export const analysisRequestV1Schema = z.object({
   video_path: z.string().min(1),
   device: z.enum(DEVICE_VALUES),
   video_metadata: analysisVideoMetadataSchema,
-  calibration_choice: calibrationChoiceSchema,
+  calibration_choice: workerCalibrationChoiceSchema,
   blurball_confidence_threshold: finiteNumber
     .min(BLURBALL_CONFIDENCE_THRESHOLD_MIN)
     .max(BLURBALL_CONFIDENCE_THRESHOLD_MAX)
@@ -297,7 +324,7 @@ export const analysisRequestV2Schema = z.object({
   video_path: z.string().min(1),
   device: z.enum(DEVICE_VALUES),
   video_metadata: analysisVideoMetadataSchema,
-  calibration_choice: calibrationChoiceSchema,
+  calibration_choice: workerCalibrationChoiceSchema,
   analysis: blurballAnalysisConfigSchema,
 }).strict();
 
@@ -320,7 +347,24 @@ export const analysisRequestV5Schema = analysisRequestV4Schema.extend({
   rally_recognition: z.object({ method: z.literal('hybrid_motion_bounce') }).strict(),
 }).strict();
 
+export const analysisRequestV6Schema = z.object({
+  schema_version: z.literal(6),
+  task_id: z.string().uuid(),
+  video_path: z.string().min(1),
+  device: z.enum(DEVICE_VALUES),
+  video_metadata: analysisVideoMetadataSchema.extend({
+    // Displayed (upright) dimensions; HDR input is tone-mapped like macOS.
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+    hdr: z.boolean(),
+  }).strict(),
+  analysis_mode: z.literal('fast'),
+  rally_recognition: z.object({ method: z.literal('mobilenet_small') }).strict(),
+  sampling_fps: z.literal(MOBILENET_SMALL.analysis_fps),
+}).strict();
+
 export const analysisRequestSchema = z.union([
+  analysisRequestV6Schema,
   analysisRequestV5Schema,
   analysisRequestV1Schema,
   analysisRequestV2Schema,
@@ -419,10 +463,44 @@ export const continuousVisibilityBoardCountRallySchema = z.object({
   { message: 'Rally lead-in must not start after the rally' },
 );
 
+const smallPhaseLabelSchema = z.enum(['serve', 'play', 'other']);
+const smallPhaseObjectSchema = z.object({
+  label: smallPhaseLabelSchema,
+  start_frame: z.number().int().positive(),
+  end_frame: z.number().int().positive(),
+  start_sec: finiteNumber.nonnegative(),
+  end_sec: finiteNumber.positive(),
+  duration_sec: finiteNumber.positive(),
+  mean_score: finiteNumber.min(0).max(1).optional(),
+}).strict();
+const validPhase = (phase: { start_sec: number; end_sec: number; start_frame: number; end_frame: number }) => (
+  phase.end_sec > phase.start_sec && phase.end_frame >= phase.start_frame
+);
+export const smallPhaseSchema = smallPhaseObjectSchema.refine(validPhase, { message: 'Phase end must be after its start' });
+
+export const mobilenetSmallRallySchema = z.object({
+  id: z.string().regex(/^rally_\d{3,}$/),
+  index: z.number().int().positive(),
+  start_time_seconds: finiteNumber.nonnegative(),
+  end_time_seconds: finiteNumber.positive(),
+  kind: z.enum(['serve_and_play', 'serve_only', 'play_only']),
+  has_serve: z.boolean(),
+  has_play: z.boolean(),
+  touches_video_start: z.boolean(),
+  touches_video_end: z.boolean(),
+  phases: z.array(smallPhaseObjectSchema.extend({ label: z.enum(['serve', 'play']) }).strict()
+    .refine(validPhase, { message: 'Phase end must be after its start' })).min(1),
+  default_clip_start_time_seconds: finiteNumber.nonnegative().optional(),
+}).strict().refine(
+  (rally) => rally.end_time_seconds > rally.start_time_seconds,
+  { message: 'Rally end time must be after start time' },
+);
+
 export const rallySchema = z.union([
   bounceRallySchema,
   continuousVisibilityRallySchema,
   continuousVisibilityBoardCountRallySchema,
+  mobilenetSmallRallySchema,
 ]);
 
 const analysisResultBaseSchema = z.object({
@@ -797,7 +875,61 @@ export const hybridAnalysisResultV3Schema = analysisResultBaseSchema.extend({
   }
 });
 
+const SMALL_EPSILON = 1e-6;
+
+export function smallPlayDuration(rally: Pick<MobilenetSmallRally, 'phases' | 'start_time_seconds' | 'end_time_seconds'>): number {
+  return rally.phases.reduce((total, phase) => total + (phase.label === 'play'
+    ? Math.max(0, Math.min(phase.end_sec, rally.end_time_seconds) - Math.max(phase.start_sec, rally.start_time_seconds))
+    : 0), 0);
+}
+
+export const mobilenetSmallAnalysisResultV4Schema = analysisResultBaseSchema.extend({
+  schema_version: z.literal(4),
+  rallies: z.array(mobilenetSmallRallySchema),
+  segments: z.array(smallPhaseSchema),
+  rally_recognition: z.object({
+    method: z.literal('mobilenet_small'),
+    version: z.literal(5),
+    model_id: z.literal(MOBILENET_SMALL.model_id),
+    algorithm: z.literal(MOBILENET_SMALL.algorithm),
+    analysis_fps: z.literal(MOBILENET_SMALL.analysis_fps),
+    min_play_seconds: z.literal(MOBILENET_SMALL.min_play_seconds),
+  }).strict(),
+  small_model: z.object({
+    checkpoint_sha256: z.literal(MOBILENET_SMALL.checkpoint_sha256),
+    config_sha256: z.literal(MOBILENET_SMALL.config_sha256),
+    decoder_id: z.literal(MOBILENET_SMALL.model_id),
+    preprocessing: z.string().min(1),
+    engine: z.enum(['onnx', 'coreml']),
+    provider: z.enum(['directml', 'cpu', 'cpuAndNeuralEngine', 'cpuAndGPU', 'cpuOnly']),
+    model_filename: z.string().min(1),
+    model_sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    runtime_version: z.string().min(1),
+    batch_size: z.number().int().positive().optional(),
+    precision: z.enum(['float32', 'float16']).optional(),
+    fallback_reason: z.string().min(1).optional(),
+    sampling_fps: finiteNumber.positive(),
+    sampling_frame_count: z.number().int().positive(),
+    input_width: z.number().int().positive(),
+    input_height: z.literal(MOBILENET_SMALL.input_height),
+  }).strict(),
+}).strict().superRefine((result, ctx) => {
+  const invalid = (message: string) => ctx.addIssue({ code: 'custom', message });
+  // Fast results are calibration-free and never claim ball tracking or board counts.
+  if (result.calibration || result.table_analysis || result.model_provenance || result.inference_runtime) {
+    invalid('Fast results must not include calibration or ball-model provenance');
+  }
+  for (const [i, rally] of result.rallies.entries()) {
+    if (rally.index !== i + 1 || rally.id !== `rally_${String(i + 1).padStart(3, '0')}`) invalid('Rally identifiers must be sequential');
+    if (rally.end_time_seconds > result.video.duration_seconds + SMALL_EPSILON) invalid('Rallies must be source-bound');
+    if (i > 0 && rally.start_time_seconds < result.rallies[i - 1]!.end_time_seconds - SMALL_EPSILON) invalid('Rallies must be ordered and non-overlapping');
+    if (smallPlayDuration(rally) + 1e-9 < MOBILENET_SMALL.min_play_seconds) invalid('Every retained rally needs at least two seconds of play');
+    if (rally.default_clip_start_time_seconds !== undefined && rally.default_clip_start_time_seconds > rally.end_time_seconds) invalid('Default clip start must precede the rally end');
+  }
+});
+
 export const analysisResultSchema = z.union([
+  mobilenetSmallAnalysisResultV4Schema,
   hybridAnalysisResultV3Schema,
   continuousVisibilityAnalysisResultV3Schema,
   legacyAnalysisResultV1Schema,
@@ -944,6 +1076,7 @@ export const appSettingsSchema = z.object({
   mac_hardware_decode: z.boolean().optional(),
   mac_hardware_encode: z.boolean().optional(),
   scoreboard_style: scoreboardStyleSchema.optional(),
+  analysis_mode: z.enum(ANALYSIS_MODE_VALUES).default(ANALYSIS_MODE_DEFAULT),
 }).strict();
 
 export const historySourceSchema = z.object({
@@ -986,7 +1119,8 @@ export const historyRecordSchema = z.object({
   id: z.string().uuid(),
   analyzed_at: z.string().min(1),
   source: historySourceSchema,
-  calibration: calibrationSchema,
+  // Fast analyses are calibration-free; every standard record keeps its calibration.
+  calibration: calibrationSchema.optional(),
   analysis: analysisResultSchema,
   visible_in_history: z.boolean().default(true),
   completion_kind: z.enum(['analysis', 'export']).default('analysis'),
@@ -1098,10 +1232,12 @@ export type Calibration = z.infer<typeof calibrationSchema>;
 export type CalibrationChoice = z.infer<typeof calibrationChoiceSchema>;
 export type TableAnalysis = z.infer<typeof tableAnalysisSchema>;
 export type BallModelProfile = typeof BALL_MODEL_PROFILE_VALUES[number];
+export type AnalysisMode = typeof ANALYSIS_MODE_VALUES[number];
 export type AnalysisRequestV1 = z.infer<typeof analysisRequestV1Schema>;
 export type AnalysisRequestV2 = z.infer<typeof analysisRequestV2Schema>;
 export type AnalysisRequestV3 = z.infer<typeof analysisRequestV3Schema>;
 export type AnalysisRequest = z.infer<typeof analysisRequestSchema>;
+export type AnalysisRequestV6 = z.infer<typeof analysisRequestV6Schema>;
 export type BlurBallAnalysisConfig = z.infer<typeof blurballAnalysisConfigSchema>;
 export type BlurBallAnalysisMode = typeof BLURBALL_ANALYSIS_MODE_VALUES[number];
 export type RallyRecognitionConfig = z.infer<typeof rallyRecognitionConfigSchema>;
@@ -1119,6 +1255,9 @@ export type BounceAnalysisResultV2 = z.infer<typeof bounceAnalysisResultV2Schema
 export type ContinuousVisibilityAnalysisResultV2 = z.infer<typeof continuousVisibilityAnalysisResultV2Schema>;
 export type ContinuousVisibilityAnalysisResultV3 = z.infer<typeof continuousVisibilityAnalysisResultV3Schema>;
 export type HybridAnalysisResultV3 = z.infer<typeof hybridAnalysisResultV3Schema>;
+export type MobilenetSmallAnalysisResultV4 = z.infer<typeof mobilenetSmallAnalysisResultV4Schema>;
+export type MobilenetSmallRally = z.infer<typeof mobilenetSmallRallySchema>;
+export type SmallPhase = z.infer<typeof smallPhaseSchema>;
 export type BounceAnalysisResult = LegacyAnalysisResultV1 | BounceAnalysisResultV2 | HybridAnalysisResultV3 | ContinuousVisibilityAnalysisResultV3;
 
 export function rallyRecognitionMethod(result: AnalysisResultV1): RallyRecognitionMethod {
@@ -1126,7 +1265,14 @@ export function rallyRecognitionMethod(result: AnalysisResultV1): RallyRecogniti
 }
 
 export function hasBounceCounts(result: AnalysisResultV1): result is BounceAnalysisResult {
-  return rallyRecognitionMethod(result) !== 'continuous_visibility' || result.schema_version === 3;
+  const method = rallyRecognitionMethod(result);
+  if (method === 'mobilenet_small') return false;
+  return method !== 'continuous_visibility' || result.schema_version === 3;
+}
+
+/** Highlights are chosen by duration for methods without trustworthy board counts. */
+export function usesDurationHighlights(method: RallyRecognitionMethod): boolean {
+  return method === 'continuous_visibility' || method === 'mobilenet_small';
 }
 export type CalibrationResultV1 = z.infer<typeof calibrationResultSchema>;
 export type WorkerEventV1 = z.infer<typeof workerEventSchema>;

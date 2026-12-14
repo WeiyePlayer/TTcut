@@ -517,7 +517,48 @@ def _emit_provider_fallback(task_id: str) -> None:
     })
 
 
+def _progress_emitter(task_id: str):
+    def progress(stage: str, current: int, total: int) -> None:
+        percent = min(100.0, current / total * 100) if total else 0.0
+        emit({"type": "progress", "task_id": task_id, "stage": stage,
+              "current": current, "total": total, "percent": round(percent, 4)})
+    return progress
+
+
+def analyze_fast_with_provider_fallback(request: dict) -> dict:
+    """Fast analysis restarts on CPU once if DirectML fails at any point."""
+    from .mobilenet_analysis import analyze_mobilenet_small
+
+    task_id = request["task_id"]
+    progress = _progress_emitter(task_id)
+    if request["device"] not in {"auto", "directml"} or os.environ.get("TTCUT_FORCE_ONNX_CPU") == "1":
+        return analyze_mobilenet_small(request, progress)
+    environment_keys = ("TTCUT_FORCE_ONNX_CPU", "TTCUT_DIRECTML_FALLBACK_REASON")
+    previous_environment = {key: os.environ.get(key) for key in environment_keys}
+    try:
+        try:
+            return analyze_mobilenet_small(request, progress)
+        except DirectMLFallbackRequired as fallback:
+            from .directml_probe import remember_failure
+            traceback.print_exception(fallback, file=sys.stderr)
+            reason = f"DirectML runtime failure: {fallback}; cause={fallback.__cause__}"
+            remember_failure(os.environ.get("TTCUT_MOBILENET_SMALL_WEIGHTS", ""), reason)
+            os.environ["TTCUT_DIRECTML_FALLBACK_REASON"] = reason
+            print(f"{reason}. Restarting once on CPU.", file=sys.stderr, flush=True)
+            _emit_provider_fallback(task_id)
+        os.environ["TTCUT_FORCE_ONNX_CPU"] = "1"
+        return analyze_mobilenet_small(request, progress)
+    finally:
+        for key, previous in previous_environment.items():
+            if previous is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = previous
+
+
 def analyze_with_provider_fallback(request: dict) -> dict:
+    if request.get("schema_version") == 6:
+        return analyze_fast_with_provider_fallback(request)
     profile = request.get("ball_model_profile", "blurball_v1")
     if (
         profile == "tracknet_v1"
