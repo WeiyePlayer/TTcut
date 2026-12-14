@@ -50,6 +50,13 @@ export const nativeEventSchema = z.object({
   rallyTimebaseVersion: z.literal(1).optional(),
   observedPauses: z.array(z.object({ start: number.nonnegative(), end: positive }).strict()
     .refine(pause => pause.end > pause.start)).optional(),
+  // contracts.ts imports this module; the fast-result schema validates these arrays strictly.
+  smallSegments: z.array(z.record(z.string(), z.unknown())).optional(),
+  smallRallies: z.array(z.record(z.string(), z.unknown())).optional(),
+  smallModel: z.object({
+    computeUnits: z.literal('cpuOnly'), precision: z.literal('float32'), batchSize: positive.int(),
+    samplingFrameCount: positive.int(), inputWidth: positive.int(), inputHeight: z.literal(256), osVersion: z.string().min(1),
+  }).strict().optional(),
   video: nativeVideoSchema.optional(), outputPath: z.string().optional(),
   error: z.object({ code: z.string(), message: z.string() }).strict().optional(),
 }).strict();

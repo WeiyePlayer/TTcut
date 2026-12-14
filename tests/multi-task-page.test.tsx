@@ -423,6 +423,7 @@ describe('multi-task clipping', () => {
       device: 'auto',
       historyVisibility: 'deferred',
       normalizeVariableFrameRate: true,
+      analysisMode: 'standard',
     });
 
     act(() => listener?.({
@@ -465,6 +466,23 @@ describe('multi-task clipping', () => {
     }));
     await waitFor(() => expect(startAnalysis).toHaveBeenCalledTimes(2));
     expect(startAnalysis.mock.calls[1]?.[0]).toMatchObject({ videoPath: videos[1]!.path });
+  });
+
+  it('runs a fast batch without table calibration and filters highlights by duration tier', async () => {
+    render(<MultiTaskPage initialVideos={videos} preRoll={5} postRoll={4} analysisMode="fast" onOpenAnalysis={vi.fn()} />);
+    const group = await screen.findByRole('group', { name: 'first.mp4 的剪辑模式' });
+    const highlight = within(group).getByRole('button', { name: '精彩回合' });
+    await waitFor(() => expect(highlight).not.toBeDisabled());
+    fireEvent.click(highlight);
+    expect(screen.getByRole('radio', { name: '相持' })).toBeChecked();
+    expect(screen.queryByRole('radio', { name: '5板' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '开始分析剪辑' }));
+    await waitFor(() => expect(startAnalysis).toHaveBeenCalledTimes(1));
+    expect(startAutoCalibration).not.toHaveBeenCalled();
+    expect(startAnalysis.mock.calls[0]?.[0]).toMatchObject({
+      videoPath: videos[0]!.path, calibrationChoice: { method: 'none' }, analysisMode: 'fast',
+    });
   });
 
   it('reports an export failure received before its task ID is returned', async () => {
@@ -962,7 +980,7 @@ describe('multi-task clipping', () => {
     fireEvent.click(document.querySelector('.batch-start')!);
     await waitFor(() => expect(startAnalysis).toHaveBeenCalledTimes(1));
     expect(startAnalysis.mock.calls[0]?.[0]).not.toHaveProperty('ballModelProfile');
-    expect(startAnalysis.mock.calls[0]?.[0]).not.toHaveProperty('analysisMode');
+    expect(startAnalysis.mock.calls[0]?.[0]).toMatchObject({ analysisMode: 'standard' });
     expect(startAnalysis.mock.calls[0]?.[0]).not.toHaveProperty('rallyRecognitionMethod');
 
     act(() => listener?.({

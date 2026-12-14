@@ -1,4 +1,5 @@
 import type {
+  AnalysisMode,
   AnalysisResultV1,
   BatchExportRequest,
   BatchExportResult,
@@ -52,7 +53,7 @@ export type BootstrapData = {
 
 export type AppEvent =
   | { type: 'progress'; data: TaskProgress }
-  | { type: 'analysis-result'; taskId: string; analysisId: string; calibration: Calibration; data: AnalysisResultV1 }
+  | { type: 'analysis-result'; taskId: string; analysisId: string; calibration?: Calibration; data: AnalysisResultV1 }
   | { type: 'calibration-result'; taskId: string; calibration: Calibration; tableAnalysis: TableAnalysis }
   | { type: 'export-result'; taskId: string; data: ExportResult }
   | { type: 'batch-export-result'; taskId: string; data: BatchExportResult }
@@ -71,7 +72,7 @@ export type HistoryOpenResultV1 = {
   analysisId: string;
   video: SelectedVideo;
   analysis: AnalysisResultV1;
-  calibration: Calibration;
+  calibration?: Calibration;
   customEditorDraft?: CustomEditorDraft;
   /** The recorded original on this computer; `video` may be a constant-frame-rate cache. */
   sourcePath?: string;
@@ -104,6 +105,7 @@ export interface TTcutApi {
     device: 'auto' | 'directml' | 'cuda' | 'cpu';
     historyVisibility: 'visible' | 'deferred';
     normalizeVariableFrameRate: boolean;
+    analysisMode?: AnalysisMode;
   }): Promise<string>;
   startExport(input: ExportRequest): Promise<string>;
   startBatchExport(input: BatchExportRequest): Promise<string>;

@@ -224,13 +224,13 @@ export class HistoryStore {
 
   async upsert(
     analysis: AnalysisResultV1,
-    calibration: Calibration,
+    calibration: Calibration | undefined,
     visibleInHistory = true,
   ): Promise<HistoryRecordV1> {
     return this.mutate(() => this.upsertRecord(analysis, calibration, visibleInHistory));
   }
 
-  private async upsertRecord(analysis: AnalysisResultV1, calibration: Calibration, visibleInHistory: boolean): Promise<HistoryRecordV1> {
+  private async upsertRecord(analysis: AnalysisResultV1, calibration: Calibration | undefined, visibleInHistory: boolean): Promise<HistoryRecordV1> {
     const source = await this.sourceFor(analysis.source_video?.path ?? analysis.video.path);
     // Every analysis run is a new version with its own ID. A pending run is
     // committed only after export succeeds (or an explicit analysis-only
@@ -240,7 +240,7 @@ export class HistoryStore {
       id: randomUUID(),
       analyzed_at: new Date().toISOString(),
       source,
-      calibration,
+      ...(calibration ? { calibration } : {}),
       analysis,
       visible_in_history: visibleInHistory,
       completion_kind: 'analysis',

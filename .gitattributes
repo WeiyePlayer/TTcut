@@ -1,0 +1,2 @@
+# Frozen model policy bytes are hash-verified at build and run time.
+resources/models/rally_decoder_v5_merged75v_ema_6fps.json -text

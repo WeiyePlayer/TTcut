@@ -2,7 +2,7 @@ import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import { app, type BrowserWindow } from 'electron';
-import { analysisResultSchema, calibrationSchema, tableAnalysisSchema, SOURCE_TIME_RALLY_TIMEBASE, type Calibration, type TableAnalysis, type AnalysisResultV1 } from '../../shared/contracts';
+import { analysisResultSchema, calibrationSchema, tableAnalysisSchema, MOBILENET_SMALL, SOURCE_TIME_RALLY_TIMEBASE, type Calibration, type TableAnalysis, type AnalysisResultV1 } from '../../shared/contracts';
 import type { NativeEvent } from '../../shared/native-contracts';
 import type { AppEvent } from '../../shared/api';
 import { IPC } from '../../shared/ipc';
@@ -10,6 +10,7 @@ import { overallAnalysisProgress } from '../../domain/analysis-progress';
 import { beginTrackedTask, endTrackedTask } from '../processes';
 import { getHistoryStore } from '../history';
 import { callNative, probeMacVideo, renderMacMedia } from './client';
+import { MAC_FAST_MODEL_WEIGHTS, macRuntimeFileSha256 } from './runtime';
 import { logLine } from '../logger';
 import { loadSettings } from '../settings';
 import { removeProcessingCache } from '../processing-media';
@@ -110,8 +111,32 @@ function failure(taskId: string, error: unknown, cancelled: boolean, kind: strin
   const code = cancelled ? `${kind}_CANCELLED` : error instanceof Error && 'code' in error ? String(error.code) : `${kind}_FAILED`;
   return { type: 'error', taskId, code, message: error instanceof Error ? error.message : String(error) };
 }
+/** Fast mode: Core ML MobileNetSmall scores and the shared v5 decoder; no table calibration. */
+function fastResult(result: NativeEvent, video: AnalysisResultV1['video'], source: AnalysisResultV1['video'],
+  processing: NonNullable<AnalysisResultV1['processing']>, modelSha256: string): AnalysisResultV1 {
+  if (!result.smallRallies || !result.smallSegments || !result.smallModel) throw new Error('NATIVE_ANALYSIS_RESULT_MISSING');
+  const model = result.smallModel;
+  return analysisResultSchema.parse({
+    schema_version: 4, video, source_video: source, processing,
+    rallies: result.smallRallies, segments: result.smallSegments,
+    rally_recognition: {
+      method: 'mobilenet_small', version: 5, model_id: MOBILENET_SMALL.model_id, algorithm: MOBILENET_SMALL.algorithm,
+      analysis_fps: MOBILENET_SMALL.analysis_fps, min_play_seconds: MOBILENET_SMALL.min_play_seconds,
+    },
+    small_model: {
+      checkpoint_sha256: MOBILENET_SMALL.checkpoint_sha256, config_sha256: MOBILENET_SMALL.config_sha256,
+      decoder_id: MOBILENET_SMALL.model_id, preprocessing: MOBILENET_SMALL.preprocessing,
+      engine: 'coreml', provider: model.computeUnits, model_filename: 'MobileNetSmall.mlmodelc', model_sha256: modelSha256,
+      runtime_version: `macOS ${model.osVersion}`, batch_size: model.batchSize, precision: model.precision,
+      sampling_fps: MOBILENET_SMALL.analysis_fps, sampling_frame_count: model.samplingFrameCount,
+      input_width: model.inputWidth, input_height: model.inputHeight,
+    },
+  });
+}
 export async function startMacAnalysis(window: BrowserWindow, value: AnalysisOptions): Promise<string> {
   if (value.device === 'cuda') throw new Error('UNSUPPORTED_ANALYSIS_DEVICE');
+  const fast = value.analysisMode === 'fast';
+  if (fast !== (value.calibrationChoice.method === 'none')) throw new Error('INVALID_REQUEST');
   const taskId = randomUUID(); const controller = beginTrackedTask(taskId);
   void logLine(taskId, 'INFO', `Analysis started for ${path.basename(value.videoPath)}`);
   void (async () => {
@@ -124,11 +149,12 @@ export async function startMacAnalysis(window: BrowserWindow, value: AnalysisOpt
         codec: source.video_codec, width: source.width, height: source.height,
         fps: source.fps, frameCount: source.frame_count,
         variableFrameRate: source.variable_frame_rate,
-        calibrationMethod: value.calibrationChoice.method, analysisMode: 'full',
-        rallyRecognitionMethod: 'continuous_visibility', confidenceThreshold: 0.30,
+        calibrationMethod: value.calibrationChoice.method, analysisMode: fast ? 'fast' : 'full',
+        rallyRecognitionMethod: fast ? 'mobilenet_small' : 'continuous_visibility',
+        ...(fast ? { samplingFps: MOBILENET_SMALL.analysis_fps } : { confidenceThreshold: 0.30 }),
         normalizeVariableFrameRate: value.normalizeVariableFrameRate,
       })}`).catch(() => undefined);
-      let calibration: Calibration; let table: TableAnalysis | undefined;
+      let calibration: Calibration | undefined; let table: TableAnalysis | undefined;
       const progress = (event: NativeEvent) => send(window, { type: 'progress', data: {
         taskId, kind: 'analysis', stage: event.stage!, percent: overallAnalysisProgress(event.stage!, event.total ? event.current! / event.total * 100 : 0, value.calibrationChoice.method, 'full',
           value.normalizeVariableFrameRate && source.variable_frame_rate ? 'normalized' : 'source'),
@@ -140,11 +166,11 @@ export async function startMacAnalysis(window: BrowserWindow, value: AnalysisOpt
       if (value.calibrationChoice.method === 'automatic') {
         const result = readCalibration(await callNative('TTcutWorker', { ...base, operation: 'calibrate', video: source.native_video }, { taskId, onProgress: progress }));
         calibration = result.calibration; table = result.table;
-      } else {
+      } else if (value.calibrationChoice.method !== 'none') {
         calibration = value.calibrationChoice.calibration;
         if (value.calibrationChoice.method === 'precalibrated') table = value.calibrationChoice.table_analysis;
       }
-      if (calibration.video_width !== source.width || calibration.video_height !== source.height) throw new Error('INVALID_CALIBRATION');
+      if (calibration && (calibration.video_width !== source.width || calibration.video_height !== source.height)) throw new Error('INVALID_CALIBRATION');
       let video = source;
       const processing: NonNullable<AnalysisResultV1['processing']> = { mode: source.variable_frame_rate ? 'original_vfr' : 'source_cfr', target_fps_ratio: null, encoder: null, warning_code: null };
       if (source.variable_frame_rate && value.normalizeVariableFrameRate) {
@@ -172,6 +198,11 @@ export async function startMacAnalysis(window: BrowserWindow, value: AnalysisOpt
           await logLine(taskId, 'WARN', String(error));
         } finally { await rm(partial, { force: true }); }
       }
+      if (!calibration) {
+        // Software decode only: VideoToolbox frames would not match the Windows reference pixels.
+        const fastNative = await callNative('TTcutWorker', { ...base, operation: 'analyze_fast', video: video.native_video }, { taskId, onProgress: progress });
+        data = fastResult(fastNative, video, source, processing, await macRuntimeFileSha256(MAC_FAST_MODEL_WEIGHTS));
+      } else {
       const result = await callNative('TTcutWorker', { ...base, operation: 'analyze', hardwareDecode, video: video.native_video, calibration: nativeCalibration(calibration) }, { taskId, onProgress: progress });
       if (!result.roi || !result.visibilityRallies || !result.bounceTimes || result.rallyTimebaseVersion !== 1 || !result.observedPauses) throw new Error('NATIVE_ANALYSIS_RESULT_MISSING');
       const roi = result.roi;
@@ -213,17 +244,19 @@ export async function startMacAnalysis(window: BrowserWindow, value: AnalysisOpt
           },
         },
       });
+      }
       if (controller.signal.aborted) throw new Error('PROCESS_CANCELLED');
       if (await identity(source.path) !== originalIdentity) throw Object.assign(new Error('Source changed during analysis'), { code: 'INPUT_MOVED' });
       const record = await getHistoryStore().upsert(data, calibration, value.historyVisibility === 'visible' || data.rallies.length === 0); saved = true;
       await logLine(taskId, 'INFO', `Analysis saved: ${JSON.stringify({
         decodedFrames: video.frame_count, rallyCount: data.rallies.length, calibration,
-        model: 'blurball_v1', modelInput: data.model_provenance?.main_input,
+        model: fast ? 'mobilenet_small' : 'blurball_v1', modelInput: data.model_provenance?.main_input,
+        smallModel: 'small_model' in data ? data.small_model : undefined,
         analysisRoi: data.model_provenance?.roi, processingMode: processing.mode,
         recognition: 'rally_recognition' in data ? data.rally_recognition : 'bounce_events',
       })}`).catch(() => undefined);
       if (controller.signal.aborted) throw new Error('PROCESS_CANCELLED');
-      terminal = { type: 'analysis-result', taskId, analysisId: record.id, calibration, data };
+      terminal = { type: 'analysis-result', taskId, analysisId: record.id, ...(calibration ? { calibration } : {}), data };
     } catch (error) {
       await logLine(taskId, 'ERROR', `Analysis failed: ${error instanceof Error ? error.message : String(error)}`).catch(() => undefined);
       terminal = failure(taskId, error, controller.cancelRequested, 'ANALYSIS');

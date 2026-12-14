@@ -9,6 +9,16 @@ STAGE = ROOT / '.runtime/macos'
 ball_metadata = json.loads((NATIVE / 'Resources/Models/compiled/BlurBall.mlmodelc/metadata.json').read_text())
 if len(ball_metadata) != 1 or 'Float16' not in ball_metadata[0].get('computePrecision', ''):
  raise RuntimeError('BlurBall must be converted and compiled as FP16; see macos/ELECTRON.md')
+# Fast mode ships FP32 only: FP16 moved rally boundaries on real videos.
+FAST_CHECKPOINT = '3ae84a103f1ba6a7e1662c465a17ab2899f4764d5b4380a189da82774f4f459a'
+FAST_POLICY = ROOT / 'resources/models/rally_decoder_v5_merged75v_ema_6fps.json'
+FAST_POLICY_SHA256 = '1296809b240496f31e4df6e7c1a12ae3dfc44a6330f48c5ab9471f828a92cf5f'
+fast_metadata = json.loads((NATIVE / 'Resources/Models/compiled/MobileNetSmall.mlmodelc/metadata.json').read_text())
+if (len(fast_metadata) != 1 or 'Float16' in fast_metadata[0].get('computePrecision', '')
+  or fast_metadata[0].get('userDefinedMetadata', {}).get('checkpoint_sha256') != FAST_CHECKPOINT):
+ raise RuntimeError('MobileNetSmall must be the FP32 conversion of student_last.pt; see macos/ELECTRON.md')
+if hashlib.sha256(FAST_POLICY.read_bytes()).hexdigest() != FAST_POLICY_SHA256:
+ raise RuntimeError(f'Fast-mode decoder policy changed: {FAST_POLICY}')
 def run(*args): return subprocess.check_output(list(map(str,args)),text=True).strip()
 # Reject stale pre-scoreboard builds before replacing the staged runtime.
 decoders = run(NATIVE/'Vendor/native/bin/ffmpeg', '-hide_banner', '-decoders')
@@ -23,7 +33,7 @@ for name in ['TTcutWorker','TTcutMediaWorker']:
  subprocess.run(['swift','build','--package-path',str(NATIVE),'-c','release','--product',name],check=True)
 binpath=Path(run('swift','build','--package-path',NATIVE,'-c','release','--show-bin-path'))
 STAGE.mkdir(parents=True,exist_ok=True)
-for name in ['bin','lib','Models']:
+for name in ['bin','lib','Models','Policies']:
  p=STAGE/name
  if p.exists(): shutil.rmtree(p)
  p.mkdir()
@@ -39,7 +49,8 @@ for p in (NATIVE/'Vendor/native/lib').glob('*.dylib'):
  dst=STAGE/'lib'/p.name
  if p.is_symlink(): dst.symlink_to(p.resolve().name)
  else: shutil.copy2(p,dst)
-for name in ['BlurBall','Table']: shutil.copytree(NATIVE/'Resources/Models/compiled'/(name+'.mlmodelc'),STAGE/'Models'/(name+'.mlmodelc'))
+for name in ['BlurBall','Table','MobileNetSmall']: shutil.copytree(NATIVE/'Resources/Models/compiled'/(name+'.mlmodelc'),STAGE/'Models'/(name+'.mlmodelc'))
+shutil.copy2(FAST_POLICY,STAGE/'Policies'/FAST_POLICY.name)
 for p in list((STAGE/'lib').glob('*.dylib'))+list((STAGE/'bin').iterdir()):
  if p.is_symlink(): continue
  if run('lipo','-archs',p)!='arm64': raise RuntimeError(f'Not arm64: {p}')

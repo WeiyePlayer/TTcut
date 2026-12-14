@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
-import { appSettingsSchema, scoreboardStyleSchema, type AppSettings } from '../shared/contracts';
+import { ANALYSIS_MODE_DEFAULT, appSettingsSchema, scoreboardStyleSchema, type AppSettings } from '../shared/contracts';
 
 const defaults: AppSettings = {
   language: 'zh-CN',
@@ -10,6 +10,7 @@ const defaults: AppSettings = {
   post_roll_seconds: 1,
   normalize_variable_frame_rate: false,
   scoreboard_style: 'classic',
+  analysis_mode: ANALYSIS_MODE_DEFAULT,
 };
 
 function settingsPath(): string {
@@ -44,6 +45,7 @@ export async function loadSettings(): Promise<AppSettings> {
       ...(typeof raw.mac_hardware_decode === 'boolean' && { mac_hardware_decode: raw.mac_hardware_decode }),
       ...(typeof raw.mac_hardware_encode === 'boolean' && { mac_hardware_encode: raw.mac_hardware_encode }),
       scoreboard_style: scoreboardStyleSchema.safeParse(raw.scoreboard_style).data ?? defaults.scoreboard_style,
+      analysis_mode: raw.analysis_mode === 'fast' || raw.analysis_mode === 'standard' ? raw.analysis_mode : defaults.analysis_mode,
     });
     if (Object.hasOwn(raw, 'ball_model_profile')) await writeSettings(settings).catch(() => undefined);
     return settings;

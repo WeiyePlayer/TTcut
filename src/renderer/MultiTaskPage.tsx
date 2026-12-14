@@ -3,7 +3,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   RALLY_RECOGNITION_METHOD_DEFAULT,
   rallyRecognitionMethod as resultRecognitionMethod,
+  usesDurationHighlights,
   DURATION_HIGHLIGHT_TIER_VALUES,
+  AnalysisMode,
   AnalysisResultV1,
   BatchExportResult,
   Calibration,
@@ -59,6 +61,7 @@ interface MultiTaskPageProps {
   initialVideos: SelectedVideo[];
   preRoll: 1.5 | 2.5 | 5;
   postRoll: 0.5 | 1 | 2 | 4;
+  analysisMode?: AnalysisMode;
   normalizeVariableFrameRate?: boolean;
   language?: 'zh-CN' | 'en';
   onOpenAnalysis: (analysisId: string) => void;
@@ -72,7 +75,7 @@ function makeId(video: SelectedVideo): string {
   return `${video.path}:${video.size}:${Date.now()}:${Math.random()}`;
 }
 
-async function createItems(videos: SelectedVideo[], firstOrder = 0): Promise<BatchItem[]> {
+async function createItems(videos: SelectedVideo[], firstOrder = 0, fast = false): Promise<BatchItem[]> {
   return Promise.all(videos.map(async (video, index): Promise<BatchItem> => {
     let metadata: VideoMetadata | null = null;
     let error: string | null = null;
@@ -87,7 +90,8 @@ async function createItems(videos: SelectedVideo[], firstOrder = 0): Promise<Bat
       mode: 'all',
       threshold: 5,
       durationTier: 'rally',
-      calibrationStatus: metadata ? 'pending' : 'error',
+      // Fast analysis never calibrates; a probed video is immediately ready.
+      calibrationStatus: metadata ? (fast ? 'ready' : 'pending') : 'error',
       processingStatus: 'waiting',
       progress: 0,
       calibration: null,
@@ -106,7 +110,7 @@ async function createItems(videos: SelectedVideo[], firstOrder = 0): Promise<Bat
 
 function modeLabel(item: BatchItem, rallyRecognitionMethod: RallyRecognitionMethod): string {
   if (item.mode === 'all') return '所有回合';
-  if (item.mode === 'highlight') return rallyRecognitionMethod === 'continuous_visibility'
+  if (item.mode === 'highlight') return usesDurationHighlights(rallyRecognitionMethod)
     ? `精彩回合_${({ short_rally: '短回合', rally: '相持', long_rally: '长相持' } as const)[item.durationTier]}`
     : `精彩回合_${item.threshold}板`;
   return '只分析';
@@ -129,6 +133,7 @@ export function MultiTaskPage({
   initialVideos,
   preRoll,
   postRoll,
+  analysisMode = 'standard',
   normalizeVariableFrameRate = false,
   language = 'zh-CN',
   onOpenAnalysis,
@@ -176,6 +181,12 @@ export function MultiTaskPage({
     postRoll,
     normalizeVariableFrameRate,
   });
+  // Locked when the queue is created so later setting changes never mix modes.
+  const fastQueue = useRef(analysisMode === 'fast').current;
+  const itemMethod = (item: BatchItem): RallyRecognitionMethod => (item.analysis
+    ? resultRecognitionMethod(item.analysis)
+    : fastQueue ? 'mobilenet_small' : RALLY_RECOGNITION_METHOD_DEFAULT);
+  const usesDurationTier = (item: BatchItem) => usesDurationHighlights(itemMethod(item));
 
   const isEnglish = language === 'en';
   const translations = messages(language);
@@ -252,7 +263,7 @@ export function MultiTaskPage({
 
   const selectionFor = (item: BatchItem): Exclude<CutSelectionV1, { mode: 'custom' }> => item.mode === 'all'
     ? { mode: 'all', pre_roll_seconds: optionsRef.current.preRoll, post_roll_seconds: optionsRef.current.postRoll }
-    : item.analysis && resultRecognitionMethod(item.analysis) === 'continuous_visibility'
+    : usesDurationTier(item)
       ? { mode: 'highlight', criterion: { kind: 'duration_tier', tier: item.durationTier }, pre_roll_seconds: optionsRef.current.preRoll, post_roll_seconds: optionsRef.current.postRoll }
       : { mode: 'highlight', criterion: { kind: 'bounce_count', threshold: item.threshold }, pre_roll_seconds: optionsRef.current.preRoll, post_roll_seconds: optionsRef.current.postRoll };
 
@@ -377,7 +388,7 @@ export function MultiTaskPage({
         analysis_id: candidate.analysisId,
         selection,
         destination: 'source',
-        mode_label: modeLabel(candidate, candidate.analysis ? resultRecognitionMethod(candidate.analysis) : RALLY_RECOGNITION_METHOD_DEFAULT),
+        mode_label: modeLabel(candidate, itemMethod(candidate)),
       });
       pendingTaskStartRef.current = startPromise;
       void startPromise.then((taskId) => {
@@ -412,7 +423,7 @@ export function MultiTaskPage({
       error: null,
       errorDetail: null,
     }));
-    const calibrationChoice = candidate.calibration
+    const calibrationChoice = fastQueue ? { method: 'none' as const } : candidate.calibration
       ? {
         method: 'precalibrated' as const,
         calibration: candidate.calibration,
@@ -433,6 +444,7 @@ export function MultiTaskPage({
       device: 'auto',
       historyVisibility: mergeRunRef.current || candidate.mode === 'analyze-only' ? 'visible' : 'deferred',
       normalizeVariableFrameRate: optionsRef.current.normalizeVariableFrameRate,
+      analysisMode: fastQueue ? 'fast' : 'standard',
     });
     pendingTaskStartRef.current = startPromise;
     void startPromise.then((taskId) => {
@@ -460,7 +472,7 @@ export function MultiTaskPage({
 
   useEffect(() => {
     let cancelled = false;
-    void createItems(initialVideos).then((created) => {
+    void createItems(initialVideos, 0, fastQueue).then((created) => {
       if (cancelled) return;
       itemsRef.current = created;
       setItems(created);
@@ -649,9 +661,9 @@ export function MultiTaskPage({
     nextAdditionOrder.current += unique.length;
     pendingAdditions.current += 1;
     try {
-      const created = await createItems(unique, firstOrder);
+      const created = await createItems(unique, firstOrder, fastQueue);
       if (batchExportRef.current) return;
-      const added = autoCalibrationAvailableRef.current
+      const added = autoCalibrationAvailableRef.current || fastQueue
         ? created
         : created.map((item) => item.metadata ? { ...item, calibrationStatus: 'manual-required' as const } : item);
       invalidateMergedOutput();
@@ -909,7 +921,7 @@ export function MultiTaskPage({
                         </button>
                       ))}
                     </div>
-                    {item.mode === 'highlight' && (item.analysis && resultRecognitionMethod(item.analysis) === 'continuous_visibility' ? <GlassRadioGroup
+                    {item.mode === 'highlight' && (usesDurationTier(item) ? <GlassRadioGroup
                       ariaLabel={language === 'zh-CN' ? '时长档位' : 'Duration tier'}
                       className="compact"
                       disabled={exportLocked || (!mergeWorkflow && active)}

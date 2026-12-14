@@ -7,7 +7,7 @@ const sourceRoot = path.join(root, 'resources');
 const destination = path.join(root, '.runtime', 'resources');
 const manifest = JSON.parse(await readFile(path.join(sourceRoot, 'model-manifest.json'), 'utf8'));
 
-if (manifest.schema_version !== 2 || manifest.models?.length !== 2) {
+if (manifest.schema_version !== 3 || manifest.models?.length !== 3 || manifest.policies?.length !== 1) {
   throw new Error('ONNX model manifest schema is invalid.');
 }
 await rm(destination, { recursive: true, force: true });
@@ -23,9 +23,18 @@ for (const model of manifest.models) {
   }
   await cp(source, path.join(destination, 'models', model.filename));
 }
+for (const policy of manifest.policies) {
+  if (!policy.filename.endsWith('.json')) throw new Error(`Non-JSON decoder policy rejected: ${policy.filename}`);
+  const source = path.join(sourceRoot, 'models', policy.filename);
+  const value = await readFile(source);
+  if (value.length !== policy.size_bytes || createHash('sha256').update(value).digest('hex') !== policy.sha256) {
+    throw new Error(`Decoder policy integrity mismatch: ${policy.filename}`);
+  }
+  await cp(source, path.join(destination, 'models', policy.filename));
+}
 await writeFile(
   path.join(destination, 'model-manifest.json'),
   `${JSON.stringify(manifest, null, 2)}\n`,
   'utf8',
 );
-console.log(`Staged ${manifest.models.length} ONNX models without PyTorch checkpoints.`);
+console.log(`Staged ${manifest.models.length} ONNX models and ${manifest.policies.length} decoder policy without PyTorch checkpoints.`);

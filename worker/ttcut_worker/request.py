@@ -14,7 +14,57 @@ RALLY_RECOGNITION_METHOD_DEFAULT = "bounce_events"
 RALLY_RECOGNITION_METHODS = {"bounce_events", "continuous_visibility"}
 
 
+FAST_REQUEST_FIELDS = {
+    "schema_version", "task_id", "video_path", "device", "video_metadata",
+    "analysis_mode", "rally_recognition", "sampling_fps",
+}
+
+
+def _positive_number(value: object) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value > 0)
+
+
+def _positive_integer(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def validate_fast_request(value: dict) -> dict:
+    """Schema v6: calibration-free MobileNetSmall analysis."""
+    if set(value) != FAST_REQUEST_FIELDS:
+        raise InvalidRequestError("Unsupported analysis request schema fields.")
+    try:
+        uuid.UUID(str(value["task_id"]))
+        if value["device"] not in {"auto", "directml", "cuda", "cpu"}:
+            raise ValueError("device")
+        if (not isinstance(value["video_path"], str)
+                or Path(value["video_path"]).suffix.lower() not in {".mp4", ".mov"}):
+            raise ValueError("video_path")
+        if value["analysis_mode"] != "fast" or value["rally_recognition"] != {"method": "mobilenet_small"}:
+            raise ValueError("analysis_mode")
+        if type(value["sampling_fps"]) is not int or value["sampling_fps"] != 6:
+            raise ValueError("sampling_fps")
+        metadata = value["video_metadata"]
+        if not isinstance(metadata, dict) or set(metadata) != {
+            "duration_seconds", "fps", "frame_count", "variable_frame_rate", "width", "height", "hdr",
+        }:
+            raise ValueError("video_metadata")
+        if not _positive_number(metadata["duration_seconds"]) or not _positive_number(metadata["fps"]):
+            raise ValueError("duration_seconds")
+        if metadata["frame_count"] is not None and not _positive_integer(metadata["frame_count"]):
+            raise ValueError("frame_count")
+        if not _positive_integer(metadata["width"]) or not _positive_integer(metadata["height"]):
+            raise ValueError("dimensions")
+        if not isinstance(metadata["variable_frame_rate"], bool) or not isinstance(metadata["hdr"], bool):
+            raise ValueError("flags")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise InvalidRequestError("Analysis request fields are invalid.") from exc
+    return value
+
+
 def validate_request(value: object) -> dict:
+    if isinstance(value, dict) and value.get("schema_version") == 6:
+        return validate_fast_request(value)
     base_fields = {
         "schema_version",
         "task_id",

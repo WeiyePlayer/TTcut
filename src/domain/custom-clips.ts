@@ -7,7 +7,7 @@ import type {
   RallyRecognitionMethod,
   ScoreboardScore,
 } from '../shared/contracts';
-import { clampRollToExclusions, finalRallyTailSeconds, rallyLeadInStart, type ExcludedRange } from './segments';
+import { clampRollToExclusions, rallyClipEnd, rallyLeadInStart, type ExcludedRange } from './segments';
 
 const EPSILON = 1e-6;
 const PRECISION = 1_000_000;
@@ -161,7 +161,7 @@ export function createCustomClipDraft(
   const clips = orderedRallies(rallies).map((rally) => {
     const [boundedStart, boundedEnd] = clampRollToExclusions(
       rallyLeadInStart(rally, preRollSeconds, recognitionMethod),
-      Math.min(videoDuration, rally.end_time_seconds + finalRallyTailSeconds(recognitionMethod) + postRollSeconds),
+      rallyClipEnd(rally, rally.end_time_seconds, postRollSeconds, videoDuration, recognitionMethod),
       rally.start_time_seconds, rally.end_time_seconds, excluded,
     );
     let defaultStart = seconds(boundedStart);
