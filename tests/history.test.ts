@@ -143,17 +143,19 @@ describe('analysis history', () => {
     expect(args.slice(-2)).toEqual(['-y', 'D:/缓存/封面.jpg']);
   });
 
-  it('replaces the same source fingerprint instead of creating a duplicate', async () => {
+  it('replaces a draftless result of the same source fingerprint with a new version', async () => {
     const { store, source } = await storeFixture();
     const first = await store.upsert(analysis(source), calibration);
     const second = await store.upsert(analysis(source, 2), calibration);
 
-    expect(first?.id).toBe(second?.id);
+    expect(second.id).not.toBe(first.id);
     const entries = await store.list();
     expect(entries).toHaveLength(1);
+    expect(entries[0]?.record.id).toBe(second.id);
     expect(entries[0]?.record.analysis.rallies).toHaveLength(2);
     expect(entries[0]?.sourceStatus).toBe('available');
     await expect(readFile(entries[0]!.coverPath!, 'utf8')).resolves.toBe('jpeg-cover');
+    await expect(store.open(first.id)).rejects.toThrow('HISTORY_RECORD_INVALID');
   });
 
   it('treats a changed file fingerprint as a new source and disables the stale entry', async () => {

@@ -992,6 +992,11 @@ export const historyRecordSchema = z.object({
   completion_kind: z.enum(['analysis', 'export']).default('analysis'),
   output_path: z.string().min(1).nullable().default(null),
   custom_editor_draft: customEditorDraftSchema.optional(),
+  // Optional so records written by older versions remain readable. analyzed_at
+  // is the analysis commit time; exports and draft edits record their own time.
+  exported_at: z.string().min(1).optional(),
+  draft_saved_at: z.string().min(1).optional(),
+  draft_revision: z.number().int().positive().optional(),
 }).strict();
 
 export const historySummarySchema = z.object({
@@ -1005,6 +1010,11 @@ export const historySummarySchema = z.object({
   source_status: z.enum(['available', 'missing', 'changed']),
   completion_kind: z.enum(['analysis', 'export']).default('analysis'),
   output_path: z.string().min(1).nullable().default(null),
+  /** Groups versions of the same source fingerprint; absent from older Main processes. */
+  source_key: z.string().min(1).optional(),
+  has_draft: z.boolean().optional(),
+  draft_saved_at: z.string().min(1).nullable().optional(),
+  exported_at: z.string().min(1).nullable().optional(),
 }).strict();
 
 export const exportRequestSchema = z.object({
