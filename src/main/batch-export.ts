@@ -19,8 +19,10 @@ import { beginTrackedTask, endTrackedTask, markTaskTerminal } from './processes'
 import { registerMediaPath } from './media-protocol';
 import { logLine } from './logger';
 import { resolveWritableOutputDirectory } from './output-location';
+import { notifyExportEvent } from './export-observers';
 
 function send(window: BrowserWindow, event: AppEvent): void {
+  notifyExportEvent(event);
   if (!window.isDestroyed()) window.webContents.send(IPC.taskEvent, event);
 }
 

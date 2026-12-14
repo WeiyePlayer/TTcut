@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build and stage the Electron application's native helpers and their closed runtime."""
 from pathlib import Path
-import subprocess, shutil, json, hashlib, re
+import subprocess, shutil, json, hashlib, re, os
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / 'macos'
 STAGE = ROOT / '.runtime/macos'
@@ -29,6 +29,12 @@ for name in ['bin','lib','Models']:
  p.mkdir()
 for name in ['TTcutWorker','TTcutMediaWorker']: shutil.copy2(binpath/name,STAGE/'bin'/name)
 for name in ['ffmpeg','ffprobe']: shutil.copy2(NATIVE/'Vendor/native/bin'/name,STAGE/'bin'/name)
+# Android USB transfer helper, linked against the patched libmtp in Vendor/native (never Homebrew).
+if not (NATIVE/'Vendor/native/lib/libmtp.dylib').exists():
+ raise RuntimeError('Patched libmtp missing; run macos/scripts/build_native_dependencies.py')
+vendor=str(NATIVE/'Vendor/native')
+subprocess.run([str(NATIVE/'MTPHelper/build.sh'),str(NATIVE/'.build/mtp-helper')],check=True,env={**os.environ,'LIBMTP_PREFIX':vendor,'LIBUSB_PREFIX':vendor})
+shutil.copy2(NATIVE/'.build/mtp-helper/ttcut-mtp-helper',STAGE/'bin'/'ttcut-mtp-helper')
 for p in (NATIVE/'Vendor/native/lib').glob('*.dylib'):
  dst=STAGE/'lib'/p.name
  if p.is_symlink(): dst.symlink_to(p.resolve().name)

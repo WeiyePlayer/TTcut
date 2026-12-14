@@ -843,3 +843,44 @@ td input { accent-color: var(--blue); }
 
 .compatibility-preview-status { position: absolute; z-index: 5; bottom: 12px; left: 12px; right: 12px; padding: 10px 14px; border-radius: 10px; background: rgba(255,255,255,.95); color: #222; display: flex; gap: 12px; align-items: center; justify-content: space-between; font-size: 13px; }
 .compatibility-preview-status button { flex-shrink: 0; padding: 5px 12px; }
+
+/* Android phone transfer */
+.phone-import-trigger { margin-top: 14px; }
+.modal.phone-import { width: min(680px, calc(100vw - 40px)); max-height: calc(100vh - 60px); display: flex; flex-direction: column; gap: 14px; }
+.modal.phone-import > div { display: block; }
+.phone-import-header { display: flex; align-items: baseline; gap: 10px; }
+.phone-import-header h2 { margin: 0; }
+.phone-import-header small, .phone-hint { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.modal p.phone-hint { margin: 6px 0 0; }
+.phone-import-browser, .phone-import-progress { display: flex !important; flex-direction: column; gap: 10px; min-height: 0; overflow: hidden; }
+.phone-connect-help { display: flex !important; flex-direction: column; align-items: flex-start; gap: 8px; }
+.phone-connect-help ol { margin: 0; padding-left: 20px; line-height: 1.7; }
+.modal p.phone-status { margin: 0; color: var(--text); }
+.modal p.phone-error, .phone-error { margin: 0; color: #b3261e; font-size: 12px; }
+.phone-device-fields { display: flex !important; flex-wrap: wrap; gap: 10px; align-items: flex-end; justify-content: flex-start !important; }
+.phone-device-fields label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.phone-device-fields select { min-width: 180px; padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: 8px; background: #fff; font: inherit; color: var(--text); }
+.phone-tabs { display: flex !important; gap: 4px; justify-content: flex-start !important; }
+.phone-tabs button { padding: 6px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font: inherit; font-weight: 600; cursor: pointer; }
+.phone-tabs button.is-active { background: rgba(58,131,247,.12); color: var(--blue); }
+.phone-trail { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.phone-list { margin: 0; padding: 0; list-style: none; overflow: auto; max-height: 340px; border: 1px solid var(--line); border-radius: 10px; }
+.phone-list li { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.phone-list li:last-child { border-bottom: 0; }
+.phone-video { display: flex; align-items: center; gap: 10px; width: 100%; cursor: pointer; }
+.phone-folder { border: 0; background: none; padding: 0; font: inherit; color: var(--blue); cursor: pointer; }
+.phone-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone-meta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.phone-import-footer { display: flex; align-items: flex-end; gap: 12px; }
+.phone-summary { display: grid !important; gap: 2px; font-size: 12px; color: var(--muted); }
+.phone-summary strong { color: var(--text); font-size: 14px; }
+.phone-actions { display: flex !important; gap: 9px; margin-left: auto; }
+.phone-save-option { width: min(980px, 100%); margin: 0 auto 16px; display: grid; gap: 8px; }
+.phone-save-missing { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; font-size: 13px; color: var(--muted); }
+.phone-save-missing small { width: 100%; }
+.phone-save-compact .export-checkbox-text small { display: block; color: var(--muted); font-size: 11px; font-weight: 500; }
+.phone-tray { position: fixed; z-index: 90; right: 24px; bottom: 88px; width: min(420px, calc(100vw - 40px)); display: grid; gap: 8px; }
+.phone-tray-row { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255,255,255,.97); box-shadow: 0 10px 30px rgba(0,0,0,.12); font-size: 13px; }
+.phone-tray-row > span { flex: 1; min-width: 0; line-height: 1.45; }
+.phone-tray-row small { display: block; color: var(--muted); font-size: 12px; }
+.phone-tray-row .secondary, .phone-tray-row .primary { min-height: 30px; flex: 0 0 auto; }

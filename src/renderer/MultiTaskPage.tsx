@@ -22,6 +22,7 @@ import { isSupportedVideoFileName } from '../domain/video-input';
 import { CalibrationSurface } from './CalibrationSurface';
 import { errorCode, errorText, messages } from './i18n';
 import { GlassRadioGroup } from './GlassRadioGroup';
+import { PhoneSaveOption, useAndroidTransfer } from './AndroidTransfer';
 
 type BatchMode = 'all' | 'highlight' | 'analyze-only';
 type CalibrationStatus = 'pending' | 'calibrating' | 'ready' | 'manual-required' | 'error';
@@ -143,6 +144,7 @@ export function MultiTaskPage({
   const [manualPoints, setManualPoints] = useState<Partial<Record<PointName, [number, number]>>>({});
   const [systemNotice, setSystemNotice] = useState<string | null>(null);
   const [mergeVideos, setMergeVideos] = useState(false);
+  const { sendExport } = useAndroidTransfer();
   const [batchExport, setBatchExport] = useState<{
     status: 'idle' | 'blocked' | 'exporting' | 'done' | 'failed' | 'cancelled' | 'empty';
     progress: number;
@@ -269,6 +271,7 @@ export function MultiTaskPage({
     })) });
     pendingTaskStartRef.current = promise;
     void promise.then((taskId) => {
+      void sendExport(taskId);
       if (!batchExportRef.current) return;
       batchExportRef.current.taskId = taskId;
       if (batchExportRef.current.cancelRequested) void window.ttcut.cancelTask(taskId);
@@ -372,6 +375,7 @@ export function MultiTaskPage({
       });
       pendingTaskStartRef.current = startPromise;
       void startPromise.then((taskId) => {
+        void sendExport(taskId);
         if (activeRef.current?.itemId !== candidate.id || activeRef.current.phase !== 'export') return;
         activeRef.current = { taskId, itemId: candidate.id, phase: 'export' };
         const early = earlyTaskEventsRef.current.get(taskId);
@@ -966,6 +970,7 @@ export function MultiTaskPage({
             <span className="export-checkbox-control" aria-hidden="true"><span className="export-checkbox-gloss" /></span>
             <span className="export-checkbox-text">{text.merge}</span>
           </label>
+          <PhoneSaveOption copy={translations.android} compact />
         </div>
         <button
           className="batch-start primary floating-launch-start"

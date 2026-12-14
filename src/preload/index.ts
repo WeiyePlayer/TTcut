@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { TTcutApi, AppEvent } from '../shared/api';
 import type { AppSettings, CalibrationChoice, ExportRequest } from '../shared/contracts';
+import type { AndroidTransferEvent } from '../shared/android-transfer';
 import { IPC } from '../shared/ipc';
 
 const api: TTcutApi = {
@@ -68,6 +69,28 @@ const api: TTcutApi = {
     const wrapped = () => listener();
     ipcRenderer.on(IPC.windowCloseRequested, wrapped);
     return () => ipcRenderer.removeListener(IPC.windowCloseRequested, wrapped);
+  },
+  android: {
+    connect: () => ipcRenderer.invoke(IPC.androidConnect),
+    release: () => ipcRenderer.invoke(IPC.androidRelease),
+    refresh: () => ipcRenderer.invoke(IPC.androidRefresh),
+    listFolder: (input) => ipcRenderer.invoke(IPC.androidListFolder, input),
+    recentVideos: (input) => ipcRenderer.invoke(IPC.androidRecentVideos, input),
+    startImport: (input) => ipcRenderer.invoke(IPC.androidImportStart, input),
+    cancelImport: (jobId) => ipcRenderer.invoke(IPC.androidImportCancel, { jobId }),
+    retryImport: (jobId, itemId) => ipcRenderer.invoke(IPC.androidImportRetry, { jobId, itemId }),
+    acceptImport: (jobId) => ipcRenderer.invoke(IPC.androidImportAccept, { jobId }),
+    sendJobs: () => ipcRenderer.invoke(IPC.androidSendJobs),
+    confirmSend: (jobId, acceptWarnings) => ipcRenderer.invoke(IPC.androidSendConfirm, { jobId, acceptWarnings }),
+    cancelSend: (jobId) => ipcRenderer.invoke(IPC.androidSendCancel, { jobId }),
+    retrySend: (jobId, itemId) => ipcRenderer.invoke(IPC.androidSendRetry, { jobId, itemId }),
+    retargetSend: (jobId, target) => ipcRenderer.invoke(IPC.androidSendRetarget, { jobId, ...target }),
+    sendExportOutputs: (taskId, target) => ipcRenderer.invoke(IPC.androidExportSend, { taskId, ...target }),
+    onEvent: (listener) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, value: AndroidTransferEvent) => listener(value);
+      ipcRenderer.on(IPC.androidEvent, wrapped);
+      return () => ipcRenderer.removeListener(IPC.androidEvent, wrapped);
+    },
   },
 };
 

@@ -56,6 +56,7 @@ import { openExternalUrl } from './external-links';
 import { getUpdater } from './updater';
 import { requestSystemShutdown } from './system-power';
 import { distributionIdentity } from './distribution';
+import { androidTransfer, registerAndroidTransferIpc } from './android-transfer/ipc';
 
 protocol.registerSchemesAsPrivileged([{
   scheme: 'ttcut-media',
@@ -112,6 +113,11 @@ async function selectedVideo(filePath: string) {
 
 function registerIpc(): void {
   registerNativePreviewIpc();
+  registerAndroidTransferIpc({
+    window: () => mainWindow,
+    selectedVideo,
+    verifyReadable: (filePath) => probeVideo(filePath, undefined, 'interactive').then(() => true, () => false),
+  });
   ipcMain.handle(IPC.appBootstrap, async () => {
     const [settings, components, platformCompatibility] = await Promise.all([
       loadSettings(), startupComponentStatus(), getPlatformCompatibility(),
@@ -378,7 +384,7 @@ async function createWindow(): Promise<void> {
   mainWindow.webContents.session.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
   mainWindow.on('close', (event) => {
     if (isMac && !exitApproved) { event.preventDefault(); mainWindow?.hide(); return; }
-    if (!exitApproved && hasActiveTasks()) {
+    if (!exitApproved && exitInterruptsWork()) {
       event.preventDefault();
       mainWindow?.webContents.send(IPC.windowCloseRequested);
     }
@@ -412,6 +418,11 @@ app.on('activate', () => {
   if (BrowserWindow.getAllWindows().length === 0) void createWindow();
 });
 
+/** Running tasks, plus phone transfers that exit would cut off mid-file. */
+function exitInterruptsWork(): boolean {
+  return hasActiveTasks() || Boolean(androidTransfer()?.isTransferring());
+}
+
 app.on('before-quit', async (event) => {
   if (getHistoryStore().hasPendingWrites() && !hasActiveTasks()) {
     event.preventDefault();
@@ -427,17 +438,22 @@ app.on('before-quit', async (event) => {
     app.quit();
     return;
   }
-  if (!hasActiveTasks()) {
+  if (!exitInterruptsWork()) {
     exitApproved = true;
     if (isMac && (hasBackgroundProcesses() || hasPreemptibleTasks())) { event.preventDefault(); await cancelAllTasksAndWait('app-exit'); app.quit(); return; }
   }
-  if (!exitApproved && hasActiveTasks()) {
+  if (!exitApproved && exitInterruptsWork()) {
     event.preventDefault();
     if (isMac) { mainWindow?.show(); mainWindow?.webContents.send(IPC.windowCloseRequested); return; }
     exitApproved = true;
     await cancelAllTasksAndWait('app-exit');
     app.quit();
   }
+});
+
+app.on('will-quit', () => {
+  // Unfinished sends stay in the manifest; the next run asks before resuming them.
+  void androidTransfer()?.shutdown();
 });
 
 app.on('window-all-closed', () => {

@@ -1,4 +1,5 @@
 import { renderMacMedia } from './macos/client';
+import { notifyExportEvent } from './export-observers';
 import { loadSettings } from './settings';
 import { access, mkdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -154,6 +155,7 @@ function timingInfo(timing: ExportTimingAssessment): ExportTimingInfo {
 }
 
 function send(window: BrowserWindow, event: AppEvent): void {
+  notifyExportEvent(event);
   if (!window.isDestroyed()) window.webContents.send(IPC.taskEvent, event);
 }
 
