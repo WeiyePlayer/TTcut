@@ -13,7 +13,13 @@ SOURCES = {
     "x265": ("https://github.com/Multicorewareinc/x265/releases/download/4.3/x265_4.3.tar.gz", "83c53e4c8bbb8f1e33ed59e10a7d621d1d7801ca853910c3eb41f038b8ffb121"),
     "zimg": ("https://github.com/sekrit-twc/zimg/archive/refs/tags/release-3.0.6.tar.gz", "be89390f13a5c9b2388ce0f44a5e89364a20c1c57ce46d382b1fcc3967057577"),
     "opencv": ("https://github.com/opencv/opencv/archive/refs/tags/4.11.0.tar.gz", "9a7c11f924eff5f8d8070e297b322ee68b9227e003fd600d4b8122198091665f"),
+    "libusb": ("https://github.com/libusb/libusb/releases/download/v1.0.30/libusb-1.0.30.tar.bz2", "fea36f34f9156400209595e300840767ab1a385ede1dc7ee893015aea9c6dbaf"),
+    "libmtp": ("https://downloads.sourceforge.net/project/libmtp/libmtp/1.1.23/libmtp-1.1.23.tar.gz", "74a2b6e8cb4a0304e95b995496ea3ac644c29371649b892b856e22f12a0bdeed"),
 }
+# Upstream libmtp resets Android phones over USB on close and on a failed session open, which
+# drops them back to charge-only; the shipped build must carry this patch. It also adds
+# LIBMTP_TTcut_Get_Files_And_Folders_Fast, which lists a folder in a few requests.
+LIBMTP_PATCH = ROOT / "MTPHelper/patches/libmtp-1.1.23-ttcut-android.patch"
 env = os.environ.copy()
 env.update(MACOSX_DEPLOYMENT_TARGET="15.0", CFLAGS="-O2 -mmacosx-version-min=15.0", CXXFLAGS="-O2 -mmacosx-version-min=15.0",
            PKG_CONFIG_PATH=str(PREFIX / "lib/pkgconfig"), PATH="/opt/homebrew/bin:" + env["PATH"])
@@ -94,6 +100,20 @@ def main():
                            "-DBUILD_opencv_apps=OFF", "-DWITH_IPP=OFF", "-DWITH_OPENCL=OFF", "-DWITH_LAPACK=OFF", "-DWITH_EIGEN=OFF", "-DWITH_ITT=OFF", "-DBUILD_JAVA=OFF",
                            "-DBUILD_opencv_python2=OFF", "-DBUILD_opencv_python3=OFF"])
         run(["cmake", "--install", build])
+    if not (PREFIX / "lib/libusb-1.0.dylib").exists():
+        src = source("libusb")
+        run(["./configure", f"--prefix={PREFIX}", "--enable-shared", "--disable-static"], src)
+        run(["make", "-j", JOBS], src); run(["make", "install"], src)
+    if not (PREFIX / "lib/libmtp.dylib").exists():
+        src = source("libmtp")
+        marker = src / ".ttcut-patched"
+        if not marker.exists():
+            run(["patch", "-p1", "-i", LIBMTP_PATCH], src)
+            marker.write_text(hashlib.sha256(LIBMTP_PATCH.read_bytes()).hexdigest() + "\n")
+        elif marker.read_text().strip() != hashlib.sha256(LIBMTP_PATCH.read_bytes()).hexdigest():
+            raise RuntimeError("libmtp source carries an outdated patch; delete .build/native/libmtp and rebuild")
+        run(["./configure", f"--prefix={PREFIX}", "--enable-shared", "--disable-static", "--disable-mtpz", "--with-udev=no"], src)
+        run(["make", "-j", JOBS], src); run(["make", "install"], src)
     run([PREFIX / "bin/ffmpeg", "-hide_banner", "-encoders"])
     print("Native macOS 15 dependencies ready", flush=True)
 

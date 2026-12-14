@@ -1,0 +1,222 @@
+--- a/src/device-flags.h
++++ b/src/device-flags.h
+@@ -322,8 +322,7 @@
+    DEVICE_FLAG_BROKEN_SET_OBJECT_PROPLIST | \
+    DEVICE_FLAG_BROKEN_SEND_OBJECT_PROPLIST | \
+    DEVICE_FLAG_UNLOAD_DRIVER | \
+-   DEVICE_FLAG_LONG_TIMEOUT | \
+-   DEVICE_FLAG_FORCE_RESET_ON_CLOSE)
++   DEVICE_FLAG_LONG_TIMEOUT)
+ /**
+  * All these bug flags appear on a number of SonyEricsson
+  * devices including Android devices not using the stock
+--- a/src/libusb1-glue.c
++++ b/src/libusb1-glue.c
+@@ -2307,9 +2307,11 @@
+    * have not used LIBMTP_Release_Device on exit
+    */
+   if ((ret = ptp_opensession(params, 1)) == PTP_ERROR_IO) {
+-    LIBMTP_ERROR("PTP_ERROR_IO: failed to open session, trying again after resetting USB interface\n");
+-    LIBMTP_ERROR("LIBMTP libusb: Attempt to reset device\n");
+-    libusb_reset_device (ptp_usb->handle);
++    /*
++     * TTcut: never reset here. A USB reset makes Android re-enumerate and fall back to
++     * charge-only, which the user must undo on the phone. Release and retry instead.
++     */
++    LIBMTP_ERROR("PTP_ERROR_IO: failed to open session, trying again after releasing USB interface\n");
+     close_usb(ptp_usb);
+ 
+     if(init_ptp_usb(params, ptp_usb, ldevice) <0) {
+--- a/src/libmtp.c
++++ b/src/libmtp.c
+@@ -4654,6 +4654,154 @@
+   // Return a pointer to the original first file
+   // in the big list.
+   return retfiles;
++}
++
++/* TTcut: same parsing as ptp_unpack_PTPTIME, which is private to ptp.c. */
++static time_t ttcut_ptp_time(const char *str)
++{
++  struct tm tm;
++  char part[5];
++  if (str == NULL || strlen(str) < 15)
++    return 0;
++  memset(&tm, 0, sizeof(tm));
++  memcpy(part, str, 4); part[4] = 0; tm.tm_year = atoi(part) - 1900;
++  memcpy(part, str + 4, 2); part[2] = 0; tm.tm_mon = atoi(part) - 1;
++  memcpy(part, str + 6, 2); tm.tm_mday = atoi(part);
++  memcpy(part, str + 9, 2); tm.tm_hour = atoi(part);
++  memcpy(part, str + 11, 2); tm.tm_min = atoi(part);
++  memcpy(part, str + 13, 2); tm.tm_sec = atoi(part);
++  tm.tm_isdst = -1;
++  return mktime(&tm);
++}
++
++/**
++ * TTcut: lists a folder like LIBMTP_Get_Files_And_Folders(), but reads the
++ * children's metadata with one GetObjPropList (depth 1) request per property
++ * instead of one GetObjectInfo per child, which current Android MTP stacks
++ * answer correctly. The answer is checked against the folder's handle list.
++ *
++ * @return the number of entries in *out (0 for an empty folder), or -1 when the
++ *         device cannot answer this way or the answer does not match; the
++ *         caller then falls back to LIBMTP_Get_Files_And_Folders().
++ */
++int LIBMTP_TTcut_Get_Files_And_Folders_Fast(LIBMTP_mtpdevice_t *device,
++                                            uint32_t const storage,
++                                            uint32_t const parent,
++                                            LIBMTP_file_t **out)
++{
++  static const uint16_t wanted[] = {
++    PTP_OPC_ObjectFileName, PTP_OPC_ObjectSize, PTP_OPC_ObjectFormat, PTP_OPC_DateModified
++  };
++  PTPParams *params = (PTPParams *) device->params;
++  PTPObjectHandles handles;
++  LIBMTP_file_t **files = NULL;
++  uint8_t *seen = NULL;
++  unsigned int i, w, last = 0;
++  int result = -1;
++
++  *out = NULL;
++  if (device->cached || storage == 0 || parent == 0 || parent == LIBMTP_FILES_AND_FOLDERS_ROOT)
++    return -1;
++  if (!ptp_operation_issupported(params, PTP_OC_MTP_GetObjPropList))
++    return -1;
++  if (ptp_getobjecthandles(params, storage, PTP_GOH_ALL_FORMATS, parent, &handles) != PTP_RC_OK)
++    return -1;
++  if (handles.n == 0) {
++    free(handles.Handler);
++    return 0;
++  }
++  files = calloc(handles.n, sizeof(*files));
++  seen = calloc(handles.n, sizeof(*seen));
++  if (files == NULL || seen == NULL)
++    goto done;
++  for (i = 0; i < handles.n; i++) {
++    files[i] = LIBMTP_new_file_t();
++    if (files[i] == NULL)
++      goto done;
++    files[i]->item_id = handles.Handler[i];
++    files[i]->parent_id = parent;
++    files[i]->storage_id = storage;
++  }
++
++  for (w = 0; w < sizeof(wanted) / sizeof(wanted[0]); w++) {
++    MTPProperties *props = NULL;
++    int count = 0, p;
++    uint16_t ret = ptp_mtp_getobjectproplist_generic(params, parent, 0x00000000U, wanted[w], 0, 1, &props, &count);
++    if (ret != PTP_RC_OK) {
++      if (props != NULL)
++        ptp_destroy_object_prop_list(props, count);
++      goto done;
++    }
++    for (p = 0; p < count; p++) {
++      MTPProperties *prop = &props[p];
++      unsigned int index = handles.n;
++      if (prop->property != wanted[w])
++        continue;
++      if (handles.Handler[last] == prop->ObjectHandle) {
++        index = last;
++      } else {
++        for (i = 0; i < handles.n; i++) {
++          if (handles.Handler[i] == prop->ObjectHandle) { index = i; break; }
++        }
++      }
++      /* Depth 1 may include the folder itself; anything else unknown is ignored. */
++      if (index == handles.n)
++        continue;
++      last = index;
++      switch (wanted[w]) {
++      case PTP_OPC_ObjectFileName:
++        if (prop->datatype != PTP_DTC_STR || prop->propval.str == NULL || prop->propval.str[0] == '\0')
++          break;
++        free(files[index]->filename);
++        files[index]->filename = strdup(prop->propval.str);
++        if (files[index]->filename != NULL)
++          seen[index] |= 1;
++        break;
++      case PTP_OPC_ObjectSize:
++        if (prop->datatype == PTP_DTC_UINT64) {
++          files[index]->filesize = prop->propval.u64;
++          seen[index] |= 2;
++        } else if (prop->datatype == PTP_DTC_UINT32) {
++          files[index]->filesize = prop->propval.u32;
++          seen[index] |= 2;
++        }
++        break;
++      case PTP_OPC_ObjectFormat:
++        if (prop->datatype == PTP_DTC_UINT16) {
++          files[index]->filetype = map_ptp_type_to_libmtp_type(prop->propval.u16);
++          seen[index] |= 4;
++        }
++        break;
++      case PTP_OPC_DateModified:
++        if (prop->datatype == PTP_DTC_STR)
++          files[index]->modificationdate = ttcut_ptp_time(prop->propval.str);
++        break;
++      }
++    }
++    ptp_destroy_object_prop_list(props, count);
++  }
++
++  /* Every child needs a name, a size and a type, or the slow path decides. */
++  for (i = 0; i < handles.n; i++) {
++    if (seen[i] != 7)
++      goto done;
++  }
++  for (i = 0; i + 1 < handles.n; i++)
++    files[i]->next = files[i + 1];
++  *out = files[0];
++  result = (int) handles.n;
++
++done:
++  if (result < 0 && files != NULL) {
++    for (i = 0; i < handles.n; i++) {
++      if (files[i] != NULL)
++        LIBMTP_destroy_file_t(files[i]);
++    }
++  }
++  free(files);
++  free(seen);
++  free(handles.Handler);
++  return result;
+ }
+ 
+ /**
+--- a/src/libmtp.h
++++ b/src/libmtp.h
+@@ -925,6 +925,10 @@
+ LIBMTP_file_t * LIBMTP_Get_Files_And_Folders(LIBMTP_mtpdevice_t *,
+ 					     uint32_t const,
+ 					     uint32_t const);
++int LIBMTP_TTcut_Get_Files_And_Folders_Fast(LIBMTP_mtpdevice_t *,
++                                            uint32_t const,
++                                            uint32_t const,
++                                            LIBMTP_file_t **);
+ int LIBMTP_Get_Children(LIBMTP_mtpdevice_t *,
+                         uint32_t const,
+                         uint32_t const,
+--- a/src/libmtp.h.in
++++ b/src/libmtp.h.in
+@@ -925,6 +925,10 @@
+ LIBMTP_file_t * LIBMTP_Get_Files_And_Folders(LIBMTP_mtpdevice_t *,
+ 					     uint32_t const,
+ 					     uint32_t const);
++int LIBMTP_TTcut_Get_Files_And_Folders_Fast(LIBMTP_mtpdevice_t *,
++                                            uint32_t const,
++                                            uint32_t const,
++                                            LIBMTP_file_t **);
+ int LIBMTP_Get_Children(LIBMTP_mtpdevice_t *,
+                         uint32_t const,
+                         uint32_t const,
+--- a/src/libmtp.sym
++++ b/src/libmtp.sym
+@@ -52,6 +52,7 @@
+ LIBMTP_Get_Filelisting_With_Callback
+ LIBMTP_Get_Files_And_Folders
+ LIBMTP_Get_Children
++LIBMTP_TTcut_Get_Files_And_Folders_Fast
+ LIBMTP_Get_Filemetadata
+ LIBMTP_Get_File_To_File
+ LIBMTP_Get_File_To_File_Descriptor

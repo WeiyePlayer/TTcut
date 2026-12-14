@@ -20,6 +20,14 @@ import type {
   UpdateState,
 } from './contracts';
 import type { NativePreviewCommand, NativePreviewEvent, NativePreviewOpen } from './native-preview';
+import type {
+  AndroidConnectionState,
+  AndroidFolderListing,
+  AndroidImportJob,
+  AndroidSendJob,
+  AndroidTransferEvent,
+  AndroidVideoSummary,
+} from './android-transfer';
 
 export type { ExportTimingInfo } from './contracts';
 
@@ -120,4 +128,26 @@ export interface TTcutApi {
   confirmClose(action: 'exit' | 'minimize' | 'cancel'): Promise<void>;
   shutdownSystem(): Promise<void>;
   onCloseRequested(listener: () => void): () => void;
+  android?: AndroidTransferApi;
+}
+
+/** Android USB import and send-back. Ids are opaque handles issued by Main for this connection. */
+export interface AndroidTransferApi {
+  connect(): Promise<AndroidConnectionState>;
+  release(): Promise<void>;
+  refresh(): Promise<AndroidConnectionState>;
+  listFolder(input: { deviceId: string; storageId: string; folderId: string | null }): Promise<AndroidFolderListing>;
+  recentVideos(input: { deviceId: string; storageId: string }): Promise<{ videos: AndroidVideoSummary[]; scanned: string[]; truncated: boolean }>;
+  startImport(input: { deviceId: string; objectIds: string[] }): Promise<AndroidImportJob>;
+  cancelImport(jobId: string): Promise<void>;
+  retryImport(jobId: string, itemId: string): Promise<void>;
+  acceptImport(jobId: string): Promise<SelectedVideo[]>;
+  sendJobs(): Promise<AndroidSendJob[]>;
+  confirmSend(jobId: string, acceptWarnings: boolean): Promise<void>;
+  cancelSend(jobId: string): Promise<void>;
+  retrySend(jobId: string, itemId: string): Promise<void>;
+  retargetSend(jobId: string, target: { deviceId: string; storageId: string }): Promise<AndroidSendJob>;
+  /** Saves an export task's verified outputs to a phone; progress arrives as 'export-send' and 'send' events. */
+  sendExportOutputs(taskId: string, target: { deviceId: string; storageId: string }): Promise<{ status: 'armed' | 'queued'; jobId: string | null }>;
+  onEvent(listener: (event: AndroidTransferEvent) => void): () => void;
 }

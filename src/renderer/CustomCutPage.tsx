@@ -19,6 +19,7 @@ import {
 import { CustomTimeline, type TimelineToolMode } from './CustomTimeline';
 import type { Language, Messages } from './i18n';
 import { CustomEditingGuide } from './CustomEditingGuide';
+import { PhoneSaveOption } from './AndroidTransfer';
 import { customGuidePreference } from './custom-guide-preference';
 import { useCompatiblePreview } from './use-compatible-preview';
 import { useCustomPlayback } from './use-custom-playback';
@@ -858,6 +859,7 @@ export function CustomCutPage({
                   <span className="export-checkbox-control" aria-hidden="true"><span className="export-checkbox-gloss" /></span>
                   <span className="export-checkbox-text">{translations.exportPremiereXml}</span>
                 </label>
+                <PhoneSaveOption copy={translations.android} compact />
               </div>
               <button className="primary floating-launch-start" type="button" disabled={!selectedCount || (!outputs.premiere_xml && !outputs.rally_videos && !mediaAvailable)} onPointerEnter={() => { cancelExportClose(); setExportOptionsOpen(true); }} onFocus={() => { cancelExportClose(); setExportOptionsOpen(true); }} onClick={() => onExport({ combined_video: !outputs.rally_videos && !outputs.premiere_xml, rally_videos: outputs.rally_videos, premiere_xml: outputs.premiere_xml })}>{translations.startCutting}</button>
             </div>

@@ -31,6 +31,7 @@ import { isSupportedVideoFileName } from '../domain/video-input';
 import { isSupportPromptSuppressed, suppressSupportPromptForThirtyDays } from '../domain/support-prompt';
 import { errorCode, interpolate, messages, type Language, type Messages } from './i18n';
 import { MultiTaskPage } from './MultiTaskPage';
+import { PhoneImportDialog, PhoneSaveOption, PhoneSendTray, SaveToPhoneButton, useAndroidTransfer } from './AndroidTransfer';
 import { CalibrationSurface } from './CalibrationSurface';
 import { SupportPrompt } from './SupportPrompt';
 import { CustomCutPage } from './CustomCutPage';
@@ -193,6 +194,10 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [supportPromptVisible, setSupportPromptVisible] = useState(false);
   const [closeDialog, setCloseDialog] = useState(false);
+  const [phoneImportOpen, setPhoneImportOpen] = useState(false);
+  const android = useAndroidTransfer();
+  const phoneTransferring = android.sendJobs.some((job) => job.status === 'running' || job.status === 'queued')
+    || Object.values(android.importJobs).some((job) => job.status === 'running');
   const [languageTransition, setLanguageTransition] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [videoSelectionPending, setVideoSelectionPending] = useState(false);
@@ -581,6 +586,7 @@ export function App() {
       });
       if (!pending.terminalTaskIds.has(taskId)) setActiveTask(taskId);
       if (pendingExportStartRef.current === pending) pendingExportStartRef.current = null;
+      void android.sendExport(taskId);
     } catch (caught) {
       pendingExportStartRef.current = null;
       if (videoTaskOwnerRef.current === 'single') updateVideoTaskOwner(null);
@@ -1017,6 +1023,7 @@ export function App() {
                   <span className="drop-icon" aria-hidden="true">{videoSelectionPending ? '…' : '＋'}</span>
                   <strong>{videoSelectionPending ? t.stages.probe : t.chooseVideo}</strong>
                 </button>
+                {android.available && <button className="secondary phone-import-trigger" type="button" disabled={videoSelectionPending} onClick={() => setPhoneImportOpen(true)}>{t.android.importFromPhone}</button>}
               </div>
             )}
 
@@ -1062,6 +1069,7 @@ export function App() {
                   ))}
                 </div>
                 {mode === 'highlight' && <div className="card inline-setting"><div><h2>{analysisUsesContinuousVisibility ? t.durationTier : t.threshold}</h2><p>{analysisUsesContinuousVisibility ? t.highlightDurationDetail : t.highlightDetail}</p></div>{analysisUsesContinuousVisibility ? <GlassRadioGroup ariaLabel={t.durationTier} className="compact" idPrefix="single-duration-tier" name="single-duration-tier" onChange={setDurationTier} options={DURATION_HIGHLIGHT_TIER_VALUES.map((value) => ({ value, label: value === 'short_rally' ? t.shortRallyTier : value === 'rally' ? t.rallyTier : t.longRallyTier }))} value={durationTier} /> : <GlassRadioGroup ariaLabel={t.threshold} className="compact" idPrefix="single-threshold" name="single-threshold" onChange={setBounceThreshold} options={[3, 5, 7].map((value) => ({ value: value as 3 | 5 | 7, label: `> ${value}` }))} value={bounceThreshold} />}{highlights.length === 0 && <span className="inline-error">{analysisUsesContinuousVisibility ? t.noDurationHighlights : t.noHighlights}</span>}</div>}
+                <PhoneSaveOption copy={t.android} />
                 <div className="footer-actions"><span>{selectedCount} / {analysis.rallies.length}</span><button className="primary" disabled={selectedCount === 0 || !platformSupported || !bootstrap?.components.media.available} onClick={() => void startCutting()}>{t.startCutting}</button></div>
               </div>
             )}
@@ -1126,7 +1134,7 @@ export function App() {
                 {exportResult.failedRallies.length > 0 && <div className="notice" role="status"><span>{interpolate(t.rallyExportFailures, { count: exportResult.failedRallies.length })} {interpolate(t.failedRallyDetails, { rallies: exportResult.failedRallies.map((failure) => failure.rallyIndex === undefined ? failure.rallyId ?? '?' : String(failure.rallyIndex)).join(', ') })}</span></div>}
                 {exportResult.xmlFailure && <div className="notice" role="status"><span>{t.xmlExportFailed}</span></div>}
                 <ArtifactFailureReasons failures={exportResult} translations={t} />
-                <div className="footer-actions"><button className="secondary" onClick={() => void window.ttcut.openOutputDirectory(exportResult.outputDirectory)}>{t.openFolder}</button><button className="primary" onClick={reset}>{t.cutAnother}</button></div>
+                <div className="footer-actions"><SaveToPhoneButton taskId={exportResult.taskId} copy={t.android} /><button className="secondary" onClick={() => void window.ttcut.openOutputDirectory(exportResult.outputDirectory)}>{t.openFolder}</button><button className="primary" onClick={reset}>{t.cutAnother}</button></div>
               </div>
             )}
 
@@ -1143,7 +1151,7 @@ export function App() {
                   ? exportResult.outputColor.media_fidelity?.hdr ?? exportResult.outputMediaFidelity?.hdr ?? 'sdr'
                   : exportResult.outputMediaFidelity?.hdr ?? analysis?.video.media_fidelity?.hdr ?? analysis?.video.native_video?.hdr ?? 'sdr') !== 'sdr'} className="output-preview" src={exportResult.mediaUrl} controls preload="metadata" />
                 <div className="card output-details"><div><span>{t.outputName}</span><strong>{exportResult.outputName}</strong></div><div><span>{t.outputPath}</span><strong>{exportResult.outputPath}</strong></div></div>
-                <div className="footer-actions"><button className="secondary" onClick={() => void window.ttcut.revealOutput(exportResult.outputPath)}>{t.openFolder}</button><button className="primary" onClick={reset}>{t.cutAnother}</button></div>
+                <div className="footer-actions"><SaveToPhoneButton taskId={exportResult.taskId} copy={t.android} /><button className="secondary" onClick={() => void window.ttcut.revealOutput(exportResult.outputPath)}>{t.openFolder}</button><button className="primary" onClick={reset}>{t.cutAnother}</button></div>
                 {exportResult.warning && (
                   <section className="export-warning" role="alert" aria-labelledby="export-warning-title">
                     <div className="export-warning-heading">
@@ -1223,7 +1231,9 @@ export function App() {
       {languageTransition && <div className="language-loader"><span /></div>}
       {missingComponents && <div className="modal-backdrop"><div className="modal" role="dialog" aria-modal="true" aria-label={t.componentCheckTitle}><h2>{t.componentCheckTitle}</h2><p>{interpolate(t.missingComponentsMessage, { components: missingComponents.join(settings.language === 'zh-CN' ? '、' : ', ') })}</p><p>{t.componentCheckHelp}</p><div><button className="secondary" onClick={() => void window.ttcut.revealLogs()}>{t.logs}</button><button className="primary" onClick={() => setMissingComponents(null)}>{t.confirm}</button></div></div></div>}
       {historyConfirmation && <div className="modal-backdrop"><div className="modal" role="dialog" aria-modal="true"><h2>{historyConfirmation.kind === 'clear' ? t.clearHistoryTitle : t.deleteHistoryTitle}</h2><p>{historyConfirmation.kind === 'clear' ? t.clearHistoryConfirm : deleteHistoryMessage(historyConfirmation.entry, historyEntries, t, settings.language)}</p><div><button className="secondary" onClick={() => setHistoryConfirmation(null)}>{t.cancel}</button><button className="primary destructive-confirm" onClick={() => void confirmHistoryAction()}>{t.confirmDelete}</button></div></div></div>}
-      {closeDialog && <div className="modal-backdrop"><div className="modal" role="dialog" aria-modal="true"><h2>{t.closeTitle}</h2><p>{t.closeDetail}</p><div><button className="secondary" onClick={() => { setCloseDialog(false); void window.ttcut.confirmClose('cancel'); }}>{t.cancel}</button><button className="secondary" onClick={() => { setCloseDialog(false); void window.ttcut.confirmClose('minimize'); }}>{t.minimize}</button><button className="primary" onClick={() => void window.ttcut.confirmClose('exit')}>{t.exit}</button></div></div></div>}
+      <PhoneSendTray copy={t.android} />
+      {phoneImportOpen && <PhoneImportDialog copy={t.android} onClose={() => setPhoneImportOpen(false)} onImported={(videos) => { setPhoneImportOpen(false); void loadSelectedVideos(async () => videos); }} />}
+      {closeDialog && <div className="modal-backdrop"><div className="modal" role="dialog" aria-modal="true"><h2>{t.closeTitle}</h2><p>{t.closeDetail}{phoneTransferring ? `${settings.language === 'zh-CN' ? '' : ' '}${t.android.exitPending}` : ''}</p><div><button className="secondary" onClick={() => { setCloseDialog(false); void window.ttcut.confirmClose('cancel'); }}>{t.cancel}</button><button className="secondary" onClick={() => { setCloseDialog(false); void window.ttcut.confirmClose('minimize'); }}>{t.minimize}</button><button className="primary" onClick={() => void window.ttcut.confirmClose('exit')}>{t.exit}</button></div></div></div>}
     </div>
   );
 }
