@@ -384,8 +384,11 @@ test('neutral controls use the shared hover surface without overriding semantic 
 
     const hoverColor = async (selector: string, expected: string) => {
       const locator = page!.locator(selector);
-      await locator.hover({ force: true });
-      await expect.poll(() => locator.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe(expected);
+      // Scrolling the fixture can move the target away from a stationary pointer.
+      await expect.poll(async () => {
+        await locator.hover();
+        return locator.evaluate((element) => element.matches(':hover') ? getComputedStyle(element).backgroundColor : null);
+      }, { message: `Hover background for ${selector}` }).toBe(expected);
     };
 
     for (const selector of [
