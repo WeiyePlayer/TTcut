@@ -11,12 +11,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 const projectRoot = path.resolve(process.cwd());
 const sourceVideo = process.env.TTCUT_E2E_VIDEO
   ?? path.join(projectRoot, '.baseline', 'fixtures', '1-193.mp4');
-const pythonPath = process.env.TTCUT_E2E_PYTHON
-  ?? path.join(projectRoot, '.baseline', 'analysis-runtime', 'python.exe');
+// The desktop app runs BlurBall through ONNX Runtime; stage:release verifies this model.
 const blurballWeightsPath = process.env.TTCUT_E2E_BLURBALL_WEIGHTS
-  ?? path.join(projectRoot, 'resources', 'models', 'blurball_best.pt');
+  ?? path.join(projectRoot, 'resources', 'models', 'blurball_best.onnx');
 const ffmpegRoot = process.env.TTCUT_E2E_FFMPEG_ROOT
-  ?? path.join(projectRoot, '.baseline', 'components', 'ffmpeg-n8.1.2-22-g94138f6973-win64-lgpl-shared-8.1', 'bin');
+  ?? path.join(projectRoot, '.runtime', 'windows', 'ffmpeg');
 const electronPath = process.env.TTCUT_E2E_ELECTRON
   ?? path.join(projectRoot, '.baseline', 'electron-dev', '43.1.1', 'electron.exe');
 const fixtureDir = path.join(projectRoot, '.baseline', 'e2e');
@@ -142,9 +141,9 @@ async function createCalibrationFailureVideo(outputPath: string): Promise<void> 
   if (code !== 0) throw new Error(`Could not create calibration-failure E2E video (${code}).\n${stderr.join('')}`);
 }
 
-test('real CUDA analysis, single-rally export, and final preview', async ({}, testInfo) => {
+test('real analysis, single-rally export, and final preview', async ({}, testInfo) => {
   test.slow();
-  for (const filePath of [sourceVideo, pythonPath, blurballWeightsPath, electronPath, path.join(ffmpegRoot, 'ffmpeg.exe'), path.join(ffmpegRoot, 'ffprobe.exe')]) {
+  for (const filePath of [sourceVideo, blurballWeightsPath, electronPath, path.join(ffmpegRoot, 'ffmpeg.exe'), path.join(ffmpegRoot, 'ffprobe.exe')]) {
     await requireFile(filePath);
   }
   await mkdir(fixtureDir, { recursive: true });
@@ -154,7 +153,6 @@ test('real CUDA analysis, single-rally export, and final preview', async ({}, te
   }
 
   const isolatedUserData = path.join(fixtureDir, `user-data-${Date.now()}`);
-  const isolatedComponents = path.join(fixtureDir, 'components');
   const revealMarker = path.join(fixtureDir, `reveal-${Date.now()}.txt`);
   const nativeLog = path.join(fixtureDir, `electron-native-${Date.now()}.log`);
   await mkdir(isolatedUserData, { recursive: true });
@@ -184,10 +182,8 @@ test('real CUDA analysis, single-rally export, and final preview', async ({}, te
         ELECTRON_ENABLE_LOGGING: '1',
         TTCUT_E2E: '1',
         TTCUT_E2E_USER_DATA: isolatedUserData,
-        TTCUT_E2E_COMPONENTS_ROOT: isolatedComponents,
         TTCUT_E2E_VIDEO: fixtureVideo,
         TTCUT_E2E_REVEAL_MARKER: revealMarker,
-        TTCUT_PYTHON: pythonPath,
         TTCUT_BLURBALL_WEIGHTS: blurballWeightsPath,
         TTCUT_FFMPEG: path.join(ffmpegRoot, 'ffmpeg.exe'),
         TTCUT_FFPROBE: path.join(ffmpegRoot, 'ffprobe.exe'),
@@ -224,7 +220,7 @@ test('real CUDA analysis, single-rally export, and final preview', async ({}, te
     await expect(page.getByRole('heading', { name: '设置', exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: '导出方式', exact: true })).toHaveCount(0);
     await expect(page.locator('.component-row .status')).toHaveText(['可用', '可用'], { timeout: 60_000 });
-    await expect(page.getByText('GPU 加速', { exact: true })).toBeVisible();
+    await expect(page.locator('.component-row').filter({ hasText: '运行模式' }).locator('span')).toHaveText('DirectML · GPU / CPU');
     await page.locator('label[for="settings-language-1"]').click();
     await expect(page.locator('.language-loader')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
@@ -235,8 +231,8 @@ test('real CUDA analysis, single-rally export, and final preview', async ({}, te
     await expect(page.getByRole('heading', { name: '回合后时间' })).toBeVisible();
     await page.locator('label[for="settings-pre-roll-0"]').click();
     await page.locator('label[for="settings-post-roll-0"]').click();
-    const rallyRecognition = page.getByRole('radiogroup', { name: '回合识别方式' });
-    await expect(rallyRecognition.getByRole('radio', { name: '连续运动' })).toBeChecked();
+    const processingMode = page.getByRole('radiogroup', { name: '处理模式' });
+    await expect(processingMode.getByRole('radio', { name: '标准' })).toBeChecked();
     await expect(page.locator('.detector-settings-card')).toHaveCount(0);
 
     await page.getByRole('button', { name: '历史剪辑' }).click();
@@ -306,21 +302,31 @@ test('real CUDA analysis, single-rally export, and final preview', async ({}, te
     await expect(page.getByRole('heading', { name: '选择剪辑模式' })).toBeVisible();
     await expect(page.getByText(`已识别 ${recognizedRallies} 个有效回合`, { exact: true })).toBeVisible();
 
-    await page.getByRole('button', { name: /自定义/ }).click();
-    const customMonitor = page.locator('.custom-monitor video');
-    await expect(customMonitor).toBeVisible();
-    await customMonitor.evaluate(async (element: HTMLVideoElement) => {
-      if (element.readyState >= 1) return;
-      await new Promise<void>((resolve, reject) => {
-        element.addEventListener('loadedmetadata', () => resolve(), { once: true });
-        element.addEventListener('error', () => reject(new Error('Custom monitor failed to load.')), { once: true });
+    // Windows renders video in a native child window. Observe the real libmpv
+    // events before opening the editor so the initial paused state isn't missed.
+    const preview = await page.evaluateHandle(() => {
+      const state = { ready: false, paused: true, time: 0, error: '' };
+      const unsubscribe = window.ttcut.onNativePreviewEvent!((event) => {
+        if (event.type === 'error') state.error = event.message;
+        if (event.type === 'state' && !event.seeking) {
+          state.ready = event.ready;
+          state.paused = event.paused;
+          state.time = event.time;
+        }
       });
+      return { state, unsubscribe };
     });
+    const previewStateNow = () => preview.evaluate(({ state }) => state);
+    await page.getByRole('button', { name: /自定义/ }).click();
+    await page.getByRole('button', { name: '知道了', exact: true }).click({ timeout: 15_000 });
+    const customMonitor = page.locator('.custom-monitor [data-native-preview="libmpv"]');
+    await expect(customMonitor).toBeVisible();
+    await expect.poll(previewStateNow).toMatchObject({ ready: true, paused: true, error: '' });
     await expect(customMonitor).toHaveCSS('object-fit', 'contain');
     await expect(customMonitor).toHaveCSS('object-position', '50% 50%');
     await expect(customMonitor).toHaveCSS('position', 'absolute');
     await expect(page.locator('.custom-monitor')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
-    await expect.poll(() => customMonitor.evaluate((element: HTMLVideoElement) => element.controls)).toBe(false);
+    await expect(page.locator('.custom-monitor video[controls]')).toHaveCount(0);
     const customLayout = await page.evaluate(() => {
       const list = document.querySelector('.custom-rally-list')?.getBoundingClientRect();
       const monitor = document.querySelector('.custom-monitor')?.getBoundingClientRect();
@@ -367,15 +373,10 @@ test('real CUDA analysis, single-rally export, and final preview', async ({}, te
     expect(customLayout.pageFits).toBe(true);
     const monitorRatio = await customMonitor.evaluate((element) => element.getBoundingClientRect().width / element.getBoundingClientRect().height);
     expect(monitorRatio).toBeCloseTo(16 / 9, 2);
-    await customMonitor.evaluate((element: HTMLVideoElement) => {
-      element.muted = true;
-      element.pause();
-      document.body.focus();
-    });
     await page.keyboard.press('Space');
-    await expect.poll(() => customMonitor.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
+    await expect.poll(previewStateNow).toMatchObject({ paused: false });
     await page.keyboard.press('Space');
-    await expect.poll(() => customMonitor.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
+    await expect.poll(previewStateNow).toMatchObject({ paused: true });
     await expect(page.locator('.timeline-toolbar')).toHaveCount(0);
     await expect(page.getByRole('button', { name: '增加回合' })).toHaveAttribute('aria-pressed', 'false');
     await expect(page.getByRole('button', { name: '删除回合' })).toHaveAttribute('aria-pressed', 'false');
@@ -399,7 +400,7 @@ test('real CUDA analysis, single-rally export, and final preview', async ({}, te
       };
     });
     expect(timelineAppearance).toMatchObject({
-      scrollbarWidth: 'none', overflowX: 'auto', viewportHeight: 78, trackHeight: 42, trackRadius: '999px',
+      scrollbarWidth: 'none', overflowX: 'auto', viewportHeight: 78, trackHeight: 42, trackRadius: '6px',
     });
     expect(timelineAppearance.trackBackground).not.toBe('rgba(0, 0, 0, 0)');
     const timelineBox = await timelineViewport.boundingBox();
@@ -408,7 +409,7 @@ test('real CUDA analysis, single-rally export, and final preview', async ({}, te
     const initialZoom = Number(await timelineViewport.getAttribute('data-zoom'));
     const layoutBeforeTimelineZoom = await page.evaluate(() => {
       const monitor = document.querySelector('.custom-monitor')!.getBoundingClientRect();
-      const video = document.querySelector('.custom-monitor video')!.getBoundingClientRect();
+      const video = document.querySelector('.custom-monitor .native-preview-surface')!.getBoundingClientRect();
       return {
         monitorWidth: monitor.width,
         monitorHeight: monitor.height,
@@ -424,7 +425,7 @@ test('real CUDA analysis, single-rally export, and final preview', async ({}, te
     await expect.poll(async () => Number(await timelineViewport.getAttribute('data-zoom'))).toBeGreaterThan(initialZoom);
     const layoutAfterTimelineZoom = await page.evaluate(() => {
       const monitor = document.querySelector('.custom-monitor')!.getBoundingClientRect();
-      const video = document.querySelector('.custom-monitor video')!.getBoundingClientRect();
+      const video = document.querySelector('.custom-monitor .native-preview-surface')!.getBoundingClientRect();
       return {
         monitorWidth: monitor.width,
         monitorHeight: monitor.height,
@@ -521,11 +522,11 @@ test('real CUDA analysis, single-rally export, and final preview', async ({}, te
     await manualClip.click();
     await expect(page.locator('.timeline-clip')).toHaveCount(recognizedRallies - 1);
     await page.locator('.custom-workspace').click({ button: 'right' });
-    await expect(page.getByRole('button', { name: '开始剪辑' })).toBeEnabled();
+    await expect(page.getByRole('button', { name: '导出视频' })).toBeEnabled();
     await expect(page.getByRole('button', { name: '预览' })).toHaveCount(0);
     await page.getByRole('button', { name: '取消全选' }).click();
     await expect(page.locator('.timeline-clip')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: '开始剪辑' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: '导出视频' })).toBeDisabled();
     const thirdRallyRow = page.locator('tbody tr').nth(2);
     await thirdRallyRow.locator('label.rally-checkbox').click();
     await expect(page.locator('.timeline-clip')).toHaveCount(1);
@@ -537,16 +538,6 @@ test('real CUDA analysis, single-rally export, and final preview', async ({}, te
     expect(initialEnd).toBeGreaterThan(selectedStart);
 
     await thirdRallyRow.click();
-    const playback = await customMonitor.evaluate(async (element: HTMLVideoElement) => {
-      element.muted = true;
-      await new Promise((resolve) => setTimeout(resolve, 220));
-      const state = { start: element.currentTime, paused: element.paused, controls: element.controls };
-      element.pause();
-      return state;
-    });
-    expect(playback.controls).toBe(false);
-    expect(playback.paused).toBe(false);
-    expect(playback.start).toBeGreaterThan(selectedStart);
     await expect(thirdRallyRow).toHaveAttribute('data-playback-cue', 'true');
     const cueStyle = await thirdRallyRow.locator('.custom-rally-row-content').evaluate((element) => {
       const style = getComputedStyle(element, '::after');
@@ -554,6 +545,10 @@ test('real CUDA analysis, single-rally export, and final preview', async ({}, te
     });
     expect(cueStyle.borderRadius).toBe('8px');
     expect(cueStyle.borderColor).not.toBe('rgba(0, 0, 0, 0)');
+    await expect.poll(previewStateNow).toMatchObject({ paused: false });
+    await expect.poll(async () => (await previewStateNow()).time).toBeGreaterThan(selectedStart);
+    await page.keyboard.press('Space');
+    await expect.poll(previewStateNow).toMatchObject({ paused: true });
     await page.waitForTimeout(650);
     await expect(thirdRallyRow).not.toHaveAttribute('data-playback-cue', 'true');
     const playheadLeft = await page.locator('.timeline-playhead').evaluate((element) => Number.parseFloat(getComputedStyle(element).left));
@@ -562,12 +557,14 @@ test('real CUDA analysis, single-rally export, and final preview', async ({}, te
     const playhead = page.locator('.timeline-playhead');
     const playheadBox = await playhead.boundingBox();
     expect(playheadBox).not.toBeNull();
-    const timeBeforeScrub = await customMonitor.evaluate((element: HTMLVideoElement) => element.currentTime);
+    const timeBeforeScrub = (await previewStateNow()).time;
     await page.mouse.move(playheadBox!.x + playheadBox!.width / 2, playheadBox!.y + 8);
     await page.mouse.down();
     await page.mouse.move(playheadBox!.x + playheadBox!.width / 2 + 30, playheadBox!.y + 8);
-    await expect.poll(() => customMonitor.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(timeBeforeScrub);
     await page.mouse.up();
+    await expect.poll(async () => (await previewStateNow()).time).toBeGreaterThan(timeBeforeScrub);
+    await preview.evaluate(({ unsubscribe }) => unsubscribe());
+    await preview.dispose();
 
     await endHandle.press('ArrowLeft');
     await expect.poll(async () => Number(await endHandle.getAttribute('aria-valuenow'))).toBeLessThan(initialEnd);
@@ -597,13 +594,14 @@ test('real CUDA analysis, single-rally export, and final preview', async ({}, te
     expect(compactLayout.customPage.scrollHeight).toBeLessThanOrEqual(compactLayout.customPage.clientHeight + 1);
     await page.screenshot({ path: path.join(screenshotDir, '03-custom-timeline-compact.png'), fullPage: true });
     if (originalViewport) await page.setViewportSize(originalViewport);
-    await expect(page.getByRole('button', { name: '开始剪辑' })).toBeEnabled();
-    await page.getByRole('button', { name: '开始剪辑' }).click();
+    await expect(page.getByRole('button', { name: '导出视频' })).toBeEnabled();
+    await page.getByRole('button', { name: '导出视频' }).click();
     await expect(page.getByRole('heading', { name: /正在/ })).toBeVisible();
     await expect(page.getByRole('heading', { name: '成功导出' })).toBeVisible({ timeout: 120_000 });
 
-    const outputDetails = page.locator('.output-details strong');
-    const outputPath = (await outputDetails.nth(1).textContent())?.trim();
+    const computerOutput = page.locator('.output-locations .location-row').filter({ hasText: '电脑成片' }).locator('.path-text');
+    await expect(computerOutput).toBeVisible();
+    const outputPath = await computerOutput.getAttribute('title');
     expect(outputPath).toBeTruthy();
     const outputInfo = await stat(outputPath!);
     expect(outputInfo.size).toBeGreaterThan(100_000);
@@ -643,7 +641,7 @@ test('real CUDA analysis, single-rally export, and final preview', async ({}, te
     await page.getByRole('button', { name: '取消全选' }).click();
     const firstRally = page.locator('tbody tr').first();
     await firstRally.locator('label.rally-checkbox').click();
-    const customLaunchButton = page.getByRole('button', { name: '开始剪辑' });
+    const customLaunchButton = page.getByRole('button', { name: '导出视频' });
     const customExportOptions = page.locator('.custom-export-options');
     await expect.poll(() => customExportOptions.evaluate((element) => getComputedStyle(element).pointerEvents)).toBe('none');
     await page.locator('.timeline-tool-buttons').hover();
@@ -659,20 +657,22 @@ test('real CUDA analysis, single-rally export, and final preview', async ({}, te
     await page.mouse.move(exportOptionsBox!.x + exportOptionsBox!.width / 2, exportOptionsBox!.y + exportOptionsBox!.height - 10);
     await page.getByText('分段导出', { exact: true }).click();
     await page.getByText('导出 XML', { exact: true }).click();
-    await page.getByRole('button', { name: '开始剪辑' }).click();
+    await page.getByRole('button', { name: '导出片段' }).click();
     await expect(page.getByRole('heading', { name: '成功导出' })).toBeVisible({ timeout: 120_000 });
 
-    const artifactDirectory = (await page.locator('.output-details strong').first().textContent())?.trim();
-    expect(artifactDirectory).toBeTruthy();
-    expect(path.dirname(artifactDirectory!)).toBe(fixtureDir);
-    const artifacts = await readdir(artifactDirectory!);
+    await expect(computerOutput).toBeVisible();
+    const artifactPath = await computerOutput.getAttribute('title');
+    expect(artifactPath).toBeTruthy();
+    const artifactDirectory = path.dirname(artifactPath!);
+    expect(path.dirname(artifactDirectory)).toBe(fixtureDir);
+    const artifacts = await readdir(artifactDirectory);
     expect(artifacts.sort()).toEqual([
       '001_回合001.mp4',
       `${path.basename(fixtureVideo, path.extname(fixtureVideo))}_TTcut_自定义.xml`,
     ]);
-    const rallyVideo = path.join(artifactDirectory!, '001_回合001.mp4');
+    const rallyVideo = path.join(artifactDirectory, '001_回合001.mp4');
     expect((await stat(rallyVideo)).size).toBeGreaterThan(100_000);
-    const premiereXml = await readFile(path.join(artifactDirectory!, `${path.basename(fixtureVideo, path.extname(fixtureVideo))}_TTcut_自定义.xml`), 'utf8');
+    const premiereXml = await readFile(path.join(artifactDirectory, `${path.basename(fixtureVideo, path.extname(fixtureVideo))}_TTcut_自定义.xml`), 'utf8');
     expect(premiereXml).toContain('<xmeml version="4">');
     expect(premiereXml).toContain('<linkclipref>audio-1-1</linkclipref>');
     expect(premiereXml).toContain('<pathurl>file:///');
@@ -695,14 +695,13 @@ test('real CUDA analysis, single-rally export, and final preview', async ({}, te
 
 test('automatic calibration completes serial multi-task analysis and records zero-rally results', async ({}, testInfo) => {
   test.slow();
-  for (const filePath of [sourceVideo, pythonPath, blurballWeightsPath, electronPath, path.join(ffmpegRoot, 'ffmpeg.exe'), path.join(ffmpegRoot, 'ffprobe.exe')]) {
+  for (const filePath of [sourceVideo, blurballWeightsPath, electronPath, path.join(ffmpegRoot, 'ffmpeg.exe'), path.join(ffmpegRoot, 'ffprobe.exe')]) {
     await requireFile(filePath);
   }
 
   const runId = `multi-task-${Date.now()}`;
   const isolatedRoot = path.join(fixtureDir, runId);
   const isolatedUserData = path.join(isolatedRoot, 'user-data');
-  const isolatedComponents = path.join(isolatedRoot, 'components');
   const firstVideo = path.join(isolatedRoot, 'batch-a.mp4');
   const secondVideo = path.join(isolatedRoot, 'batch-b.mp4');
   const nativeLog = path.join(isolatedRoot, 'electron-native.log');
@@ -737,9 +736,7 @@ test('automatic calibration completes serial multi-task analysis and records zer
         ELECTRON_ENABLE_LOGGING: '1',
         TTCUT_E2E: '1',
         TTCUT_E2E_USER_DATA: isolatedUserData,
-        TTCUT_E2E_COMPONENTS_ROOT: isolatedComponents,
         TTCUT_E2E_VIDEOS: JSON.stringify([firstVideo, secondVideo]),
-        TTCUT_PYTHON: pythonPath,
         TTCUT_BLURBALL_WEIGHTS: blurballWeightsPath,
         TTCUT_FFMPEG: path.join(ffmpegRoot, 'ffmpeg.exe'),
         TTCUT_FFPROBE: path.join(ffmpegRoot, 'ffprobe.exe'),
@@ -831,7 +828,7 @@ test('automatic calibration completes serial multi-task analysis and records zer
 });
 
 test('manual calibration accepts unordered points and redraws the polygon while dragging', async ({}, testInfo) => {
-  for (const filePath of [sourceVideo, pythonPath, blurballWeightsPath, electronPath, path.join(ffmpegRoot, 'ffmpeg.exe'), path.join(ffmpegRoot, 'ffprobe.exe')]) {
+  for (const filePath of [sourceVideo, blurballWeightsPath, electronPath, path.join(ffmpegRoot, 'ffmpeg.exe'), path.join(ffmpegRoot, 'ffprobe.exe')]) {
     await requireFile(filePath);
   }
 
@@ -863,9 +860,7 @@ test('manual calibration accepts unordered points and redraws the polygon while 
         PYTHONUTF8: '1',
         TTCUT_E2E: '1',
         TTCUT_E2E_USER_DATA: path.join(isolatedRoot, 'user-data'),
-        TTCUT_E2E_COMPONENTS_ROOT: path.join(isolatedRoot, 'components'),
         TTCUT_E2E_VIDEO: sourceVideo,
-        TTCUT_PYTHON: pythonPath,
         TTCUT_BLURBALL_WEIGHTS: blurballWeightsPath,
         TTCUT_FFMPEG: path.join(ffmpegRoot, 'ffmpeg.exe'),
         TTCUT_FFPROBE: path.join(ffmpegRoot, 'ffprobe.exe'),
@@ -919,14 +914,13 @@ test('manual calibration accepts unordered points and redraws the polygon while 
 
 test('failed batch calibration can be repaired manually and returned to the running queue', async ({}, testInfo) => {
   test.slow();
-  for (const filePath of [sourceVideo, pythonPath, blurballWeightsPath, electronPath, path.join(ffmpegRoot, 'ffmpeg.exe'), path.join(ffmpegRoot, 'ffprobe.exe')]) {
+  for (const filePath of [sourceVideo, blurballWeightsPath, electronPath, path.join(ffmpegRoot, 'ffmpeg.exe'), path.join(ffmpegRoot, 'ffprobe.exe')]) {
     await requireFile(filePath);
   }
 
   const runId = `multi-task-manual-${Date.now()}`;
   const isolatedRoot = path.join(fixtureDir, runId);
   const isolatedUserData = path.join(isolatedRoot, 'user-data');
-  const isolatedComponents = path.join(isolatedRoot, 'components');
   const failedVideo = path.join(isolatedRoot, 'calibration-failure.mp4');
   const readyVideo = path.join(isolatedRoot, 'calibration-success.mp4');
   const nativeLog = path.join(isolatedRoot, 'electron-native.log');
@@ -961,9 +955,7 @@ test('failed batch calibration can be repaired manually and returned to the runn
         ELECTRON_ENABLE_LOGGING: '1',
         TTCUT_E2E: '1',
         TTCUT_E2E_USER_DATA: isolatedUserData,
-        TTCUT_E2E_COMPONENTS_ROOT: isolatedComponents,
         TTCUT_E2E_VIDEOS: JSON.stringify([failedVideo, readyVideo]),
-        TTCUT_PYTHON: pythonPath,
         TTCUT_BLURBALL_WEIGHTS: blurballWeightsPath,
         TTCUT_FFMPEG: path.join(ffmpegRoot, 'ffmpeg.exe'),
         TTCUT_FFPROBE: path.join(ffmpegRoot, 'ffprobe.exe'),
@@ -1041,208 +1033,6 @@ test('failed batch calibration can be repaired manually and returned to the runn
   } finally {
     await writeFile(nativeLog, nativeStderr.join(''), { encoding: 'utf8', flag: 'a' }).catch(() => undefined);
     if (existsSync(nativeLog)) await testInfo.attach('multi-task-manual-electron-native-log', { path: nativeLog, contentType: 'text/plain' });
-    await stopElectron(page, browser, electronProcess);
-  }
-});
-
-test('first-run media component consent, install, self-test, and refresh', async ({}, testInfo) => {
-  test.slow();
-  const archive = path.join(projectRoot, '.baseline', 'downloads', 'ffmpeg-n8.1.2-22-g94138f6973-win64-lgpl-shared-8.1.zip');
-  await requireFile(archive);
-  await requireFile(electronPath);
-
-  const runId = `component-install-${Date.now()}`;
-  const isolatedUserData = path.join(fixtureDir, runId, 'user-data');
-  const isolatedComponents = path.join(fixtureDir, runId, 'components');
-  const cachedArchive = path.join(isolatedComponents, '.downloads', `${path.basename(archive)}.part`);
-  const nativeLog = path.join(fixtureDir, runId, 'electron-native.log');
-  await mkdir(path.dirname(cachedArchive), { recursive: true });
-  await mkdir(isolatedUserData, { recursive: true });
-  await copyFile(archive, cachedArchive);
-
-  let electronProcess: ChildProcess | null = null;
-  let browser: Browser | null = null;
-  let page: Page | null = null;
-  const nativeStderr: string[] = [];
-  const rendererErrors: string[] = [];
-  try {
-    const port = await freePort();
-    electronProcess = spawn(electronPath, [
-      `--remote-debugging-port=${port}`,
-      '--remote-allow-origins=*',
-      '--no-sandbox',
-      '--disable-gpu',
-      '--enable-logging=file',
-      `--log-file=${nativeLog}`,
-      projectRoot,
-    ], {
-      cwd: projectRoot,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        TTCUT_E2E: '1',
-        TTCUT_E2E_USER_DATA: isolatedUserData,
-        TTCUT_E2E_COMPONENTS_ROOT: isolatedComponents,
-        TTCUT_E2E_DISABLE_DEV_COMPONENTS: '1',
-      },
-    });
-    electronProcess.stderr?.setEncoding('utf8');
-    electronProcess.stderr?.on('data', (chunk: string) => nativeStderr.push(chunk));
-    await waitForCdp(port, electronProcess, nativeStderr);
-    browser = await connectCdp(port, electronProcess, nativeStderr);
-    page = await appPage(browser);
-    page.on('pageerror', (error) => rendererErrors.push(error.message));
-    page.on('console', (message) => {
-      if (message.type() === 'error') rendererErrors.push(message.text());
-    });
-    await page.waitForLoadState('domcontentloaded');
-
-    await expect(page.getByRole('heading', { name: '设置', exact: true })).toBeVisible();
-    await expect(page.getByText('语言', { exact: true })).toBeVisible();
-    await expect(page.getByText('zh-CN · en', { exact: true })).toHaveCount(0);
-    await expect(page.getByText('导入离线组件目录', { exact: true })).toHaveCount(0);
-    await expect(page.getByText('TrackNet_best.pt', { exact: true })).toHaveCount(0);
-    await expect(page.getByText('ffb5469161c4bd39a5a7e745c3d13f076b2c5e575f33279ea62f1e5803245a52', { exact: true })).toHaveCount(0);
-    const settingsFontSize = await page.getByRole('heading', { name: '设置', exact: true })
-      .evaluate((element) => getComputedStyle(element).fontSize);
-    expect(settingsFontSize).toBe('28px');
-    const textStartX = async (locator: ReturnType<Page['locator']>) => locator.evaluate((element) => {
-      const text = element.firstChild;
-      if (!text) throw new Error('Expected a text node.');
-      const range = document.createRange();
-      range.selectNodeContents(text);
-      return range.getBoundingClientRect().x;
-    });
-    const componentHeadingX = await textStartX(page.getByRole('heading', { name: '本地组件', exact: true }));
-    const analysisHeadingX = await textStartX(page.getByText('分析组件', { exact: true }));
-    expect(Math.abs(componentHeadingX - analysisHeadingX)).toBeLessThanOrEqual(1);
-    await expect(page.locator('.component-row .status')).toHaveCount(2);
-    await expect(page.locator('.component-row').filter({ hasText: '视频处理组件' }).locator('.status')).toHaveText('未安装');
-    await expect(page.getByText('网络只用于下载你明确同意安装的固定版本组件', { exact: false })).toBeVisible();
-    await page.locator('.setup-option').filter({ hasText: '安装视频处理组件' })
-      .getByRole('button', { name: '同意并安装' }).click();
-    await expect(page.getByText('组件安装和自检已完成。', { exact: true })).toBeVisible({ timeout: 3 * 60 * 1_000 });
-    await expect(page.locator('.component-row').filter({ hasText: '视频处理组件' }).locator('.status')).toHaveText('可用');
-
-    const status = await page.evaluate(() => window.ttcut.refreshComponents());
-    expect(status.analysis.available).toBe(false);
-    expect(status.media.available).toBe(true);
-    expect(status.media.path).toBe(path.join(isolatedComponents, 'ffmpeg-8.1', 'bin', 'ffmpeg.exe'));
-    await requireFile(path.join(isolatedComponents, 'ffmpeg-8.1', 'bin', 'ffmpeg.exe'));
-    await requireFile(path.join(isolatedComponents, 'ffmpeg-8.1', 'bin', 'ffprobe.exe'));
-    const installManifest = path.join(isolatedComponents, '.manifests', 'media-autobuild-2026-07-17-13-22.json');
-    await requireFile(installManifest);
-    expect((await stat(cachedArchive)).size).toBe(70_511_588);
-    expect(rendererErrors).toEqual([]);
-    const settingsScreenshot = path.join(isolatedUserData, 'settings-layout.png');
-    await page.screenshot({ path: settingsScreenshot, fullPage: true });
-    await testInfo.attach('settings-layout', { path: settingsScreenshot, contentType: 'image/png' });
-    await testInfo.attach('component-install-manifest', { path: installManifest, contentType: 'application/json' });
-  } finally {
-    await writeFile(nativeLog, nativeStderr.join(''), { encoding: 'utf8', flag: 'a' }).catch(() => undefined);
-    if (existsSync(nativeLog)) await testInfo.attach('component-electron-native-log', { path: nativeLog, contentType: 'text/plain' });
-    await stopElectron(page, browser, electronProcess);
-  }
-});
-
-test('online analysis resume followed by media component install', async ({}, testInfo) => {
-  test.skip(process.env.TTCUT_RUN_ONLINE_COMPONENT_TEST !== '1', 'Set TTCUT_RUN_ONLINE_COMPONENT_TEST=1 to run the multi-gigabyte online component test.');
-  test.setTimeout(35 * 60 * 1_000);
-  await requireFile(electronPath);
-
-  const liveDownloads = process.env.TTCUT_E2E_COMPONENT_CACHE_ROOT
-    ?? path.join(process.env.LOCALAPPDATA ?? '', 'TTcutData', 'components', '.downloads');
-  const preservedParts = [
-    'ttcut-analysis-3.12.13-2.12.1-cu126.zip.part001.download',
-    'ttcut-analysis-3.12.13-2.12.1-cu126.zip.part002.download',
-  ];
-  for (const part of preservedParts) await requireFile(path.join(liveDownloads, part));
-
-  const runId = `online-components-${Date.now()}`;
-  const isolatedRoot = path.join(fixtureDir, runId);
-  const isolatedUserData = path.join(isolatedRoot, 'user-data');
-  const isolatedComponents = path.join(isolatedRoot, 'components');
-  const isolatedDownloads = path.join(isolatedComponents, '.downloads');
-  const nativeLog = path.join(isolatedRoot, 'electron-native.log');
-  await mkdir(isolatedDownloads, { recursive: true });
-  await mkdir(isolatedUserData, { recursive: true });
-  for (const asset of await readdir(liveDownloads)) {
-    if (!asset.endsWith('.download') && !asset.endsWith('.part')) continue;
-    await copyFile(path.join(liveDownloads, asset), path.join(isolatedDownloads, asset));
-  }
-
-  let electronProcess: ChildProcess | null = null;
-  let browser: Browser | null = null;
-  let page: Page | null = null;
-  const nativeStderr: string[] = [];
-  const rendererErrors: string[] = [];
-  try {
-    const port = await freePort();
-    electronProcess = spawn(electronPath, [
-      `--remote-debugging-port=${port}`,
-      '--remote-allow-origins=*',
-      '--no-sandbox',
-      '--disable-gpu',
-      '--enable-logging=file',
-      `--log-file=${nativeLog}`,
-      projectRoot,
-    ], {
-      cwd: projectRoot,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        TTCUT_E2E: '1',
-        TTCUT_E2E_USER_DATA: isolatedUserData,
-        TTCUT_E2E_COMPONENTS_ROOT: isolatedComponents,
-        TTCUT_E2E_DISABLE_DEV_COMPONENTS: '1',
-      },
-    });
-    electronProcess.stderr?.setEncoding('utf8');
-    electronProcess.stderr?.on('data', (chunk: string) => nativeStderr.push(chunk));
-    await waitForCdp(port, electronProcess, nativeStderr);
-    browser = await connectCdp(port, electronProcess, nativeStderr);
-    page = await appPage(browser);
-    page.on('pageerror', (error) => rendererErrors.push(error.message));
-    page.on('console', (message) => {
-      if (message.type() === 'error') rendererErrors.push(message.text());
-    });
-    await page.waitForLoadState('domcontentloaded');
-
-    const analysisOption = page.locator('.setup-option').filter({ hasText: '安装分析组件' });
-    await expect(analysisOption).toBeVisible();
-    await analysisOption.getByRole('button', { name: '同意并安装' }).click();
-    await expect(page.locator('.setup-progress')).toBeVisible();
-    await expect(page.getByText('组件安装和自检已完成。', { exact: true })).toBeVisible({ timeout: 28 * 60 * 1_000 });
-    await expect(page.locator('.component-row').filter({ hasText: '分析组件' }).locator('.status')).toHaveText('可用');
-
-    const mediaOption = page.locator('.setup-option').filter({ hasText: '安装视频处理组件' });
-    await expect(mediaOption).toBeVisible();
-    await mediaOption.getByRole('button', { name: '同意并安装' }).click();
-    await expect(page.locator('.setup-progress')).toBeVisible();
-    await expect(page.getByText('组件安装和自检已完成。', { exact: true })).toBeVisible({ timeout: 5 * 60 * 1_000 });
-    await expect(page.locator('.component-row').filter({ hasText: '视频处理组件' }).locator('.status')).toHaveText('可用');
-
-    const status = await page.evaluate(() => window.ttcut.refreshComponents());
-    expect(status.analysis.available).toBe(true);
-    expect(status.media.available).toBe(true);
-    await requireFile(status.analysis.path!);
-    await requireFile(path.join(projectRoot, 'resources', 'models', 'blurball_best.pt'));
-    await requireFile(status.media.path!);
-    await requireFile(path.join(path.dirname(status.media.path!), 'ffprobe.exe'));
-    expect(rendererErrors).toEqual([]);
-
-    const manifests = await readdir(path.join(isolatedComponents, '.manifests'));
-    expect(manifests.some((name) => name.startsWith('analysis-cu126-'))).toBe(true);
-    expect(manifests).toContain('media-autobuild-2026-07-17-13-22.json');
-    await testInfo.attach('online-component-manifests', {
-      body: Buffer.from(JSON.stringify(manifests, null, 2)),
-      contentType: 'application/json',
-    });
-  } finally {
-    await writeFile(nativeLog, nativeStderr.join(''), { encoding: 'utf8', flag: 'a' }).catch(() => undefined);
-    if (existsSync(nativeLog)) await testInfo.attach('online-component-electron-native-log', { path: nativeLog, contentType: 'text/plain' });
     await stopElectron(page, browser, electronProcess);
   }
 });

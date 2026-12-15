@@ -135,8 +135,9 @@ try {
       await expect(checkbox).toBeChecked();
     };
     await start.focus();
-    await selectOutput('Export XML');
+    // Changing the output triggers autosave. Remove the cache before that edit.
     await rm(cached);
+    await selectOutput('Export XML');
     await page.evaluate(() => { document.fonts.load = () => Promise.reject(new Error('FONT_LOAD_FAILED')); });
     await start.click();
     await expect(page.getByRole('heading', { name: 'Export complete', exact: true })).toBeVisible();

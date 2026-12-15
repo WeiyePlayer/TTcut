@@ -1,7 +1,8 @@
+// @vitest-environment node
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -10,17 +11,20 @@ import { AndroidTransferController } from '../src/main/android-transfer/controll
 import { MtpHelperAdapter } from '../src/main/android-transfer/mtp-helper-adapter';
 
 /**
- * Real Android phone over USB on macOS (phase 0 prototype). Runs only with
+ * Real Android phone over USB on Windows or macOS. Runs only with
  *   TTCUT_ANDROID_DEVICE_TESTS=1 TTCUT_MTP_HELPER=<built helper>
  * and one unlocked Android phone in file-transfer mode. It writes test videos to Movies/TTcut on
- * that phone and never deletes or changes anything else. Set TTCUT_ANDROID_IMPORT_MAX_BYTES to cap
+ * that phone. TTCUT_ANDROID_CLEANUP_SHORT=1 removes only the verified short test clip.
+ * Set TTCUT_ANDROID_IMPORT_MAX_BYTES to cap
  * the imported original (default: the largest listed video). TTCUT_ANDROID_LARGE_SEND=1 also
  * writes and reads back a playable test video larger than 4 GiB (bytes only; its bitrate is far
  * above phone decoder limits, so gallery playback is judged on the short clip).
+ * TTCUT_ANDROID_CLEANUP_LARGE=1 removes that clip only after SHA-256 verification.
  */
 const helper = process.env.TTCUT_MTP_HELPER;
-const enabled = process.platform === 'darwin' && process.env.TTCUT_ANDROID_DEVICE_TESTS === '1' && Boolean(helper);
-const ffmpeg = process.env.TTCUT_FFMPEG ?? path.resolve('macos/Vendor/native/bin/ffmpeg');
+const enabled = ['darwin', 'win32'].includes(process.platform) && process.env.TTCUT_ANDROID_DEVICE_TESTS === '1' && Boolean(helper);
+const ffmpeg = process.env.TTCUT_FFMPEG ?? path.resolve(process.platform === 'win32'
+  ? '.runtime/windows/ffmpeg/ffmpeg.exe' : 'macos/Vendor/native/bin/ffmpeg');
 
 async function sha256(file: string): Promise<string> {
   const hash = createHash('sha256');
@@ -32,7 +36,7 @@ function report(label: string, value: unknown): void {
   process.stdout.write(`[android-device] ${label}: ${typeof value === 'string' ? value : JSON.stringify(value)}\n`);
 }
 
-describe.skipIf(!enabled)('real Android phone over MTP (macOS helper)', () => {
+describe.skipIf(!enabled)('real Android phone over MTP', () => {
   let root: string;
   let adapter: MtpHelperAdapter;
   let controller: AndroidTransferController;
@@ -111,9 +115,25 @@ describe.skipIf(!enabled)('real Android phone over MTP (macOS helper)', () => {
     if (picked.modifiedAtMs) expect(Math.abs((await stat(item.localPath!)).mtimeMs - picked.modifiedAtMs)).toBeLessThan(2000);
   }, 60 * 60_000);
 
+  it.runIf(process.env.TTCUT_ANDROID_CANCEL_TEST === '1')('cancels a real download and keeps the session usable', async () => {
+    const recent = await controller.recentVideos(deviceId, storageId);
+    const picked = recent.videos.find((video) => video.size > 64 * 1024 * 1024);
+    expect(picked).toBeDefined();
+    const session = controller.devices.sessionFor(deviceId)!;
+    const { object } = controller.devices.objectsFor(deviceId, [picked!.objectId])[0]!;
+    const abort = new AbortController();
+    const destination = path.join(root, 'cancel.part');
+    await expect(session.download(object.handle, destination, {
+      signal: abort.signal,
+      onProgress: (bytes) => { if (bytes > 0) abort.abort(); },
+    })).rejects.toMatchObject({ code: 'ANDROID_TRANSFER_CANCELLED' });
+    expect((await stat(destination)).size).toBeLessThan(object.size);
+    expect((await controller.listFolder(deviceId, storageId, null)).folders.length).toBeGreaterThan(0);
+  }, 180_000);
+
   it('saves a TTcut output to Movies/TTcut and reads back identical bytes', async () => {
-    const output = path.join(root, 'out', `TTcut 测试 ${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.mp4`);
-    execFileSync('mkdir', ['-p', path.dirname(output)]);
+    const output = path.join(root, 'out', `TTcut 测试 ${randomUUID()}.mp4`);
+    await mkdir(path.dirname(output), { recursive: true });
     execFileSync(ffmpeg, [
       '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30:duration=8',
       '-f', 'lavfi', '-i', 'sine=frequency=880:duration=8', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
@@ -140,11 +160,19 @@ describe.skipIf(!enabled)('real Android phone over MTP (macOS helper)', () => {
     }, 10 * 60_000);
     expect(await sha256(backDone.items[0]!.localPath!)).toBe(await sha256(output));
     report('read-back', 'sha256 identical');
+    if (process.env.TTCUT_ANDROID_CLEANUP_SHORT === '1') {
+      expect(written.name).toBe(path.basename(output));
+      const { object } = controller.devices.objectsFor(deviceId, [written.objectId])[0]!;
+      await controller.devices.sessionFor(deviceId)!.deleteObject(object.handle);
+      const remaining = await controller.listFolder(deviceId, storageId, ttcut.objectId);
+      expect(remaining.videos.some((video) => video.name === written.name)).toBe(false);
+      report('cleanup', 'removed verified short test clip');
+    }
   }, 30 * 60_000);
 
   it.runIf(process.env.TTCUT_ANDROID_LARGE_SEND === '1')('writes and reads back an output larger than 4 GiB', async () => {
-    const output = path.join(root, 'out', `TTcut 大文件测试 ${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.mp4`);
-    execFileSync('mkdir', ['-p', path.dirname(output)]);
+    const output = path.join(root, 'out', `TTcut 大文件测试 ${randomUUID()}.mp4`);
+    await mkdir(path.dirname(output), { recursive: true });
     execFileSync(ffmpeg, [
       '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=30:duration=50,noise=alls=60:allf=t',
       '-f', 'lavfi', '-i', 'sine=frequency=440:duration=50', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '1',
@@ -153,6 +181,7 @@ describe.skipIf(!enabled)('real Android phone over MTP (macOS helper)', () => {
     const size = (await stat(output)).size;
     report('large output bytes', size);
     expect(size).toBeGreaterThan(2 ** 32);
+    const target = controller.devices.sendTarget(deviceId, storageId);
     const sendStarted = Date.now();
     const job = await controller.queueSend({ deviceId, storageId }, [{ localPath: output, warning: false }]);
     const done = await until(() => {
@@ -163,18 +192,44 @@ describe.skipIf(!enabled)('real Android phone over MTP (macOS helper)', () => {
     report('large send', { status: done.items[0]!.status, errorCode: done.items[0]!.errorCode, seconds: sendSeconds, mbPerSecond: +(size / 1e6 / sendSeconds).toFixed(1) });
     expect(done.items[0]!.status).toBe('saved');
 
+    // The send queue can reconnect while writing. Never use an expired id or
+    // choose a replacement phone by display name for read-back and cleanup.
+    if (!controller.devices.sessionFor(deviceId)) {
+      expect(target.persistent).toBe(true);
+      const session = controller.devices.targetFor(target.digest)?.session;
+      expect(session).toBeDefined();
+      const phone = controller.devices.state().devices.find((device) => controller.devices.sessionFor(device.deviceId) === session);
+      expect(phone?.trustedIdentity).toBe(true);
+      const matches = phone!.storages.filter((storage) => storage.label === target.storageLabel);
+      expect(matches).toHaveLength(1);
+      deviceId = phone!.deviceId;
+      storageId = matches[0]!.storageId;
+    }
     const movies = (await controller.listFolder(deviceId, storageId, null)).folders.find((folder) => folder.name.toLowerCase() === 'movies')!;
     const ttcut = (await controller.listFolder(deviceId, storageId, movies.objectId)).folders.find((folder) => folder.name === 'TTcut')!;
     const written = (await controller.listFolder(deviceId, storageId, ttcut.objectId)).videos
       .find((video) => `Movies/TTcut/${video.name}` === done.items[0]!.remotePath)!;
     expect(written.size).toBe(size);
+    const readStarted = Date.now();
     const back = await controller.startImport(deviceId, [written.objectId]);
     const backDone = await until(() => {
       const current = lastJob('import', back.jobId)?.job;
       return current?.status === 'finished' && current;
     }, 60 * 60_000);
     expect(backDone.items[0]!.status).toBe('ready');
-    expect(await sha256(backDone.items[0]!.localPath!)).toBe(await sha256(output));
-    report('large read-back', 'sha256 identical');
+    const readSeconds = (Date.now() - readStarted) / 1000;
+    const copy = backDone.items[0]!.localPath!;
+    expect((await stat(copy)).size).toBe(size);
+    const digest = await sha256(output);
+    expect(await sha256(copy)).toBe(digest);
+    report('large read-back', { bytes: size, seconds: readSeconds, mbPerSecond: +(size / 1e6 / readSeconds).toFixed(1), sha256: digest });
+    if (process.env.TTCUT_ANDROID_CLEANUP_LARGE === '1') {
+      expect(written.name).toBe(path.basename(output));
+      const { object } = controller.devices.objectsFor(deviceId, [written.objectId])[0]!;
+      await controller.devices.sessionFor(deviceId)!.deleteObject(object.handle);
+      const remaining = await controller.listFolder(deviceId, storageId, ttcut.objectId);
+      expect(remaining.videos.some((video) => video.name === written.name)).toBe(false);
+      report('cleanup', 'removed verified large test clip');
+    }
   }, 2 * 60 * 60_000);
 });

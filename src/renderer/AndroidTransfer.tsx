@@ -656,6 +656,7 @@ export function PhoneImportDialog({ copy, onClose, onImported }: {
     setTarget(first && storage ? { deviceId: first.deviceId, storageId: storage } : null);
     setSelected(new Map());
     cache.current.clear();
+    setTrail([{ objectId: null, name: '' }]);
   }, [state, target]);
 
   useEffect(() => {

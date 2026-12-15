@@ -21,6 +21,7 @@ import {
 } from './adapter';
 import { resolveIdentities, type ResolvedIdentity } from './identity';
 import { acceptThumbnail, MAX_THUMBNAIL_BYTES, ThumbnailCache } from './thumbnails';
+import { COVER_VIDEO_EXTENSIONS, readCoverFrame, type CoverFrame } from './video-cover';
 
 /** Folders scanned for "recent" videos, in priority order, with how deep to descend. */
 export const RECENT_VIDEO_FOLDERS: ReadonlyArray<{ path: string; depth: number }> = [
@@ -64,6 +65,11 @@ export type DeviceManagerDependencies = {
   identitySecret(): Promise<Buffer>;
   /** Longest wait for one device thumbnail before the cover falls back to a placeholder. */
   thumbnailTimeoutMs?: number;
+  /**
+   * Decodes a video's first keyframe into a JPEG or PNG. Used when the phone offers no thumbnail
+   * of its own, as stock Android does for every video. Left out, such videos keep a placeholder.
+   */
+  decodeCover?(frame: CoverFrame): Promise<Buffer | null>;
 };
 
 /**
@@ -112,6 +118,12 @@ export class AndroidDeviceManager {
         for (const storage of await session.storages()) {
           const id = opaqueId();
           storages.set(id, { id, adapter: storage });
+        }
+        // A locked phone may expose its USB device before it exposes any storage.
+        // Reopen on the next poll instead of retaining an unusable session forever.
+        if (!storages.size) {
+          await session.close();
+          continue;
         }
         const id = opaqueId();
         this.devices.set(id, { id, adapter: adapterDevice, identity, session, storages, objects: new Map(), folderPaths: new Map(), thumbnailQueue: Promise.resolve() });
@@ -342,15 +354,29 @@ export class AndroidDeviceManager {
   }
 
   /**
-   * The device's own thumbnail of a listed video, validated and cached for this connection. Reads
-   * are serial per phone and bounded in bytes and time; nothing larger than a thumbnail is read.
+   * A listed video's cover, validated and cached for this connection: the device's own thumbnail,
+   * or else its first keyframe read through bounded range reads (COVER_READ_BUDGET). Reads are
+   * serial per phone and bounded in time; the video itself is never copied for a cover.
    */
   async thumbnail(deviceId: string, objectId: string): Promise<AndroidThumbnail> {
     const device = this.device(deviceId);
     const entry = device.objects.get(objectId);
     if (!entry || entry.object.isFolder) throw new AndroidTransferError('ANDROID_SESSION_EXPIRED');
-    const read = device.session.thumbnail?.bind(device.session);
-    if (!read) return null;
+    const session = device.session;
+    const decode = this.dependencies.decodeCover;
+    const extension = entry.object.name.slice(entry.object.name.lastIndexOf('.')).toLowerCase();
+    const frameCover = session.readRange && decode && COVER_VIDEO_EXTENSIONS.has(extension)
+      ? async () => {
+        const frame = await readCoverFrame((offset, length) => session.readRange!(entry.object.handle, offset, length), entry.object.size);
+        return frame ? decode(frame) : null;
+      }
+      : null;
+    const own = session.thumbnail?.bind(session);
+    if (!own && !frameCover) return null;
+    const read = async (): Promise<Buffer | null> => {
+      const data = own ? await own(entry.object.handle, MAX_THUMBNAIL_BYTES) : null;
+      return acceptThumbnail(data) || !frameCover ? data : frameCover();
+    };
     const key = `${device.id}:${entry.storageId}:${entry.object.handle}:${entry.object.size}:${entry.object.modifiedAtMs ?? ''}`;
     const cached = this.thumbnails.get(key);
     if (cached !== undefined) return cached;
@@ -361,7 +387,7 @@ export class AndroidDeviceManager {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const data = await Promise.race([
-          read(entry.object.handle, MAX_THUMBNAIL_BYTES),
+          read(),
           new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
         ]);
         const value = acceptThumbnail(data);

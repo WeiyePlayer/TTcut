@@ -10,6 +10,8 @@ import { sanitizeFileName, uniqueFileName } from '../src/main/android-transfer/f
 import { MockAndroidAdapter } from '../src/main/android-transfer/mock-adapter';
 import { sendableOutputs } from '../src/main/android-transfer/export-outputs';
 import type { ExportTerminalEvent } from '../src/main/export-observers';
+import type { CoverFrame } from '../src/main/android-transfer/video-cover';
+import { mp4 } from './fixtures/mp4';
 
 const KiB = 1024;
 
@@ -102,13 +104,14 @@ describe('Android transfer controller', () => {
   let controller: AndroidTransferController;
   let manifestDirectory: string;
 
-  const make = (options: { stateDirectory?: string } = {}) => new AndroidTransferController({
+  const make = (options: { stateDirectory?: string; decodeCover?: (frame: CoverFrame) => Promise<Buffer | null> } = {}) => new AndroidTransferController({
     adapter,
     stateDirectory: options.stateDirectory ?? manifestDirectory,
     importRoot: () => path.join(root, 'Videos', 'TTcut', 'Imports'),
     emit: (event) => events.push(event),
     log: () => undefined,
     isExportRunning: (taskId) => runningExports.has(taskId),
+    ...(options.decodeCover ? { decodeCover: options.decodeCover } : {}),
     pollIntervalMs: 60_000,
   });
   const runningExports = new Set<string>();
@@ -266,6 +269,35 @@ describe('Android transfer controller', () => {
       expect(adapter.reads.thumbnails).toBe(3);
       expect(adapter.reads.downloads).toBe(0);
       await expect(controller.thumbnail(deviceId, 'unknown')).rejects.toMatchObject({ code: 'ANDROID_SESSION_EXPIRED' });
+    });
+
+    it('falls back to the first keyframe, read by range, when the phone has no video thumbnail', async () => {
+      const frames: CoverFrame[] = [];
+      controller = make({ decodeCover: async (frame) => { frames.push(frame); return png(160, 90); } });
+      adapter.rangeReads = true;
+      const { file } = mp4({ rotation: 90 });
+      adapter.addDevice('a');
+      adapter.addFile('a', 'internal', 'DCIM/Camera/VID_1.mp4', file, { modifiedAtMs: 3_000 });
+      adapter.addFile('a', 'internal', 'DCIM/Camera/broken.mp4', bytes(4 * KiB), { modifiedAtMs: 2_000 });
+      const device = (await controller.openPanel()).devices[0]!;
+      const [video, broken] = (await controller.recentVideos(device.deviceId, device.storages[0]!.storageId)).videos;
+      expect(await controller.thumbnail(device.deviceId, video!.objectId)).toEqual({ mime: 'image/png', data: png(160, 90).toString('base64') });
+      expect(frames).toHaveLength(1);
+      expect(frames[0]).toMatchObject({ codec: 'h264', rotation: 90 });
+      // Not an MP4: the placeholder stays and nothing is decoded.
+      expect(await controller.thumbnail(device.deviceId, broken!.objectId)).toBeNull();
+      expect(frames).toHaveLength(1);
+      expect(adapter.reads.thumbnails).toBe(2);
+      expect(adapter.reads.downloads).toBe(0);
+      expect(adapter.reads.rangeBytes).toBeLessThan(file.length + 64);
+    });
+
+    it('prefers the phone thumbnail and never range-reads when it is valid', async () => {
+      controller = make({ decodeCover: async () => { throw new Error('unexpected decode'); } });
+      adapter.rangeReads = true;
+      const { deviceId, videos } = await listedWithCovers();
+      expect(await controller.thumbnail(deviceId, videos[0]!.objectId)).not.toBeNull();
+      expect(adapter.reads.rangeBytes).toBe(0);
     });
 
     it('leaves covers as placeholders while a copy is running, without remembering that', async () => {

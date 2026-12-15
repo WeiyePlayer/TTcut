@@ -25,20 +25,34 @@ import { MockAndroidAdapter } from './mock-adapter';
 import { onExportTerminal } from '../export-observers';
 import { activeTaskIds } from '../processes';
 import { AndroidTransferController } from './controller';
+import { decodeCoverFrame } from './cover-decoder';
+import { resolveComponents } from '../components';
 
-/**
- * macOS uses the bundled libmtp helper after the runtime manifest verifies. Windows reports itself
- * unavailable until its WPD helper ships, rather than guessing at devices.
- */
+/** Helper diagnostics (command timings, driver messages) go to the phone log, not the UI. */
+function helperLog(line: string): void {
+  void logLine('android', 'INFO', `[helper] ${line.slice(0, 500)}`).catch(() => undefined);
+}
+
+/** The bundled FFmpeg, used to decode phone video covers without validating the whole runtime. */
+async function coverFfmpeg(): Promise<string> {
+  return process.platform === 'darwin' ? path.join(macRuntimeRoot(), 'bin', 'ffmpeg') : (await resolveComponents()).ffmpeg!;
+}
+
 function createAdapter(): AndroidTransferAdapter {
   const mock = e2eMockAdapter();
   if (mock) return mock;
+  if (process.platform === 'win32') return lazyAdapter(async () => {
+    const root = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), '.runtime');
+    const helperPath = path.join(root, 'windows', 'ttcut-wpd-helper.exe');
+    await access(helperPath, constants.X_OK);
+    return new MtpHelperAdapter({ helperPath, log: helperLog });
+  });
   if (process.platform !== 'darwin') return unavailableAdapter;
   return lazyAdapter(async () => {
     await verifyMacRuntime();
     const helperPath = path.join(macRuntimeRoot(), 'bin', 'ttcut-mtp-helper');
     await access(helperPath, constants.X_OK);
-    return new MtpHelperAdapter({ helperPath });
+    return new MtpHelperAdapter({ helperPath, log: helperLog });
   });
 }
 
@@ -103,6 +117,7 @@ export function registerAndroidTransferIpc(dependencies: AndroidIpcDependencies)
     emit,
     log: (level, message) => { void logLine('android', level, message).catch(() => undefined); },
     isExportRunning: (taskId) => activeTaskIds().includes(taskId),
+    decodeCover: async (frame) => decodeCoverFrame(await coverFfmpeg(), frame),
   });
   const active = controller;
   onExportTerminal((event) => active.exportOutputs.record(event));

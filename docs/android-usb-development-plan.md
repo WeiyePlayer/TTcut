@@ -198,10 +198,29 @@ WPD 和 MTP 对象 ID 只在有效会话内使用。设备名称、型号或 USB
 | USB 卡住 | helper 每个命令有无进度上限（传输 60 秒，列表 180 秒），超时结束进程；下次调用自动重启 helper | 代码审阅 |
 | 列表慢 | libmtp 补丁新增 `LIBMTP_TTcut_Get_Files_And_Folders_Fast`：对非根目录按属性发 4 次 GetObjPropList（depth 1），结果必须与 GetObjectHandles 的句柄逐一对应且每项都有名称、大小、类型，否则返回 -1，helper 退回逐个读取。helper 弱链接该符号，未打补丁的 libmtp 也能运行 | 真机：快速与逐个读取结果一致，4649 项 1.9 s 对 32.8 s（`tests/android-mtp-listing.integration.test.ts`） |
 | 退出中断传输 | 传输进行中关闭窗口时沿用任务提示；未完成的回传留在清单中，下次启动询问是否继续 | 单测（主进程）；开发版 Electron 接真机，复制原片时退出（⌘Q 同路径）弹出含手机说明的提示，取消后复制继续完成。macOS 关窗口只隐藏，传输继续 |
-| Windows | 尚无 WPD helper；界面入口只在 macOS 显示，主进程在其他平台返回 `helper_unavailable` | 代码审阅 |
+| Windows | 已接入 WPD helper，共用导入与回传界面，见下方 Windows 验收记录 | Redmi K70 真机 |
 
 界面：首页“从手机导入”弹窗（最近拍摄、浏览文件夹、复制进度、失败重试，完成后进入原有导入流程并预选该手机），单视频模式页、自定义导出菜单、多任务启动菜单中的“同时保存一份到手机相册”，导出完成页的“保存到手机”，全局回传状态条（确认、重选手机、重试、相册提示）。2026-12-14 在 macOS 开发版 Electron 中用模拟手机（`TTCUT_E2E=1` 加 `TTCUT_E2E_ANDROID_MOCK_VIDEO`，仅开发版生效，导入写入测试用户目录）截图走查：选片、浏览文件夹、复制进度、开始剪辑后进入多任务页并预选手机、恢复上次任务、重新选择手机、发送进度、保存完成与相册提示、出错成片确认均正常，页面无脚本错误。同日用 8 分钟杜比视界比赛视频（HEVC HLG，识别 17 个回合）在开发版中实测导出后自动回传到模拟手机：单视频“所有回合”导出 72.8 MB 合并视频、自定义页分段导出 17 个回合视频，均在导出完成时发送完毕并回读核对大小。首次实测发现：模式页的保存选项随页面卸载释放了连接，手机 id 失效，导出后未能发送；已改为勾选保存期间全局保持连接，并在所选手机丢失时改为提示重新选择。同日在开发版中接 Redmi K70 真机联调：导入弹窗列出 513 个视频；同一视频“所有回合”导出后自动保存到手机，72.8 MB 回读大小一致。真机集成测试同时通过：连接 51 ms，列出 512 个视频 4 s，导入 200 MB 原片 33.5 MB/s，回传测试视频 sha256 一致；快速列目录与逐个读取结果一致（4649 项 1.9 s 对 32.8 s）。全程每 2 秒记录手机 USB 接口，MTP 接口始终存在，未出现回落仅充电。两个真机测试文件需分开运行，同时运行会争用同一台手机。随后在开发版界面从真机导入一个 603 MB 原片，复制完成后点“开始剪辑”进入标定页；开发版测试运行（`TTCUT_E2E=1`）的导入一律写入测试用户目录。
 
+## Windows 真机记录（2026-12-15）
+
+主机为 Windows x64，基于 `858daa6` 和 `codex/windows-android-usb` 工作树。手机为 Xiaomi Redmi K70，使用系统 WPD 驱动和 USB 文件传输模式。随包 `resources/windows/ttcut-wpd-helper.exe` 的 SHA-256 为 `72D82D54AD56216910022779F62E22041A2DD45234BFB93C98F6C98E67CC462E`。
+
+- 普通 WPD 逐项读取首次扫描耗时 84.38 秒。改用 MTP GetObjectPropList，结果与 WPD 枚举的对象编号匹配后才采用。相机目录 4,650 项与逐项读取的名称、类型、大小和修改时间全部一致，耗时分别为 769 毫秒和 46,889 毫秒。
+- 扫描 67 个目录耗时 2.58 秒。导入 29,971,066 字节原片，速度 34.4 MB/s。真实下载在首次进度后取消，随后可继续列目录。
+- 开发阶段经发送队列写入 3,206,286 字节测试视频，回读 SHA-256 一致。清理时驱动曾停止响应，重连后确认测试文件已删除。另一次 WPD 批量查询也曾阻塞，最终版本移除了该查询路径，超时后不再等待进程退出才通知界面。
+- 打包版 Electron 实测「从手机导入」、最近视频和文件夹切换、复制 3,930,234 字节原片、进入标定页。无页面异常，正常退出。本机证据为 `output/android-windows/electron-7Kmbhf/report.json`。
+- 使用打包版 WPD 程序和发送队列向 Redmi K70 写入 4,644,184,766 字节 MP4。暂停导致原会话失效，发送队列重连后从头重传成功。测试脚本沿用旧会话编号，回读报 `ANDROID_SESSION_EXPIRED`。另开会话用同一打包程序回读完整文件，用时 115.61 秒，SHA-256 与原件一致（`5d3ddce369e0c5ab36debb7c456b4979bf13cd418a7633f273b2ef9bc328767b`）。已删除本次手机测试文件并复查目录。证据为 `output/android-windows/large-20261215-122127.log` 和 `output/android-windows/readback-DCB0Aj/verification.json`。测试脚本已改为重连后重新匹配可信设备与存储，未重跑完整用例。
+- 未验证手机相册收录和播放、写入中途物理拔线恢复、其他机型、安装器或签名。
+
+## 验收问题修复（2026-12-15，macOS 主机）
+
+- **视频封面**：Redmi K70 对视频的 MTP GetThumb 一律无数据（macOS libmtp 实测 5/5 为空），与平台无关；原生 Android 只为图片提供缩略图。现在设备缩略图为空时，两端 helper 用 GetPartialObject64（`range` 命令，单次最多 4 MiB）读取 MP4 盒头、moov 和首个视频样本，主进程用随包 FFmpeg 解码为封面（`video-cover.ts`、`cover-decoder.ts`）。每个封面最多读 4 MiB，moov 超过 3 MiB、分片 MP4 或非 H.264/HEVC 保持占位。真机 10 个视频（含 6.4 GB 与 5.0 GB）每个读 80 KiB–2.2 MiB，约 0.2 s。合成竖拍视频 90/180/270° 旋转与 FFmpeg 自动旋转逐像素一致。只读集成测试经主进程完整链路 12/12 取得封面，中位 228 ms。HDR 视频封面不做色调映射。
+- **WPD 删除后阻塞**：macOS 上对同一手机写入后删除再列目录正常（小文件删除 86 ms，4.7 GB 文件 654 ms，随后 3 次列目录均确认已删除），阻塞位于 Windows WPD 驱动一侧，本机无法复现。WPD helper 改为：删除时检查逐项结果，并经 MTP 直通命令向手机读取父目录确认对象已不存在（返回 `{"confirmed":true}`）；非根目录列目录全部走 MTP 直通属性列表，驱动仍枚举而手机已不报告的对象直接略去，不再逐项经驱动查询；逐项查询遇到对象不存在时跳过。helper 在写入及其后 60 秒内的命令、超过 2 秒的命令和失败时向 stderr 输出 `ttcut:` 诊断行，主进程写入 `android` 日志，用于定位再次阻塞时卡住的调用。
+- **E2E**：删除依赖已移除组件安装界面的用例（`component-import.spec.ts`、首次安装与在线安装用例）。DPI 与悬停用例改为从侧栏进入设置，检查「内置组件」与「重新检查」，并改测「处理模式」；自定义窗口按钮只在 Windows 断言。真实流程用例默认 BlurBall 改为 ONNX，不再要求未使用的外部 Python。
+- 证据：macOS 上 `tests/android-mtp-listing.integration.test.ts`（含封面）与 `tests/android-mtp-device.integration.test.ts`（`TTCUT_ANDROID_CLEANUP_SHORT=1`，写入、SHA-256 回读、删除后重新列目录）均通过；DPI 与悬停 4 项 E2E 用 macOS Electron 通过。**未验证**：WPD helper 编译与 Windows 真机（删除阻塞是否消除、WPD 下 GetPartialObject64 封面）、Windows 完整 `npm.cmd run test:e2e`、真实流程 E2E。
+
+真机测试按文件单独运行，避免争用。设置 `TTCUT_MTP_HELPER` 为辅助程序绝对路径并设置 `TTCUT_ANDROID_DEVICE_TESTS=1`。只读目录对照及封面使用 `tests/android-mtp-listing.integration.test.ts`。运行 `tests/android-mtp-device.integration.test.ts` 默认会写入短视频，设置 `TTCUT_ANDROID_CLEANUP_SHORT=1` 可在哈希通过后删除该短视频。设置 `TTCUT_ANDROID_CANCEL_TEST=1` 可用大于 64 MiB 的原片验证取消。
 ## 技术依据
 
 - [Google USB 文件传输说明](https://support.google.com/android/answer/9064445) 说明解锁、选择文件传输及数据线要求。

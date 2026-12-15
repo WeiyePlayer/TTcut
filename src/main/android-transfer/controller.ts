@@ -11,7 +11,7 @@ import type {
   AndroidVideoSummary,
 } from '../../shared/android-transfer';
 import { AndroidTransferError, type AdapterSession, type AndroidTransferAdapter } from './adapter';
-import { AndroidDeviceManager, type ObjectOrigin } from './device-manager';
+import { AndroidDeviceManager, type DeviceManagerDependencies, type ObjectOrigin } from './device-manager';
 import { loadIdentitySecret } from './identity';
 import { AndroidImportService } from './import-service';
 import { AndroidSendService } from './send-service';
@@ -28,6 +28,8 @@ export type ControllerDependencies = {
   log(level: 'INFO' | 'WARN' | 'ERROR', message: string): void;
   /** Whether an export task with this id is still running in Main. */
   isExportRunning?: ((taskId: string) => boolean) | undefined;
+  /** Turns a phone video's first keyframe into a cover; see DeviceManagerDependencies. */
+  decodeCover?: DeviceManagerDependencies['decodeCover'];
   pollIntervalMs?: number;
 };
 
@@ -51,6 +53,7 @@ export class AndroidTransferController {
     this.devices = new AndroidDeviceManager({
       adapter: dependencies.adapter,
       identitySecret: () => (this.secret ??= loadIdentitySecret(dependencies.stateDirectory)),
+      ...(dependencies.decodeCover ? { decodeCover: dependencies.decodeCover } : {}),
     });
     this.imports = new AndroidImportService({
       importRoot: dependencies.importRoot,

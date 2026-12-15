@@ -58,6 +58,11 @@ export interface AdapterSession {
    * of at most `maxBytes`. Adapters without thumbnail access leave this out.
    */
   thumbnail?(objectHandle: string, maxBytes: number): Promise<Buffer | null>;
+  /**
+   * At most `length` bytes of an object from `offset`, shorter only at its end. Used to read a
+   * video's index and first frame for a cover when the device has no thumbnail.
+   */
+  readRange?(objectHandle: string, offset: number, length: number): Promise<Buffer>;
   close(): Promise<void>;
 }
 

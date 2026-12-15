@@ -85,10 +85,29 @@ Windows 也使用 macOS 的色调映射链，请求 v6 携带 `hdr` 字段。
 - macOS `TTcutWorker analyze_fast`（debug 构建）：113817、161136 HDR10+、160848 HDR10+、
   4K、旋转片段的回合与 ONNX 参考完全一致。60 秒 1080p60 视频约 10 秒。
 
+## Windows x64 实测（2026-12-15）
+
+基于 `698e40d` 和本地 Windows WPD 改动。随包模型 SHA-256 与清单一致
+（`d7f0b74a…`）。本机证据目录为 `output/windows-698e40d-1797317404582/`。
+
+- 使用随包 NumPy 2.5.1，快速模式 Python 测试 31 项通过。系统 NumPy 1.26.4 在
+  9 个对照中仅有 `mean_score` 的末位差异，最大 2.22×10⁻¹⁶。
+- `test1.mp4`（1920×1080，HLG，37.134 秒）得到 223 个样本。DirectML 以
+  455×256、批次 32 连续探测 3 次通过。CPU 批次 16。两端回合边界相同，分别为
+  0–11.667、15.167–24.333、24.667–37.134 秒。段落与回合中仅平均分数有差异，
+  最大 1.57×10⁻⁷。注入 DirectML 推理异常后只回退一次，结果与 CPU 完全一致。
+  见 `directml.json`、`cpu.json`、`fallback.json`。
+- 随包 FFmpeg 对上述视频、DV 8.1 和 DV 8.4 样片分别生成 223、1579、1579 帧输入，
+  逐帧哈希见 `sampling.json`。没有相同样片的 macOS 哈希，无法判定逐像素一致。
+- 打包后通过 Electron 实测设置快速模式、跳过标定、识别、导出，28.023 秒成片
+  完整解码通过。Redmi K70 导入后自动快速分析并预选原手机，回传成片与本地 SHA-256
+  一致。见 `app.json`、`phone.json`、`send.json`。
+- `npm.cmd run test:e2e -- --max-failures=1` 打包成功，旧组件导入用例等待
+  「导入组件」超时，另 10 项未执行。现行设置页显示内置组件。见 `e2e.log`。
+
 ## 未验证
 
-- Windows 真机：DirectML 批次探测、DirectML 与 CPU 结果差异、回退流程、Windows 版
-  FFmpeg（zimg 版本）HDR 像素是否与本机一致、`npm run test:e2e`、安装包与签名。
+- Windows 与 macOS 同源 HDR 逐像素对照、完整 E2E 套件、安装器与签名。
 - macOS：Electron 端到端（`verify:mac`）、发布构建打包与签名。
 - `scripts/export-onnx-models.py` 需在 Windows 正式构建环境重跑以写入完整清单（本机
   导出的 `mobilenet_small.onnx` 使用 torch 2.15.0，仅用于开发验证）。
