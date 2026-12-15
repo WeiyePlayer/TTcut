@@ -27,6 +27,8 @@ import type {
   AndroidSendJob,
   AndroidTransferEvent,
   AndroidVideoSummary,
+  AndroidRecentVideos,
+  AndroidThumbnail,
 } from './android-transfer';
 
 export type { ExportTimingInfo } from './contracts';
@@ -71,6 +73,8 @@ export type HistoryOpenResultV1 = {
   analysis: AnalysisResultV1;
   calibration: Calibration;
   customEditorDraft?: CustomEditorDraft;
+  /** The recorded original on this computer; `video` may be a constant-frame-rate cache. */
+  sourcePath?: string;
 };
 
 export interface TTcutApi {
@@ -112,6 +116,10 @@ export interface TTcutApi {
   cancelTask(taskId: string): Promise<void>;
   onTaskEvent(listener: (event: AppEvent) => void): () => void;
   revealOutput(path: string): Promise<void>;
+  /** Shows the recorded original of a history analysis in the file manager; Main resolves the path. */
+  revealSource(analysisId: string): Promise<void>;
+  /** Writes plain text, such as a displayed file path, to the system clipboard. */
+  copyText(text: string): Promise<void>;
   openOutputDirectory(path: string): Promise<void>;
   revealLogs(): Promise<void>;
   openLicenses(): Promise<void>;
@@ -137,15 +145,24 @@ export interface AndroidTransferApi {
   release(): Promise<void>;
   refresh(): Promise<AndroidConnectionState>;
   listFolder(input: { deviceId: string; storageId: string; folderId: string | null }): Promise<AndroidFolderListing>;
-  recentVideos(input: { deviceId: string; storageId: string }): Promise<{ videos: AndroidVideoSummary[]; scanned: string[]; truncated: boolean }>;
+  /** Lists recent videos; with `scanId`, each folder also arrives early as a 'recent-batch' event. */
+  recentVideos(input: { deviceId: string; storageId: string; scanId?: string }): Promise<AndroidRecentVideos>;
+  /** The phone's own thumbnail of a listed video, or null; never reads the video itself. */
+  thumbnail(input: { deviceId: string; objectId: string }): Promise<AndroidThumbnail>;
   startImport(input: { deviceId: string; objectIds: string[] }): Promise<AndroidImportJob>;
   cancelImport(jobId: string): Promise<void>;
   retryImport(jobId: string, itemId: string): Promise<void>;
+  /** Copies every failed or cancelled item of the job again; copied items are kept. */
+  retryFailedImports(jobId: string): Promise<void>;
   acceptImport(jobId: string): Promise<SelectedVideo[]>;
+  /** The computer folder new imports are created in. */
+  importDestination(): Promise<string>;
   sendJobs(): Promise<AndroidSendJob[]>;
   confirmSend(jobId: string, acceptWarnings: boolean): Promise<void>;
   cancelSend(jobId: string): Promise<void>;
   retrySend(jobId: string, itemId: string): Promise<void>;
+  /** Sends a stopped job's failed items again; `includeUnconfirmed` after the user checked the phone. */
+  retryFailedSends(jobId: string, includeUnconfirmed: boolean): Promise<void>;
   retargetSend(jobId: string, target: { deviceId: string; storageId: string }): Promise<AndroidSendJob>;
   /** Saves an export task's verified outputs to a phone; progress arrives as 'export-send' and 'send' events. */
   sendExportOutputs(taskId: string, target: { deviceId: string; storageId: string }): Promise<{ status: 'armed' | 'queued'; jobId: string | null }>;

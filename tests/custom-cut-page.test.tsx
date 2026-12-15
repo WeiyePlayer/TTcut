@@ -9,6 +9,9 @@ import { setCustomClipSelected, type CustomRallyClip } from '../src/domain/custo
 import type { CustomPlaybackMode } from '../src/domain/custom-playback';
 import { messages } from '../src/renderer/i18n';
 
+/** The custom editor's export button is named after what it will write. */
+const EXPORT_BUTTON = /^Export (video|clips|XML)$/;
+
 const analysis: AnalysisResultV1 = {
   schema_version: 1,
   video: { path: 'D:/match.mp4', duration_seconds: 10, width: 1280, height: 720, fps: 30, variable_frame_rate: false, video_codec: 'h264', audio_codec: 'aac', container: 'mp4' },
@@ -892,7 +895,7 @@ describe('manual timeline tools', () => {
       render(<Harness />);
       const launcher = document.querySelector('.custom-export-launcher') as HTMLDivElement;
       const options = screen.getByRole('group', { name: 'Custom export options' });
-      const startCutting = screen.getByRole('button', { name: 'Start cutting' });
+      const startCutting = screen.getByRole('button', { name: EXPORT_BUTTON });
 
       fireEvent.pointerEnter(startCutting);
       expect(launcher).toHaveClass('is-open');

@@ -64,7 +64,9 @@ export function fromNativeVideo(value: unknown): VideoMetadata {
 export async function probeMacVideo(sourcePath: string, signal?: AbortSignal): Promise<VideoMetadata> {
   try {
     const result = await callNative('TTcutMediaWorker', { operation: 'probe', sourcePath }, { signal });
-    const video = fromNativeVideo(result.video);
+    // The worker reports the path as Foundation standardized it (/private/tmp/… becomes /tmp/…).
+    // Keep the path Main asked about, so later checks and comparisons see the same source file.
+    const video = { ...fromNativeVideo(result.video), path: sourcePath };
     if (video.native_video?.hdr !== 'sdr') {
       await logLine('app', 'INFO', `HDR video probe: ${JSON.stringify({
         sourcePath, hdr: video.native_video?.hdr, codec: video.video_codec,

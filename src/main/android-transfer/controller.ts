@@ -3,6 +3,8 @@ import type {
   AndroidConnectionState,
   AndroidFolderListing,
   AndroidImportJob,
+  AndroidRecentVideos,
+  AndroidThumbnail,
   AndroidSendIntent,
   AndroidSendJob,
   AndroidTransferEvent,
@@ -106,8 +108,18 @@ export class AndroidTransferController {
     return this.devices.listFolder(deviceId, storageId, folderId);
   }
 
-  recentVideos(deviceId: string, storageId: string): Promise<{ videos: AndroidVideoSummary[]; scanned: string[]; truncated: boolean }> {
-    return this.devices.recentVideos(deviceId, storageId);
+  recentVideos(deviceId: string, storageId: string, scanId?: string): Promise<AndroidRecentVideos> {
+    const onBatch = scanId ? (videos: AndroidVideoSummary[]) => this.dependencies.emit({ type: 'recent-batch', scanId, videos }) : undefined;
+    return this.devices.recentVideos(deviceId, storageId, onBatch);
+  }
+
+  /**
+   * A cover for a listed video. Copies and sends come first: while one moves bytes, covers wait as
+   * placeholders (not remembered as failures) instead of queuing behind it on the phone.
+   */
+  async thumbnail(deviceId: string, objectId: string): Promise<AndroidThumbnail> {
+    if (this.imports.hasRunningJobs() || this.sends.isTransferring()) return null;
+    return this.devices.thumbnail(deviceId, objectId);
   }
 
   async startImport(deviceId: string, objectIds: string[]): Promise<AndroidImportJob> {
@@ -125,6 +137,20 @@ export class AndroidTransferController {
    * the same trusted phone by storage, folder, name and size before copying restarts.
    */
   async retryImport(jobId: string, itemId: string): Promise<void> {
+    await this.rebindImport(jobId, itemId);
+    await this.imports.retry(jobId, itemId);
+  }
+
+  /** Retries every failed or cancelled item of a finished import job; copied items are kept. */
+  async retryFailedImports(jobId: string): Promise<void> {
+    const job = this.imports.job(jobId);
+    if (!job) throw new AndroidTransferError('ANDROID_TRANSFER_FAILED', 'UNKNOWN_JOB');
+    const itemIds = job.items.filter((item) => item.status === 'failed' || item.status === 'cancelled').map((item) => item.itemId);
+    for (const itemId of itemIds) await this.rebindImport(jobId, itemId);
+    await this.imports.retryMany(jobId, itemIds);
+  }
+
+  private async rebindImport(jobId: string, itemId: string): Promise<void> {
     const key = `${jobId}:${itemId}`;
     const binding = this.importOrigins.get(key);
     if (binding && !this.devices.sessionFor(binding.deviceId)) {
@@ -134,7 +160,6 @@ export class AndroidTransferController {
       this.imports.rebind(jobId, itemId, found.deviceId, found.objectId, found.object);
       this.importOrigins.set(key, { origin: binding.origin, deviceId: found.deviceId });
     }
-    await this.imports.retry(jobId, itemId);
   }
 
   /** Ready local paths of an import job, for handing to the existing video selection flow. */

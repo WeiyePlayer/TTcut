@@ -53,6 +53,11 @@ export interface AdapterSession {
   /** Writes `sourcePath` as a new object and returns its handle after the device commits it. */
   upload(storageHandle: string, folderHandle: string, name: string, sourcePath: string, size: number, options: TransferOptions): Promise<string>;
   deleteObject(objectHandle: string): Promise<void>;
+  /**
+   * The device's own thumbnail of an object, never the object's content; null when it has none
+   * of at most `maxBytes`. Adapters without thumbnail access leave this out.
+   */
+  thumbnail?(objectHandle: string, maxBytes: number): Promise<Buffer | null>;
   close(): Promise<void>;
 }
 

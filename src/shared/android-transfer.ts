@@ -79,6 +79,18 @@ export type AndroidVideoSummary = {
 
 export type AndroidFolderEntry = { objectId: string; name: string };
 
+export type AndroidRecentVideos = {
+  /** In arrival order: camera first, then Movies and Pictures, each folder sorted newest first. */
+  videos: AndroidVideoSummary[];
+  scanned: string[];
+  truncated: boolean;
+  /** Scan roots cut short, with a folder id that opens them in "browse". */
+  truncatedFolders: Array<{ folderId: string; path: string }>;
+};
+
+/** A device thumbnail Main validated (format, bytes, pixels), base64-encoded; null when none. */
+export type AndroidThumbnail = { mime: 'image/jpeg' | 'image/png'; data: string } | null;
+
 export type AndroidFolderListing = {
   folder: string;
   folders: AndroidFolderEntry[];
@@ -136,6 +148,8 @@ export type AndroidSendJobStatus =
 export type AndroidSendJob = {
   jobId: string;
   targetLabel: string;
+  /** Display name of the phone storage the job writes to, e.g. "内部存储". */
+  storageLabel: string;
   folder: string;
   status: AndroidSendJobStatus;
   /** Why an 'awaiting_confirmation' job waits: a recovered output, or work left by the last run. */
@@ -148,6 +162,7 @@ export type AndroidExportSendStatus = 'armed' | 'queued' | 'nothing_to_send' | '
 
 export type AndroidTransferEvent =
   | { type: 'connection'; state: AndroidConnectionState }
+  | { type: 'recent-batch'; scanId: string; videos: AndroidVideoSummary[] }
   | { type: 'export-send'; taskId: string; status: AndroidExportSendStatus; jobId: string | null; errorCode: AndroidTransferErrorCode | null }
   | { type: 'import'; job: AndroidImportJob }
   | { type: 'send'; job: AndroidSendJob };
@@ -158,12 +173,22 @@ export const androidListFolderRequestSchema = z.object({
   folderId: handle.nullable(),
 }).strict();
 
+export const androidRecentVideosRequestSchema = z.object({
+  deviceId: handle,
+  storageId: handle,
+  /** Tags 'recent-batch' events of this scan, so a stale scan cannot fill a newer list. */
+  scanId: handle.optional(),
+}).strict();
+
+export const androidThumbnailRequestSchema = z.object({ deviceId: handle, objectId: handle }).strict();
+
 export const androidImportRequestSchema = z.object({
   deviceId: handle,
   objectIds: z.array(handle).min(1).max(200).refine((ids) => new Set(ids).size === ids.length, 'duplicate objects'),
 }).strict();
 
 export const androidJobRequestSchema = z.object({ jobId: handle }).strict();
+export const androidSendRetryFailedRequestSchema = z.object({ jobId: handle, includeUnconfirmed: z.boolean() }).strict();
 export const androidImportRetryRequestSchema = z.object({ jobId: handle, itemId: handle }).strict();
 
 /**

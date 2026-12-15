@@ -9,6 +9,9 @@ import { analysisResultSchema } from '../src/shared/contracts';
 import hybridProvenance from './fixtures/hybrid-provenance.json';
 import sourceTimeProvenance from './fixtures/hybrid-provenance-v4.json';
 
+/** The custom editor's export button is named after what it will write. */
+const EXPORT_BUTTON = /^Export (video|clips|XML)$/;
+
 const bootstrap: BootstrapData = {
   version: '1.3.12',
   settings: {
@@ -313,21 +316,48 @@ describe('App workflow notices and multi-task entry', () => {
     expect(screen.getByText('INVALID_INPUT')).toBeVisible();
   });
 
-  it('keeps Mac hardware decoding and encoding independent and off by default', async () => {
-    Object.defineProperty(window.ttcut, 'platform', { value: 'darwin' });
+  it('drives Mac hardware decoding and encoding from one switch that is off by default', async () => {
+    Object.defineProperty(window.ttcut, 'platform', { value: 'darwin', configurable: true });
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: '设置' }));
-    const decode = within(screen.getByRole('radiogroup', { name: '分析时使用硬件解码' }));
-    const encode = within(screen.getByRole('radiogroup', { name: '导出时使用硬件编码' }));
-    expect(decode.getByRole('radio', { name: '关闭' })).toBeChecked();
-    expect(encode.getByRole('radio', { name: '关闭' })).toBeChecked();
-    fireEvent.click(decode.getByRole('radio', { name: '开启' }));
-    await waitFor(() => expect(decode.getByRole('radio', { name: '开启' })).toBeChecked());
-    expect(encode.getByRole('radio', { name: '关闭' })).toBeChecked();
-    fireEvent.click(encode.getByRole('radio', { name: '开启' }));
+    expect(screen.getByText('使用 Mac 时使用硬件加速分析、导出过程。')).toBeVisible();
+    expect(screen.getAllByRole('heading', { name: '硬件加速' })).toHaveLength(1);
+    expect(screen.queryByRole('radiogroup', { name: '分析时使用硬件解码' })).toBeNull();
+    const group = within(screen.getByRole('radiogroup', { name: '硬件加速' }));
+    expect(group.getByRole('radio', { name: '关闭' })).toBeChecked();
+    fireEvent.click(group.getByRole('radio', { name: '开启' }));
     await waitFor(() => expect(window.ttcut.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({
       mac_hardware_decode: true, mac_hardware_encode: true,
     })));
+    expect(group.getByRole('radio', { name: '开启' })).toBeChecked();
+  });
+
+  it('asks legacy Mac users with one hardware option on to choose, without preselecting', async () => {
+    Object.defineProperty(window.ttcut, 'platform', { value: 'darwin', configurable: true });
+    vi.mocked(window.ttcut.bootstrap).mockResolvedValue({ ...bootstrap, settings: { ...bootstrap.settings, mac_hardware_decode: true, mac_hardware_encode: false } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: '设置' }));
+    const group = within(screen.getByRole('radiogroup', { name: '硬件加速' }));
+    expect(await screen.findByText('沿用原设置，请选择统一开启或关闭')).toBeVisible();
+    expect(group.getByRole('radio', { name: '开启' })).not.toBeChecked();
+    expect(group.getByRole('radio', { name: '关闭' })).not.toBeChecked();
+    expect(window.ttcut.saveSettings).not.toHaveBeenCalled();
+    fireEvent.click(group.getByRole('radio', { name: '关闭' }));
+    await waitFor(() => expect(window.ttcut.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      mac_hardware_decode: false, mac_hardware_encode: false,
+    })));
+    expect(screen.queryByText('沿用原设置，请选择统一开启或关闭')).toBeNull();
+  });
+
+  it('restores the shown Mac hardware setting when saving fails', async () => {
+    Object.defineProperty(window.ttcut, 'platform', { value: 'darwin', configurable: true });
+    vi.mocked(window.ttcut.saveSettings).mockRejectedValueOnce(new Error('SETTINGS_WRITE_FAILED'));
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: '设置' }));
+    const group = within(screen.getByRole('radiogroup', { name: '硬件加速' }));
+    fireEvent.click(group.getByRole('radio', { name: '开启' }));
+    expect(await screen.findByText('设置未能保存，已恢复原设置。')).toBeVisible();
+    expect(group.getByRole('radio', { name: '关闭' })).toBeChecked();
   });
 
   it('groups both timing controls into one card and applies the glass-radio style to settings choices', async () => {
@@ -476,7 +506,7 @@ describe('App workflow notices and multi-task entry', () => {
     expect(screen.queryByRole('radiogroup', { name: '板数筛选' })).toBeNull();
     fireEvent.click(within(screen.getByRole('radiogroup', { name: '时长档位' }))
       .getByRole('radio', { name: '长相持' }));
-    fireEvent.click(screen.getByRole('button', { name: '开始剪辑' }));
+    fireEvent.click(screen.getByRole('button', { name: '导出视频' }));
     await waitFor(() => expect(window.ttcut.startExport).toHaveBeenCalledWith(expect.objectContaining({
       analysis_id: '11111111-1111-4111-8111-111111111111',
       selection: expect.objectContaining({
@@ -630,7 +660,7 @@ describe('App workflow notices and multi-task entry', () => {
       fireEvent.click(screen.getByRole('radio', { name: '短回合' }));
       expect(data).not.toHaveProperty('bounce_times_seconds');
     }
-    fireEvent.click(screen.getByRole('button', { name: '开始剪辑' }));
+    fireEvent.click(screen.getByRole('button', { name: '导出视频' }));
     await waitFor(() => expect(window.ttcut.startExport).toHaveBeenCalledWith(expect.objectContaining({
       selection: expect.objectContaining({ criterion: kind === 'hybrid'
         ? { kind: 'bounce_count', threshold: 3 } : { kind: 'duration_tier', tier: 'short_rally' } }),
@@ -688,7 +718,7 @@ describe('App workflow notices and multi-task entry', () => {
         calibration,
       },
     }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Start cutting' }));
+    fireEvent.click(await screen.findByRole('button', { name: EXPORT_BUTTON }));
     expect(await screen.findByRole('heading', { name: 'Preparing' })).toBeVisible();
 
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
@@ -729,7 +759,7 @@ describe('App workflow notices and multi-task entry', () => {
       analysisId: '11111111-1111-4111-8111-111111111111', calibration,
       data: { schema_version: 1, video: metadata(selected.path),
         rallies: [{ id: 'rally_001', index: 1, bounce_count: 5, start_time_seconds: 1, end_time_seconds: 5 }] } }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Start cutting' }));
+    fireEvent.click(await screen.findByRole('button', { name: EXPORT_BUTTON }));
     await screen.findByRole('heading', { name: 'Preparing' });
     act(() => taskListener?.({ type: 'error', taskId: 'export-task-1', code: 'CUSTOM_ARTIFACT_EXPORT_FAILED', message: 'failed',
       artifacts: { requestedOutputs: { rallyVideos: true, premiereXml: false },
@@ -753,7 +783,7 @@ describe('App workflow notices and multi-task entry', () => {
       data: { schema_version: 1, video: metadata(selected.path), rallies: [
         { id: 'rally_001', index: 1, bounce_count: 5, start_time_seconds: 1, end_time_seconds: 5 },
       ] } }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Start cutting' }));
+    fireEvent.click(await screen.findByRole('button', { name: EXPORT_BUTTON }));
     await waitFor(() => expect(window.ttcut.startExport).toHaveBeenCalledOnce());
     act(() => taskListener?.({ type: 'error', taskId: 'export-task-1', code: 'EXPORT_CANCELLED', message: 'cancelled' }));
     expect(await screen.findByRole('button', { name: 'Back' })).toBeVisible();
@@ -780,7 +810,7 @@ describe('App workflow notices and multi-task entry', () => {
     act(() => taskListener?.({ type: 'analysis-result', taskId: 'analysis-task-1',
       analysisId: '11111111-1111-4111-8111-111111111111', calibration, data }));
     fireEvent.click(await screen.findByRole('button', { name: /Custom/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Start cutting' }));
+    fireEvent.click(screen.getByRole('button', { name: EXPORT_BUTTON }));
     await waitFor(() => expect(window.ttcut.startExport).toHaveBeenCalledWith(expect.objectContaining({
       selection: { mode: 'custom', segments: [
         expect.objectContaining({ rally_id: 'rally_001', start_time_seconds: 0, end_time_seconds: 4.5 }),
@@ -802,7 +832,7 @@ describe('App workflow notices and multi-task entry', () => {
         { id: 'rally_001', index: 1, bounce_count: 5, start_time_seconds: 1, end_time_seconds: 5 },
       ] } }));
     fireEvent.click(await screen.findByRole('button', { name: /Custom/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Start cutting' }));
+    fireEvent.click(screen.getByRole('button', { name: EXPORT_BUTTON }));
     expect(await screen.findByText(/shorter than one frame/)).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     expect(await screen.findByRole('region', { name: 'Custom cut timeline' })).toBeVisible();
@@ -823,7 +853,7 @@ describe('App workflow notices and multi-task entry', () => {
         { id: 'rally_001', index: 1, bounce_count: 5, start_time_seconds: 1, end_time_seconds: 5 },
       ] } }));
     fireEvent.click(await screen.findByRole('button', { name: /Custom/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Start cutting' }));
+    fireEvent.click(screen.getByRole('button', { name: EXPORT_BUTTON }));
     expect(await screen.findByText(/Neither the source video folder nor Movies\/TTcut/)).toBeVisible();
   });
 
@@ -842,9 +872,9 @@ describe('App workflow notices and multi-task entry', () => {
     fireEvent.keyDown(screen.getByRole('slider', { name: 'Resize clip end 1' }), { key: 'ArrowLeft' });
     const currentEnd = Number(screen.getByRole('slider', { name: 'Resize clip end 1' }).getAttribute('aria-valuenow'));
     vi.mocked(window.ttcut.saveCustomEditorDraft).mockRejectedValue(new Error('HISTORY_PROCESSING_MEDIA_MISSING'));
-    fireEvent.pointerEnter(screen.getByRole('button', { name: 'Start cutting' }));
+    fireEvent.pointerEnter(screen.getByRole('button', { name: EXPORT_BUTTON }));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Export XML' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Start cutting' }));
+    fireEvent.click(screen.getByRole('button', { name: EXPORT_BUTTON }));
     await waitFor(() => expect(window.ttcut.startExport).toHaveBeenCalledWith(expect.objectContaining({
       selection: { mode: 'custom', segments: [expect.objectContaining({ start_time_seconds: 0, end_time_seconds: currentEnd })] },
       outputs: { combined_video: false, rally_videos: false, premiere_xml: true },
@@ -874,14 +904,14 @@ describe('App workflow notices and multi-task entry', () => {
       ] } }));
     fireEvent.click(await screen.findByRole('button', { name: /Custom/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Scoreboard' }));
-    fireEvent.pointerEnter(screen.getByRole('button', { name: 'Start cutting' }));
+    fireEvent.pointerEnter(screen.getByRole('button', { name: EXPORT_BUTTON }));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Export XML' }));
     const fonts = Object.getOwnPropertyDescriptor(document, 'fonts');
     const load = vi.fn().mockRejectedValue(new Error('FONT_LOAD_FAILED'));
     Object.defineProperty(document, 'fonts', { configurable: true, value: { load } });
     const draw = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(() => { throw new Error('CANVAS_FAILED'); });
     try {
-      fireEvent.click(screen.getByRole('button', { name: 'Start cutting' }));
+      fireEvent.click(screen.getByRole('button', { name: EXPORT_BUTTON }));
       await waitFor(() => expect(window.ttcut.startExport).toHaveBeenCalledTimes(1));
       const request = vi.mocked(window.ttcut.startExport).mock.calls[0]![0];
       expect(request.outputs).toEqual({ combined_video: false, rally_videos: false, premiere_xml: true });
@@ -907,7 +937,7 @@ describe('App workflow notices and multi-task entry', () => {
       ] } }));
     fireEvent.click(await screen.findByRole('button', { name: /Custom/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Scoreboard' }));
-    fireEvent.pointerEnter(screen.getByRole('button', { name: 'Start cutting' }));
+    fireEvent.pointerEnter(screen.getByRole('button', { name: EXPORT_BUTTON }));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Export rally videos' }));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Export XML' }));
     const fonts = Object.getOwnPropertyDescriptor(document, 'fonts');
@@ -916,7 +946,7 @@ describe('App workflow notices and multi-task entry', () => {
     Object.defineProperty(document, 'fonts', { configurable: true, value: { load } });
     const draw = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(() => { throw new Error('CANVAS_FAILED'); });
     try {
-      fireEvent.click(screen.getByRole('button', { name: 'Start cutting' }));
+      fireEvent.click(screen.getByRole('button', { name: EXPORT_BUTTON }));
       await waitFor(() => expect(window.ttcut.startExport).toHaveBeenCalledTimes(1));
       const request = vi.mocked(window.ttcut.startExport).mock.calls[0]![0];
       expect(request.outputs).toEqual({ combined_video: false, rally_videos: true, premiere_xml: true });
@@ -960,7 +990,7 @@ describe('App workflow notices and multi-task entry', () => {
     await waitFor(() => expect(within(selector).getByRole('radio', { name })).toBeChecked());
     fireEvent.click(screen.getByRole('button', { name: 'Auto Cut' }));
     expect(document.querySelector(`.custom-scoreboard.is-${style}`)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Start cutting' }));
+    fireEvent.click(screen.getByRole('button', { name: EXPORT_BUTTON }));
     await waitFor(() => expect(window.ttcut.startExport).toHaveBeenCalledTimes(1));
     const request = vi.mocked(window.ttcut.startExport).mock.calls[0]![0];
     expect(request.scoreboard?.style).toBe(style);
@@ -1104,7 +1134,7 @@ describe('App workflow notices and multi-task entry', () => {
     const draggedEnd = Number(screen.getByRole('slider', { name: 'Resize clip end 1' }).getAttribute('aria-valuenow'));
     expect(draggedEnd).toBeLessThan(editedEnd);
 
-    const startCutting = screen.getByRole('button', { name: 'Start cutting' });
+    const startCutting = screen.getByRole('button', { name: EXPORT_BUTTON });
     fireEvent.pointerEnter(startCutting);
     const exportLauncher = startCutting.closest('.floating-launcher');
     if (!exportLauncher) throw new Error('Missing export launcher.');
@@ -1195,7 +1225,7 @@ describe('App workflow notices and multi-task entry', () => {
     const editedEnd = screen.getByRole('slider', { name: 'Resize clip end 1' }).getAttribute('aria-valuenow');
     fireEvent.click(screen.getByRole('button', { name: 'Sequential playback' }));
     fireEvent.click(screen.getByRole('button', { name: 'Rally playback' }));
-    fireEvent.pointerEnter(screen.getByRole('button', { name: 'Start cutting' }));
+    fireEvent.pointerEnter(screen.getByRole('button', { name: EXPORT_BUTTON }));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Export XML' }));
     await waitFor(() => expect(saved?.outputs.premiere_xml).toBe(true));
     cleanup();
@@ -1228,7 +1258,7 @@ describe('App workflow notices and multi-task entry', () => {
     };
     render(<App />);
     await openEditor();
-    fireEvent.pointerEnter(screen.getByRole('button', { name: 'Start cutting' }));
+    fireEvent.pointerEnter(screen.getByRole('button', { name: EXPORT_BUTTON }));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Export rally videos' }));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Export XML' }));
     await waitFor(() => expect(saved?.outputs).toMatchObject({ rally_videos: true, premiere_xml: true }));
@@ -1239,7 +1269,7 @@ describe('App workflow notices and multi-task entry', () => {
     const video = screen.getByRole('checkbox', { name: 'Export rally videos' });
     expect(video).toBeChecked();
     expect(video).toBeEnabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Start cutting' }));
+    fireEvent.click(screen.getByRole('button', { name: EXPORT_BUTTON }));
     await waitFor(() => expect(window.ttcut.startExport).toHaveBeenCalledWith(expect.objectContaining({
       outputs: { combined_video: false, rally_videos: true, premiere_xml: true },
     })));
@@ -1270,7 +1300,7 @@ describe('App workflow notices and multi-task entry', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     fireEvent.click(screen.getByRole('button', { name: 'Auto Cut' }));
     expect(screen.getByRole('button', { name: 'Loop playback' })).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'Start cutting' }));
+    fireEvent.click(screen.getByRole('button', { name: EXPORT_BUTTON }));
     await waitFor(() => expect(window.ttcut.startExport).toHaveBeenCalledTimes(1));
     act(() => taskListener?.({ type: 'error', taskId: 'export-task-1', code: 'EXPORT_CANCELLED', message: 'EXPORT_CANCELLED' }));
     expect(await screen.findByRole('button', { name: 'Loop playback' })).toBeVisible();
@@ -1384,7 +1414,7 @@ describe('App workflow notices and multi-task entry', () => {
     }));
 
     expect(await screen.findByRole('heading', { name: 'Export complete' })).toBeVisible();
-    expect(screen.getByText('C:\\video\\first_TTcut.mp4')).toBeVisible();
+    expect(screen.getByLabelText('C:\\video\\first_TTcut.mp4')).toBeVisible();
     expect(screen.getByText('The video was exported with a processing warning')).toBeVisible();
     expect(screen.getByText('EXPORT_DURATION_MISMATCH')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Open logs folder' }));

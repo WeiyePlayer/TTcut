@@ -199,11 +199,29 @@ export class AndroidSendService {
     const job = this.requireJob(jobId);
     const item = job.items.find((candidate) => candidate.itemId === itemId);
     if (!item) throw new AndroidTransferError('ANDROID_TRANSFER_FAILED', 'UNKNOWN_ITEM');
+    await this.requeue(job, [item]);
+  }
+
+  /**
+   * Sends the failed and cancelled items of a stopped job again, without touching saved ones. Items
+   * whose write could not be confirmed are only included once the user checked the phone, so an
+   * unconfirmed copy is never duplicated blindly.
+   */
+  async retryFailed(jobId: string, includeUnconfirmed: boolean): Promise<void> {
+    const job = this.requireJob(jobId);
+    await this.requeue(job, job.items.filter((item) => item.status === 'failed' || item.status === 'cancelled'
+      || (includeUnconfirmed && item.status === 'needs_check')));
+  }
+
+  private async requeue(job: SendJobRecord, items: SendJobRecord['items']): Promise<void> {
     if (job.status !== 'finished' && job.status !== 'cancelled') throw new AndroidTransferError('ANDROID_TRANSFER_FAILED', 'JOB_ACTIVE');
-    if (item.status === 'saved') return;
-    item.status = 'waiting';
-    item.errorCode = null;
-    job.status = item.warning && !job.warningsAccepted ? 'awaiting_confirmation' : 'queued';
+    const pending = items.filter((item) => item.status !== 'saved');
+    if (!pending.length) return;
+    for (const item of pending) {
+      item.status = 'waiting';
+      item.errorCode = null;
+    }
+    job.status = pending.some((item) => item.warning) && !job.warningsAccepted ? 'awaiting_confirmation' : 'queued';
     await this.persist();
     this.emit(job, true);
     this.pump();
@@ -420,6 +438,7 @@ export class AndroidSendService {
     return {
       jobId: job.jobId,
       targetLabel: job.targetLabel,
+      storageLabel: job.storageLabel,
       folder: job.folder,
       status: job.status,
       confirmation: job.status !== 'awaiting_confirmation' ? null

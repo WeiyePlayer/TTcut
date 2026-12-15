@@ -31,7 +31,9 @@ import { isSupportedVideoFileName } from '../domain/video-input';
 import { isSupportPromptSuppressed, suppressSupportPromptForThirtyDays } from '../domain/support-prompt';
 import { errorCode, interpolate, messages, type Language, type Messages } from './i18n';
 import { MultiTaskPage } from './MultiTaskPage';
-import { PhoneImportDialog, PhoneSaveOption, PhoneSendTray, SaveToPhoneButton, useAndroidTransfer } from './AndroidTransfer';
+import { PendingPhoneSends, PhoneImportDialog, PhoneSaveOption, PhoneSendStatus, PhoneTransferProgress, SaveToPhoneButton, phoneSendInProgress, useAndroidTransfer, useTaskPhoneSend } from './AndroidTransfer';
+import { OutputLocations } from './OutputLocations';
+import { exportStagePercent, phoneStagePercent } from '../domain/phone-send-progress';
 import { CalibrationSurface } from './CalibrationSurface';
 import { SupportPrompt } from './SupportPrompt';
 import { CustomCutPage } from './CustomCutPage';
@@ -186,6 +188,13 @@ export function App() {
   });
   const [progress, setProgress] = useState({ percent: 0, stage: 'probe' });
   const [activeTask, setActiveTask] = useState<string | null>(null);
+  /** The original on this computer: never the constant-frame-rate cache or a preview proxy. */
+  const [sourcePath, setSourcePath] = useState<string | null>(null);
+  /** The export whose videos are also saved to a phone; its bar covers export then transfer. */
+  const [phoneExportTask, setPhoneExportTask] = useState<string | null>(null);
+  const phoneExportRef = useRef(false);
+  const [exportPhase, setExportPhase] = useState<'computer' | 'phone'>('computer');
+  const [lastExportTask, setLastExportTask] = useState<string | null>(null);
   const pendingExportStartRef = useRef<{ terminalTaskIds: Set<string> } | null>(null);
   const [videoTaskOwner, setVideoTaskOwnerState] = useState<VideoTaskOwner>(null);
   const videoTaskOwnerRef = useRef<VideoTaskOwner>(null);
@@ -281,6 +290,12 @@ export function App() {
         setActiveTask(null);
         if (videoTaskOwnerRef.current === 'single') updateVideoTaskOwner(null);
         setExportResult(event.data);
+        // With a phone save the same bar continues with the transfer; the output page opens once
+        // the phone confirmed every video, or as soon as the save needs the user.
+        if (phoneExportRef.current) {
+          setExportPhase('phone');
+          return;
+        }
         setStep('complete');
         showSupportPrompt();
       } else {
@@ -375,24 +390,31 @@ export function App() {
     setAnalysisWarning(null);
     setCustomPlaybackMode('source');
     setMode('all'); setBounceThreshold(5); setDurationTier('rally'); loadCustomDraft(null); setCustomScoreboard(DEFAULT_SCOREBOARD); setCustomOutputs({ combined_video: true, rally_videos: false, premiere_xml: false }); setProgress({ percent: 0, stage: 'probe' });
-    setActiveTask(null); setExportResult(null); setError(null);
+    setActiveTask(null); setExportResult(null); setError(null); setSourcePath(null);
+    phoneExportRef.current = false; setPhoneExportTask(null); setExportPhase('computer'); setLastExportTask(null);
     if (videoTaskOwnerRef.current === 'single') updateVideoTaskOwner(null);
   }, [updateVideoTaskOwner]);
 
-  const acceptVideo = async (selected: SelectedVideo | null) => {
+  /**
+   * `analyze` starts automatic calibration and analysis right away (videos imported from a phone);
+   * manual calibration keeps the usual calibration page. It uses the video and metadata of this
+   * call, never state left from a previous video.
+   */
+  const acceptVideo = async (selected: SelectedVideo | null, options: { analyze?: boolean } = {}) => {
     if (!selected) return;
     try {
       const info = await window.ttcut.probeVideo(selected.path);
-      setVideo(selected); setMetadata(info); setPoints({}); setAnalysis(null); setAnalysisId(null); setAnalysisWarning(null); setForceManual(false); setError(null); setStep('calibrate'); setView('auto');
+      setVideo(selected); setMetadata(info); setSourcePath(selected.path); setPoints({}); setAnalysis(null); setAnalysisId(null); setAnalysisWarning(null); setForceManual(false); setError(null); setStep('calibrate'); setView('auto');
+      if (options.analyze && settingsRef.current.calibration_method === 'automatic') await startAnalysis({ video: selected, metadata: info });
     } catch (caught) {
       setError({ code: errorCode(caught) }); setStep('error');
     }
   };
 
-  const acceptVideos = async (selected: SelectedVideo[]) => {
+  const acceptVideos = async (selected: SelectedVideo[], options: { analyze?: boolean } = {}) => {
     if (!selected.length) return;
     if (selected.length === 1) {
-      await acceptVideo(selected[0] ?? null);
+      await acceptVideo(selected[0] ?? null, options);
       return;
     }
     multiActiveRef.current = true;
@@ -400,12 +422,12 @@ export function App() {
     setMultiVideos(selected);
     setView('multi');
   };
-  const loadSelectedVideos = async (load: () => Promise<SelectedVideo[]>) => {
+  const loadSelectedVideos = async (load: () => Promise<SelectedVideo[]>, options: { analyze?: boolean } = {}) => {
     if (videoSelectionPendingRef.current) return;
     videoSelectionPendingRef.current = true;
     setVideoSelectionPending(true);
     try {
-      await acceptVideos(await load());
+      await acceptVideos(await load(), options);
     } catch (caught) {
       setError({ code: errorCode(caught) });
       setStep('error');
@@ -490,14 +512,19 @@ export function App() {
   };
 
 
-  const startAnalysis = async () => {
-    if (!video || !metadata || (useManualCalibration && (!calibrationValue || calibrationIssue)) || !platformSupported || !bootstrap?.components.analysis.available) return;
+  /** `prepared` runs automatic calibration for a video just accepted, before its state settles. */
+  const startAnalysis = async (prepared?: { video: SelectedVideo; metadata: VideoMetadata }) => {
+    const targetVideo = prepared?.video ?? video;
+    const targetMetadata = prepared?.metadata ?? metadata;
+    const manual = prepared ? false : useManualCalibration;
+    if (!targetVideo || !targetMetadata || (manual && (!calibrationValue || calibrationIssue)) || !platformSupported || !bootstrap?.components.analysis.available) return;
+    if (videoTaskOwnerRef.current) return;
     updateVideoTaskOwner('single');
     setStep('analyzing'); setProgress({ percent: 0, stage: 'load_model' });
     try {
       setActiveTask(await window.ttcut.startAnalysis({
-        videoPath: video.path,
-        calibrationChoice: useManualCalibration ? { method: 'manual', calibration: calibrationValue! } : { method: 'automatic' },
+        videoPath: targetVideo.path,
+        calibrationChoice: manual ? { method: 'manual', calibration: calibrationValue! } : { method: 'automatic' },
         device: 'auto',
         historyVisibility: 'visible',
         normalizeVariableFrameRate: settings.normalize_variable_frame_rate,
@@ -530,6 +557,11 @@ export function App() {
     else return;
     if (selection.mode === 'custom' && selection.segments.length === 0) return;
     exportOriginRef.current = selection.mode === 'custom' ? 'custom' : 'mode';
+    // Only videos go to the phone: an XML-only export keeps its usual progress.
+    const sendsVideoToPhone = android.available && android.saveChoice.enabled && ((outputs?.combined_video ?? true) || outputs?.rally_videos === true);
+    phoneExportRef.current = sendsVideoToPhone;
+    setPhoneExportTask(null);
+    setExportPhase('computer');
     updateVideoTaskOwner('single');
     setStep('cutting'); setProgress({ percent: 0, stage: 'preparing' });
     try {
@@ -586,8 +618,13 @@ export function App() {
       });
       if (!pending.terminalTaskIds.has(taskId)) setActiveTask(taskId);
       if (pendingExportStartRef.current === pending) pendingExportStartRef.current = null;
-      void android.sendExport(taskId);
+      setLastExportTask(taskId);
+      if (sendsVideoToPhone) {
+        setPhoneExportTask(taskId);
+        void android.sendExport(taskId);
+      }
     } catch (caught) {
+      phoneExportRef.current = false;
       pendingExportStartRef.current = null;
       if (videoTaskOwnerRef.current === 'single') updateVideoTaskOwner(null);
       setError({ code: errorCode(caught) }); setStep('error');
@@ -604,6 +641,27 @@ export function App() {
     document.documentElement.lang = language;
     await new Promise((resolve) => setTimeout(resolve, 160));
     setLanguageTransition(false);
+  };
+
+  /**
+   * One Mac switch drives both hardware decoding (analysis) and encoding (export). Legacy settings
+   * with only one of them on show neither choice until the user picks; a failed save restores
+   * what was shown. Tasks read the setting when they start, so a change applies to the next one.
+   */
+  const hardwareAcceleration = settings.mac_hardware_decode === true && settings.mac_hardware_encode === true
+    ? true
+    : (settings.mac_hardware_decode === true) !== (settings.mac_hardware_encode === true) ? null : false;
+  const [hardwareSaveFailed, setHardwareSaveFailed] = useState(false);
+  const saveHardwareAcceleration = async (enabled: boolean) => {
+    const previous = settingsRef.current;
+    setHardwareSaveFailed(false);
+    try {
+      await saveRolls({ mac_hardware_decode: enabled, mac_hardware_encode: enabled });
+    } catch {
+      setSettings(previous);
+      settingsRef.current = previous;
+      setHardwareSaveFailed(true);
+    }
   };
 
   const saveRolls = async (partial: Partial<AppSettings>) => {
@@ -638,6 +696,8 @@ export function App() {
       await customSaveRef.current;
       const opened = await window.ttcut.openHistory(id);
       setVideo(opened.video);
+      setSourcePath(opened.sourcePath ?? null);
+      phoneExportRef.current = false; setPhoneExportTask(null); setLastExportTask(null);
       setMetadata(opened.analysis.video);
       setAnalysis(opened.analysis);
       setAnalysisWarning(opened.analysis.processing?.mode === 'vfr_fallback' && opened.analysis.processing.warning_code
@@ -689,6 +749,19 @@ export function App() {
     ];
     setMissingComponents(missing.length > 0 ? missing : null);
   };
+
+  const phoneSend = useTaskPhoneSend(phoneExportTask);
+  const phoneExportPlanned = step === 'cutting' && phoneExportRef.current;
+  /** After the computer export, the same page shows the transfer until the phone confirmed it. */
+  const phoneStageVisible = step === 'cutting' && exportPhase === 'phone';
+  const phoneStagePercentValue = phoneSend.job ? phoneStagePercent(phoneSend.job.items) : null;
+  const stagePercent = phoneExportPlanned && exportPhase === 'computer' ? exportStagePercent(progress.percent) : progress.percent;
+  useEffect(() => {
+    if (!phoneStageVisible || !exportResult) return;
+    if (phoneSendInProgress(phoneSend.outcome)) return;
+    setStep('complete');
+    showSupportPrompt();
+  }, [phoneStageVisible, exportResult, phoneSend.outcome, showSupportPrompt]);
 
   const tableRecognitionStage = progress.stage === 'table_sampling'
     || progress.stage === 'table_model'
@@ -835,25 +908,24 @@ export function App() {
                 <ScoreboardStyleSelector value={settings.scoreboard_style ?? 'classic'} onChange={scoreboard_style => void saveRolls({ scoreboard_style })} translations={t} />
               </article>
               {isMac && (
-                <article className="card hardware-settings" aria-label={t.hardwareAcceleration}>
-                  <h2>{t.hardwareAcceleration}</h2>
-                  {([
-                    ['mac_hardware_decode', t.hardwareDecode, t.hardwareDecodeDetail],
-                    ['mac_hardware_encode', t.hardwareEncode, t.hardwareEncodeDetail],
-                  ] as const).map(([key, title, detail]) => (
-                    <div className="setting-card" key={key}>
-                      <div><strong>{title}</strong><p>{detail}</p></div>
-                      <GlassRadioGroup
-                        ariaLabel={title}
-                        className="compact"
-                        idPrefix={key}
-                        name={key}
-                        onChange={(enabled) => void saveRolls({ [key]: enabled })}
-                        options={[{ value: false, label: t.off }, { value: true, label: t.on }] as const}
-                        value={settings[key] ?? false}
-                      />
-                    </div>
-                  ))}
+                <article className="card setting-card hardware-setting">
+                  <div>
+                    <h2>{t.hardwareAcceleration}</h2>
+                    <p>{t.hardwareAccelerationDetail}</p>
+                    {hardwareAcceleration === null && <p className="setting-note" role="status">{t.hardwareAccelerationLegacy}</p>}
+                    {videoTaskOwner && <p className="setting-note">{t.hardwareAccelerationBusy}</p>}
+                    {hardwareSaveFailed && <p className="setting-note setting-error" role="alert">{t.hardwareAccelerationSaveFailed}</p>}
+                  </div>
+                  <GlassRadioGroup
+                    ariaLabel={t.hardwareAcceleration}
+                    className="compact"
+                    disabled={Boolean(videoTaskOwner)}
+                    idPrefix="settings-hardware-acceleration"
+                    name="settings-hardware-acceleration"
+                    onChange={(enabled) => void saveHardwareAcceleration(enabled)}
+                    options={[{ value: false, label: t.off }, { value: true, label: t.on }] as const}
+                    value={hardwareAcceleration}
+                  />
                 </article>
               )}
               <article className="card setting-card">
@@ -1003,15 +1075,17 @@ export function App() {
             {step === 'select' && (
               <div className="center-stage">
                 <div className="page-heading centered"><h1>{t.selectTitle}</h1></div>
-                <button
-                  type="button"
-                  className={`drop-zone ${dragging ? 'dragging' : ''}`}
-                  disabled={videoSelectionPending}
-                  aria-busy={videoSelectionPending}
-                  onClick={() => void choose()}
+                {/* The zone takes drops and blank-area clicks; the computer and phone choices are
+                    sibling buttons, so each click or key press opens exactly one picker. */}
+                <div
+                  className={`drop-zone ${dragging ? 'dragging' : ''} ${videoSelectionPending ? 'is-pending' : ''}`}
+                  onClick={(event) => {
+                    if ((event.target as HTMLElement).closest('button') || videoSelectionPending) return;
+                    void choose();
+                  }}
                   onDragEnter={(event) => { event.preventDefault(); if (!videoSelectionPending) setDragging(true); }}
                   onDragOver={(event) => event.preventDefault()}
-                  onDragLeave={() => setDragging(false)}
+                  onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
                   onDrop={(event) => {
                     event.preventDefault(); setDragging(false);
                     if (videoSelectionPending) return;
@@ -1020,10 +1094,13 @@ export function App() {
                     void loadSelectedVideos(() => Promise.all(files.map((file) => window.ttcut.acceptDroppedVideo(window.ttcut.pathForDroppedFile(file)))));
                   }}
                 >
-                  <span className="drop-icon" aria-hidden="true">{videoSelectionPending ? '…' : '＋'}</span>
-                  <strong>{videoSelectionPending ? t.stages.probe : t.chooseVideo}</strong>
-                </button>
-                {android.available && <button className="secondary phone-import-trigger" type="button" disabled={videoSelectionPending} onClick={() => setPhoneImportOpen(true)}>{t.android.importFromPhone}</button>}
+                  <button type="button" className="drop-zone-choose" disabled={videoSelectionPending} aria-busy={videoSelectionPending} onClick={() => void choose()}>
+                    <span className="drop-icon" aria-hidden="true">{videoSelectionPending ? '…' : '＋'}</span>
+                    <strong>{videoSelectionPending ? t.stages.probe : t.chooseVideo}</strong>
+                  </button>
+                  {android.available && <button className="secondary phone-import-trigger" type="button" disabled={videoSelectionPending} onClick={() => setPhoneImportOpen(true)}>{t.android.importFromPhone}</button>}
+                </div>
+                <PendingPhoneSends copy={t.android} />
               </div>
             )}
 
@@ -1040,14 +1117,28 @@ export function App() {
               </div>
             )}
 
-            {(step === 'analyzing' || step === 'cutting') && (
+            {(step === 'analyzing' || (step === 'cutting' && !phoneStageVisible)) && (
               <div className="progress-stage">
-                <div className="progress-orb"><span>{Math.round(progress.percent)}%</span></div>
+                <div className="progress-orb"><span>{Math.round(stagePercent)}%</span></div>
                 <h1>{step === 'analyzing' ? (tableRecognitionStage ? stageText : t.analyzing) : stageText}</h1>
                 <p>{step === 'analyzing' ? (tableRecognitionStage ? stageText : t.analyzingDetail) : video?.name}</p>
-                <div className="progress-track"><span style={{ width: `${progress.percent}%` }} /></div>
+                <div className="progress-track"><span style={{ width: `${stagePercent}%` }} /></div>
                 <strong>{stageText}</strong>
+                {step === 'cutting' && phoneExportPlanned && <small className="phone-hint">{interpolate(t.android.exportThenSend, { device: phoneSend.device || t.android.device })}</small>}
                 {activeTask && <button className="secondary" onClick={() => void window.ttcut.cancelTask(activeTask)}>{t.cancel}</button>}
+              </div>
+            )}
+
+            {step === 'cutting' && phoneStageVisible && (
+              <div className="progress-stage phone-stage">
+                <div className="progress-orb"><span>{phoneSend.job ? `${phoneStagePercentValue ?? '…'}${phoneStagePercentValue === null ? '' : '%'}` : '…'}</span></div>
+                {phoneSend.job
+                  ? <PhoneTransferProgress job={phoneSend.job} device={phoneSend.device} copy={t.android} />
+                  : <p className="phone-status" role="status">{t.android.exportedWaitingQueue}</p>}
+                <div className="footer-actions">
+                  <button className="secondary" type="button" disabled={!phoneSend.job} onClick={() => phoneSend.job && void window.ttcut.android?.cancelSend(phoneSend.job.jobId)}>{t.android.stopSend}</button>
+                  <button className="primary" type="button" onClick={() => { setStep('complete'); showSupportPrompt(); }}>{t.android.viewOutput}</button>
+                </div>
               </div>
             )}
 
@@ -1070,7 +1161,7 @@ export function App() {
                 </div>
                 {mode === 'highlight' && <div className="card inline-setting"><div><h2>{analysisUsesContinuousVisibility ? t.durationTier : t.threshold}</h2><p>{analysisUsesContinuousVisibility ? t.highlightDurationDetail : t.highlightDetail}</p></div>{analysisUsesContinuousVisibility ? <GlassRadioGroup ariaLabel={t.durationTier} className="compact" idPrefix="single-duration-tier" name="single-duration-tier" onChange={setDurationTier} options={DURATION_HIGHLIGHT_TIER_VALUES.map((value) => ({ value, label: value === 'short_rally' ? t.shortRallyTier : value === 'rally' ? t.rallyTier : t.longRallyTier }))} value={durationTier} /> : <GlassRadioGroup ariaLabel={t.threshold} className="compact" idPrefix="single-threshold" name="single-threshold" onChange={setBounceThreshold} options={[3, 5, 7].map((value) => ({ value: value as 3 | 5 | 7, label: `> ${value}` }))} value={bounceThreshold} />}{highlights.length === 0 && <span className="inline-error">{analysisUsesContinuousVisibility ? t.noDurationHighlights : t.noHighlights}</span>}</div>}
                 <PhoneSaveOption copy={t.android} />
-                <div className="footer-actions"><span>{selectedCount} / {analysis.rallies.length}</span><button className="primary" disabled={selectedCount === 0 || !platformSupported || !bootstrap?.components.media.available} onClick={() => void startCutting()}>{t.startCutting}</button></div>
+                <div className="footer-actions"><span>{selectedCount} / {analysis.rallies.length}</span><button className="primary" disabled={selectedCount === 0 || !platformSupported || !bootstrap?.components.media.available} onClick={() => void startCutting()}>{t.exportVideo}</button></div>
               </div>
             )}
 
@@ -1124,8 +1215,9 @@ export function App() {
             {step === 'complete' && exportResult && exportResult.kind === 'custom-artifacts' && (
               <div className="workflow-page success-page">
                 <div className="success-heading"><span>✓</span><div><p className="eyebrow">4 / 4</p><h1>{t.exportComplete}</h1></div></div>
+                <OutputLocations result={exportResult} sourcePath={sourcePath} analysisId={analysisId} copy={t} />
+                <PhoneSendStatus taskId={exportResult.taskId} copy={t.android} />
                 <div className="card output-details custom-artifact-details">
-                  <div><span>{t.outputPath}</span><strong>{exportResult.outputDirectory}</strong></div>
                   {(exportResult.requestedOutputs?.rallyVideos ?? true) && <div><span>{t.exportRallyVideos}</span><strong>{interpolate(t.exportedRallyVideos, { count: exportResult.rallyVideos.length })}</strong></div>}
                   {(exportResult.requestedOutputs?.premiereXml ?? true) && <div><span>{t.exportPremiereXml}</span><strong>{exportResult.premiereXml ? t.exported : t.notExported}</strong></div>}
                 </div>
@@ -1150,7 +1242,8 @@ export function App() {
                 <ExportVideoPreview hdr={(exportResult.outputColor
                   ? exportResult.outputColor.media_fidelity?.hdr ?? exportResult.outputMediaFidelity?.hdr ?? 'sdr'
                   : exportResult.outputMediaFidelity?.hdr ?? analysis?.video.media_fidelity?.hdr ?? analysis?.video.native_video?.hdr ?? 'sdr') !== 'sdr'} className="output-preview" src={exportResult.mediaUrl} controls preload="metadata" />
-                <div className="card output-details"><div><span>{t.outputName}</span><strong>{exportResult.outputName}</strong></div><div><span>{t.outputPath}</span><strong>{exportResult.outputPath}</strong></div></div>
+                <OutputLocations result={exportResult} sourcePath={sourcePath} analysisId={analysisId} copy={t} />
+                <PhoneSendStatus taskId={exportResult.taskId} copy={t.android} />
                 <div className="footer-actions"><SaveToPhoneButton taskId={exportResult.taskId} copy={t.android} /><button className="secondary" onClick={() => void window.ttcut.revealOutput(exportResult.outputPath)}>{t.openFolder}</button><button className="primary" onClick={reset}>{t.cutAnother}</button></div>
                 {exportResult.warning && (
                   <section className="export-warning" role="alert" aria-labelledby="export-warning-title">
@@ -1177,6 +1270,7 @@ export function App() {
                 {error.recoveredOutputPath && (
                   <div className="card output-details"><div><span>{t.recoveredOutput}</span><strong>{error.recoveredOutputPath}</strong></div></div>
                 )}
+                {error.recoveredOutputPath && <PhoneSendStatus taskId={lastExportTask} copy={t.android} />}
                 <small>{t.technicalLog}</small>
                 <div className="error-actions">
                   <button className="secondary" onClick={() => void window.ttcut.revealLogs()}>{t.logs}</button>
@@ -1231,8 +1325,7 @@ export function App() {
       {languageTransition && <div className="language-loader"><span /></div>}
       {missingComponents && <div className="modal-backdrop"><div className="modal" role="dialog" aria-modal="true" aria-label={t.componentCheckTitle}><h2>{t.componentCheckTitle}</h2><p>{interpolate(t.missingComponentsMessage, { components: missingComponents.join(settings.language === 'zh-CN' ? '、' : ', ') })}</p><p>{t.componentCheckHelp}</p><div><button className="secondary" onClick={() => void window.ttcut.revealLogs()}>{t.logs}</button><button className="primary" onClick={() => setMissingComponents(null)}>{t.confirm}</button></div></div></div>}
       {historyConfirmation && <div className="modal-backdrop"><div className="modal" role="dialog" aria-modal="true"><h2>{historyConfirmation.kind === 'clear' ? t.clearHistoryTitle : t.deleteHistoryTitle}</h2><p>{historyConfirmation.kind === 'clear' ? t.clearHistoryConfirm : deleteHistoryMessage(historyConfirmation.entry, historyEntries, t, settings.language)}</p><div><button className="secondary" onClick={() => setHistoryConfirmation(null)}>{t.cancel}</button><button className="primary destructive-confirm" onClick={() => void confirmHistoryAction()}>{t.confirmDelete}</button></div></div></div>}
-      <PhoneSendTray copy={t.android} />
-      {phoneImportOpen && <PhoneImportDialog copy={t.android} onClose={() => setPhoneImportOpen(false)} onImported={(videos) => { setPhoneImportOpen(false); void loadSelectedVideos(async () => videos); }} />}
+      {phoneImportOpen && <PhoneImportDialog copy={t.android} onClose={() => setPhoneImportOpen(false)} onImported={(videos) => { setPhoneImportOpen(false); void loadSelectedVideos(async () => videos, { analyze: true }); }} />}
       {closeDialog && <div className="modal-backdrop"><div className="modal" role="dialog" aria-modal="true"><h2>{t.closeTitle}</h2><p>{t.closeDetail}{phoneTransferring ? `${settings.language === 'zh-CN' ? '' : ' '}${t.android.exitPending}` : ''}</p><div><button className="secondary" onClick={() => { setCloseDialog(false); void window.ttcut.confirmClose('cancel'); }}>{t.cancel}</button><button className="secondary" onClick={() => { setCloseDialog(false); void window.ttcut.confirmClose('minimize'); }}>{t.minimize}</button><button className="primary" onClick={() => void window.ttcut.confirmClose('exit')}>{t.exit}</button></div></div></div>}
     </div>
   );

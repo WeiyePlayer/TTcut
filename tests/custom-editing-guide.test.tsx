@@ -5,6 +5,9 @@ import { CustomCutPage } from '../src/renderer/CustomCutPage';
 import { messages, type Language } from '../src/renderer/i18n';
 import type { AnalysisResultV1 } from '../src/shared/contracts';
 
+/** The custom editor's export button is named after what it will write. */
+const EXPORT_BUTTON = /^Export (video|clips|XML)$/;
+
 const preference = vi.hoisted(() => ({ seen: false, hasSeen: vi.fn(), markSeen: vi.fn() }));
 vi.mock('../src/renderer/custom-guide-preference', () => ({ customGuidePreference: preference }));
 const initial = [{ clipId: 'a', source: 'manual' as const, sourceRallyId: null, rallyIndex: 1, start: 2, end: 8, defaultStart: 2, defaultEnd: 8, selected: true, bounceCount: 3 }];
@@ -88,7 +91,7 @@ describe('custom editing guide', () => {
     preference.seen = true; render(<Harness />);
     fireEvent.click(screen.getByRole('button', { name: 'Razor tool' }));
     fireEvent.click(screen.getByRole('button', { name: 'Multi-select' }));
-    fireEvent.mouseEnter(screen.getByRole('button', { name: 'Start cutting' }));
+    fireEvent.mouseEnter(screen.getByRole('button', { name: EXPORT_BUTTON }));
     fireEvent.click(screen.getByRole('button', { name: 'Custom editing guide' }));
     expect(screen.getByRole('button', { name: 'Razor tool' })).toHaveAttribute('aria-pressed', 'false');
     expect(screen.queryByRole('dialog', { name: 'Multi-select options' })).toBeNull();

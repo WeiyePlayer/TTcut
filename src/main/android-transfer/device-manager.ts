@@ -5,7 +5,9 @@ import type {
   AndroidConnectionStatus,
   AndroidDeviceSummary,
   AndroidFolderListing,
+  AndroidRecentVideos,
   AndroidStorageSummary,
+  AndroidThumbnail,
   AndroidVideoSummary,
 } from '../../shared/android-transfer';
 import {
@@ -18,6 +20,7 @@ import {
   type AndroidTransferAdapter,
 } from './adapter';
 import { resolveIdentities, type ResolvedIdentity } from './identity';
+import { acceptThumbnail, MAX_THUMBNAIL_BYTES, ThumbnailCache } from './thumbnails';
 
 /** Folders scanned for "recent" videos, in priority order, with how deep to descend. */
 export const RECENT_VIDEO_FOLDERS: ReadonlyArray<{ path: string; depth: number }> = [
@@ -44,6 +47,8 @@ type ConnectedDevice = {
   objects: Map<string, { storageId: string; object: AdapterObject; folder: string }>;
   /** Folder handle → display path, for objects listed so far. */
   folderPaths: Map<string, string>;
+  /** Serialises cover reads on this phone; transfers and listings are never queued behind more than one. */
+  thumbnailQueue: Promise<unknown>;
 };
 
 /** Where an object lives, in terms that survive a reconnect of the same trusted phone. */
@@ -57,6 +62,8 @@ const SESSION_TARGET_PREFIX = 'session:';
 export type DeviceManagerDependencies = {
   adapter: AndroidTransferAdapter;
   identitySecret(): Promise<Buffer>;
+  /** Longest wait for one device thumbnail before the cover falls back to a placeholder. */
+  thumbnailTimeoutMs?: number;
 };
 
 /**
@@ -66,6 +73,7 @@ export type DeviceManagerDependencies = {
 export class AndroidDeviceManager {
   private readonly devices = new Map<string, ConnectedDevice>();
   private lastStatus: AndroidConnectionStatus = 'waiting';
+  private readonly thumbnails = new ThumbnailCache();
 
   constructor(private readonly dependencies: DeviceManagerDependencies) {}
 
@@ -83,6 +91,7 @@ export class AndroidDeviceManager {
     for (const [id, device] of this.devices) {
       if (!present.has(device.adapter.handle)) {
         this.devices.delete(id);
+        this.thumbnails.clear(`${id}:`);
         await device.session.close().catch(() => undefined);
       }
     }
@@ -105,7 +114,7 @@ export class AndroidDeviceManager {
           storages.set(id, { id, adapter: storage });
         }
         const id = opaqueId();
-        this.devices.set(id, { id, adapter: adapterDevice, identity, session, storages, objects: new Map(), folderPaths: new Map() });
+        this.devices.set(id, { id, adapter: adapterDevice, identity, session, storages, objects: new Map(), folderPaths: new Map(), thumbnailQueue: Promise.resolve() });
       } catch (error) {
         if (transferErrorCode(error) === 'ANDROID_DEVICE_BUSY') busy = true;
       }
@@ -157,6 +166,7 @@ export class AndroidDeviceManager {
     for (const [id, device] of this.devices) {
       if (device.session !== session) continue;
       this.devices.delete(id);
+      this.thumbnails.clear(`${id}:`);
       void session.close().catch(() => undefined);
     }
   }
@@ -215,7 +225,8 @@ export class AndroidDeviceManager {
     const storages = [...device.storages.values()].filter((candidate) => candidate.adapter.label === origin.storageLabel);
     if (storages.length !== 1) return null;
     const storage = storages[0]!;
-    const parent = origin.folder ? await this.findFolder(device, storage, origin.folder) : null;
+    const list = (handle: string | null) => device.session.listFolder(storage.adapter.handle, handle);
+    const parent = origin.folder ? (await this.findFolderObject(origin.folder, list))?.object.handle ?? null : null;
     if (origin.folder && parent === null) return null;
     const objects = await device.session.listFolder(storage.adapter.handle, parent);
     const object = objects.find((candidate) => !candidate.isFolder && candidate.name === origin.name && candidate.size === origin.size);
@@ -280,23 +291,39 @@ export class AndroidDeviceManager {
   }
 
   /**
-   * Scans the common camera and movie folders for MP4/MOV files, newest first. Returns the folders
-   * actually scanned so the UI can state the scope.
+   * Scans the common camera and movie folders for MP4/MOV files. Each folder's videos are passed
+   * to `onBatch` as soon as it is listed, camera first, so the list fills while slower folders are
+   * still read; within one scan every folder is listed once. The result keeps that arrival order,
+   * so files already shown never move. Roots cut short are returned with a folder id to browse.
    */
-  async recentVideos(deviceId: string, storageId: string): Promise<{ videos: AndroidVideoSummary[]; scanned: string[]; truncated: boolean }> {
+  async recentVideos(deviceId: string, storageId: string, onBatch?: (videos: AndroidVideoSummary[]) => void): Promise<AndroidRecentVideos> {
     const device = this.device(deviceId);
     const storage = this.storage(device, storageId);
+    const listings = new Map<string, Promise<AdapterObject[]>>();
+    const list = (handle: string | null) => {
+      const key = handle ?? '';
+      let listing = listings.get(key);
+      if (!listing) {
+        listing = device.session.listFolder(storage.adapter.handle, handle);
+        listings.set(key, listing);
+      }
+      return listing;
+    };
     const videos: AndroidVideoSummary[] = [];
     const scanned: string[] = [];
+    const truncatedFolders: AndroidRecentVideos['truncatedFolders'] = [];
     let visited = 0;
     let truncated = false;
-    const walk = async (handle: string | null, folder: string, depth: number): Promise<void> => {
+    const walk = async (handle: string, folder: string, depth: number): Promise<void> => {
       if (visited >= RECENT_SCAN_LIMIT_PER_ROOT) { truncated = true; return; }
-      const objects = await device.session.listFolder(storage.adapter.handle, handle);
+      const objects = await list(handle);
       visited += objects.length;
       scanned.push(folder);
-      for (const object of objects) {
-        if (!object.isFolder && isSupportedVideoFileName(object.name)) videos.push(this.video(device, storageId, object, folder));
+      const batch = sortVideos(objects.filter((object) => !object.isFolder && isSupportedVideoFileName(object.name))
+        .map((object) => this.video(device, storageId, object, folder)));
+      if (batch.length) {
+        videos.push(...batch);
+        onBatch?.(batch);
       }
       if (depth <= 0) return;
       for (const object of objects) {
@@ -304,28 +331,77 @@ export class AndroidDeviceManager {
       }
     };
     for (const root of RECENT_VIDEO_FOLDERS) {
-      const handle = await this.findFolder(device, storage, root.path);
+      const found = await this.findFolderObject(root.path, list);
+      if (!found) continue;
       visited = 0;
-      if (handle !== null) await walk(handle, root.path, root.depth);
+      truncated = false;
+      await walk(found.object.handle, root.path, root.depth);
+      if (truncated) truncatedFolders.push({ folderId: this.remember(device, storageId, found.object, found.parentPath), path: root.path });
     }
-    return { videos: sortVideos(videos), scanned, truncated };
+    return { videos, scanned, truncated: truncatedFolders.length > 0, truncatedFolders };
   }
 
-  private async findFolder(device: ConnectedDevice, storage: ConnectedStorage, folderPath: string): Promise<string | null> {
+  /**
+   * The device's own thumbnail of a listed video, validated and cached for this connection. Reads
+   * are serial per phone and bounded in bytes and time; nothing larger than a thumbnail is read.
+   */
+  async thumbnail(deviceId: string, objectId: string): Promise<AndroidThumbnail> {
+    const device = this.device(deviceId);
+    const entry = device.objects.get(objectId);
+    if (!entry || entry.object.isFolder) throw new AndroidTransferError('ANDROID_SESSION_EXPIRED');
+    const read = device.session.thumbnail?.bind(device.session);
+    if (!read) return null;
+    const key = `${device.id}:${entry.storageId}:${entry.object.handle}:${entry.object.size}:${entry.object.modifiedAtMs ?? ''}`;
+    const cached = this.thumbnails.get(key);
+    if (cached !== undefined) return cached;
+    const timeoutMs = this.dependencies.thumbnailTimeoutMs ?? 10_000;
+    const task = device.thumbnailQueue.then(async () => {
+      const again = this.thumbnails.get(key);
+      if (again !== undefined) return again;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const data = await Promise.race([
+          read(entry.object.handle, MAX_THUMBNAIL_BYTES),
+          new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
+        ]);
+        const value = acceptThumbnail(data);
+        if (this.devices.get(device.id) === device) this.thumbnails.set(key, value);
+        return value;
+      } catch (error) {
+        if (transferErrorCode(error) === 'ANDROID_DEVICE_DISCONNECTED') throw error;
+        if (this.devices.get(device.id) === device) this.thumbnails.set(key, null);
+        return null;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    });
+    device.thumbnailQueue = task.catch(() => undefined);
+    return task;
+  }
+
+  /** Bytes of covers currently held in memory. */
+  thumbnailCacheBytes(): number {
+    return this.thumbnails.size;
+  }
+
+  private async findFolderObject(folderPath: string, list: (handle: string | null) => Promise<AdapterObject[]>): Promise<{ object: AdapterObject; parentPath: string } | null> {
     let parent: string | null = null;
-    for (const part of folderPath.split('/')) {
-      const objects: AdapterObject[] = await device.session.listFolder(storage.adapter.handle, parent);
-      const match = objects.find((object) => object.isFolder && object.name.toLowerCase() === part.toLowerCase());
+    let match: AdapterObject | undefined;
+    const parts = folderPath.split('/');
+    for (const part of parts) {
+      const objects: AdapterObject[] = await list(parent);
+      match = objects.find((object) => object.isFolder && object.name.toLowerCase() === part.toLowerCase());
       if (!match) return null;
       parent = match.handle;
     }
-    return parent;
+    return match ? { object: match, parentPath: parts.slice(0, -1).join('/') } : null;
   }
 
   /** Closes every session; ids issued so far become invalid. */
   async release(): Promise<void> {
     const devices = [...this.devices.values()];
     this.devices.clear();
+    this.thumbnails.clear();
     await Promise.all(devices.map((device) => device.session.close().catch(() => undefined)));
   }
 }

@@ -20,9 +20,10 @@ import { normalizeCalibrationPoints, validateCalibration } from '../domain/calib
 import { overallCalibrationProgress } from '../domain/analysis-progress';
 import { isSupportedVideoFileName } from '../domain/video-input';
 import { CalibrationSurface } from './CalibrationSurface';
-import { errorCode, errorText, messages } from './i18n';
+import { errorCode, errorText, interpolate, messages } from './i18n';
 import { GlassRadioGroup } from './GlassRadioGroup';
-import { PhoneSaveOption, useAndroidTransfer } from './AndroidTransfer';
+import { PhoneSaveOption, PhoneSendStatus, useAndroidTransfer } from './AndroidTransfer';
+import { PathText } from './OutputLocations';
 
 type BatchMode = 'all' | 'highlight' | 'analyze-only';
 type CalibrationStatus = 'pending' | 'calibrating' | 'ready' | 'manual-required' | 'error';
@@ -145,6 +146,9 @@ export function MultiTaskPage({
   const [systemNotice, setSystemNotice] = useState<string | null>(null);
   const [mergeVideos, setMergeVideos] = useState(false);
   const { sendExport } = useAndroidTransfer();
+  /** Export task of each row and of the merged video, so each shows its own phone save in place. */
+  const [rowExportTasks, setRowExportTasks] = useState<Record<string, string>>({});
+  const [mergedExportTask, setMergedExportTask] = useState<string | null>(null);
   const [batchExport, setBatchExport] = useState<{
     status: 'idle' | 'blocked' | 'exporting' | 'done' | 'failed' | 'cancelled' | 'empty';
     progress: number;
@@ -270,7 +274,9 @@ export function MultiTaskPage({
       analysis_id: item.analysisId!, selection: selectionFor(item),
     })) });
     pendingTaskStartRef.current = promise;
+    setMergedExportTask(null);
     void promise.then((taskId) => {
+      setMergedExportTask(taskId);
       void sendExport(taskId);
       if (!batchExportRef.current) return;
       batchExportRef.current.taskId = taskId;
@@ -375,6 +381,7 @@ export function MultiTaskPage({
       });
       pendingTaskStartRef.current = startPromise;
       void startPromise.then((taskId) => {
+        setRowExportTasks((current) => ({ ...current, [candidate.id]: taskId }));
         void sendExport(taskId);
         if (activeRef.current?.itemId !== candidate.id || activeRef.current.phase !== 'export') return;
         activeRef.current = { taskId, itemId: candidate.id, phase: 'export' };
@@ -857,6 +864,7 @@ export function MultiTaskPage({
                 {item.metadata && <span>{formatTimestamp(item.metadata.duration_seconds)} · {item.metadata.width} × {item.metadata.height} · {item.metadata.fps.toFixed(3)} fps</span>}
                 {mergeWorkflow && done && item.mode !== 'analyze-only' && batchExport.status !== 'done' && <span>{text.mergeWaiting}</span>}
                 {item.error && !manualRequired && <small title={item.errorDetail?.code === item.error ? item.errorDetail.message : undefined}>{errorText(item.error, translations)}</small>}
+                {!mergeWorkflow && rowExportTasks[item.id] && <PhoneSendStatus taskId={rowExportTasks[item.id]!} copy={translations.android} compact />}
                 {item.exportWarning && (
                   <div className="batch-export-warning" role="alert">
                     <span><b>{item.analysis?.processing?.mode === 'vfr_fallback' ? text.processingWarning : text.warning}</b><code>{item.exportWarning.code}</code></span>
@@ -947,10 +955,19 @@ export function MultiTaskPage({
             <button className="secondary" type="button" disabled={!canStart || calibrationBusy || running} onClick={start}>{text.retry}</button>
           )}
           {batchExport.result && <>
-            <span className="batch-merged-path">{batchExport.result.outputPath}</span>
+            <span className="batch-merged-path"><PathText value={batchExport.result.outputPath} /></span>
+            <details className="batch-merged-sources">
+              <summary>{translations.computerSource} · {interpolate(translations.locationFileCount, { count: items.filter((item) => item.mode !== 'analyze-only' && !(item.analysisId && batchExport.result!.skippedAnalysisIds.includes(item.analysisId))).length })}</summary>
+              <ul>
+                {items.filter((item) => item.mode !== 'analyze-only' && !(item.analysisId && batchExport.result!.skippedAnalysisIds.includes(item.analysisId)))
+                  .sort((left, right) => left.additionOrder - right.additionOrder)
+                  .map((item) => <li key={item.id}><PathText value={item.video.path} /></li>)}
+              </ul>
+            </details>
             {batchExport.result.skippedAnalysisIds.length > 0 && <span>{text.mergeSkipped}{items
               .filter((item) => item.analysisId && batchExport.result!.skippedAnalysisIds.includes(item.analysisId))
               .map((item) => item.video.name).join('、')}</span>}
+            <PhoneSendStatus taskId={mergedExportTask} copy={translations.android} />
             <div className="batch-actions">
               <button className="secondary" type="button" onClick={() => setPreview({
                 source: batchExport.result!.mediaUrl, name: text.mergeDone,
