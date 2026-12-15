@@ -51,6 +51,12 @@ async function appPage(browser: Browser): Promise<Page> {
   throw new Error('TTcut renderer page did not appear over CDP.');
 }
 
+/** Settings opens by itself only when a component is missing; open it explicitly otherwise. */
+async function openSettings(page: Page): Promise<void> {
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await expect(page.locator('.settings-page')).toBeVisible();
+}
+
 async function stopElectron(page: Page | null, browser: Browser | null, child: ChildProcess | null): Promise<void> {
   if (page && !page.isClosed()) {
     const requestClose = page.evaluate(() => window.ttcut.confirmClose('exit')).catch(() => undefined);
@@ -94,8 +100,6 @@ for (const scale of [1.25, 1.5, 2] as const) {
           ...process.env,
           TTCUT_E2E: '1',
           TTCUT_E2E_USER_DATA: path.join(isolatedRoot, 'user-data'),
-          TTCUT_E2E_COMPONENTS_ROOT: path.join(isolatedRoot, 'components'),
-          TTCUT_E2E_DISABLE_DEV_COMPONENTS: '1',
         },
       });
       child.stderr?.setEncoding('utf8');
@@ -104,9 +108,12 @@ for (const scale of [1.25, 1.5, 2] as const) {
       browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
       page = await appPage(browser);
       await page.waitForLoadState('domcontentloaded');
-      await expect(page.locator('.settings-page')).toBeVisible();
-      await expect(page.locator('.setup-option').first().locator('.setup-network-hint')).toHaveText('打开虚拟网卡或 TUN 模式加快下载速度');
-      await expect(page.locator('.setup-manual .setup-network-hint')).toHaveCount(0);
+      await openSettings(page);
+      // Components ship with the app: settings show their status and a re-check, never an installer.
+      await expect(page.getByRole('heading', { name: '内置组件', exact: true })).toBeVisible();
+      await expect(page.locator('.components-card .component-row .status')).toHaveCount(2);
+      await expect(page.getByRole('button', { name: '重新检查', exact: true })).toBeVisible();
+      await expect(page.locator('.setup-option, .setup-manual')).toHaveCount(0);
 
       await page.evaluate(() => window.resizeTo(840, 520));
       await expect.poll(() => page!.evaluate(() => window.innerWidth)).toBeGreaterThanOrEqual(839);
@@ -129,7 +136,7 @@ for (const scale of [1.25, 1.5, 2] as const) {
           bodyScrollWidth: document.body.scrollWidth,
           mainScrollsVertically: main.scrollHeight > main.clientHeight,
           titlebar: rect('.titlebar'),
-          controls: rect('.window-controls'),
+          controls: document.querySelector('.window-controls') ? rect('.window-controls') : null,
           sidebar: rect('.sidebar'),
           main: rect('.main-content'),
           setup: rect('.setup-card'),
@@ -144,7 +151,8 @@ for (const scale of [1.25, 1.5, 2] as const) {
       expect(layout.documentScrollWidth).toBeLessThanOrEqual(layout.width);
       expect(layout.bodyScrollWidth).toBeLessThanOrEqual(layout.width);
       expect(layout.titlebar.right).toBeLessThanOrEqual(layout.width + 1);
-      expect(layout.controls.right).toBeLessThanOrEqual(layout.width + 1);
+      // Custom window controls exist only on Windows; macOS keeps the system buttons.
+      if (process.platform === 'win32') expect(layout.controls?.right).toBeLessThanOrEqual(layout.width + 1);
       expect(layout.sidebar.bottom).toBeLessThanOrEqual(layout.height + 1);
       expect(layout.main.right).toBeLessThanOrEqual(layout.width + 1);
       expect(layout.main.width).toBeGreaterThanOrEqual(655);
@@ -153,21 +161,18 @@ for (const scale of [1.25, 1.5, 2] as const) {
       expect(layout.mainScrollsVertically).toBe(true);
 
       const componentActionLayout = await page.evaluate(() => {
-        const manual = document.querySelector('.setup-manual');
-        const label = manual?.querySelector('strong');
-        const actions = manual?.querySelector('.setup-manual-actions');
-        if (!(label instanceof HTMLElement) || !(actions instanceof HTMLElement)) throw new Error('Missing manual component actions.');
-        const labelBox = label.getBoundingClientRect();
-        const actionsBox = actions.getBoundingClientRect();
+        const heading = document.querySelector('.setup-heading h2');
+        const button = document.querySelector('.setup-heading button');
+        if (!(heading instanceof HTMLElement) || !(button instanceof HTMLElement)) throw new Error('Missing component check action.');
+        const headingBox = heading.getBoundingClientRect();
+        const buttonBox = button.getBoundingClientRect();
         return {
-          labelRight: labelBox.right,
-          actionsLeft: actionsBox.left,
-          verticalOffset: Math.abs(labelBox.top + labelBox.height / 2 - (actionsBox.top + actionsBox.height / 2)),
-          buttonWraps: Array.from(actions.querySelectorAll('button')).some((button) => button.scrollHeight > button.clientHeight),
+          headingRight: headingBox.right,
+          buttonLeft: buttonBox.left,
+          buttonWraps: button.scrollHeight > button.clientHeight,
         };
       });
-      expect(componentActionLayout.actionsLeft).toBeGreaterThan(componentActionLayout.labelRight);
-      expect(componentActionLayout.verticalOffset).toBeLessThan(2);
+      expect(componentActionLayout.buttonLeft).toBeGreaterThan(componentActionLayout.headingRight);
       expect(componentActionLayout.buttonWraps).toBe(false);
 
       await page.locator('.main-content').evaluate((element) => { element.scrollTop = element.scrollHeight; });
@@ -204,8 +209,6 @@ test('neutral controls use the shared hover surface without overriding semantic 
         ...process.env,
         TTCUT_E2E: '1',
         TTCUT_E2E_USER_DATA: path.join(isolatedRoot, 'user-data'),
-        TTCUT_E2E_COMPONENTS_ROOT: path.join(isolatedRoot, 'components'),
-        TTCUT_E2E_DISABLE_DEV_COMPONENTS: '1',
       },
     });
     child.stderr?.setEncoding('utf8');
@@ -214,7 +217,7 @@ test('neutral controls use the shared hover surface without overriding semantic 
     browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
     page = await appPage(browser);
     await page.waitForLoadState('domcontentloaded');
-    await expect(page.locator('.settings-page')).toBeVisible();
+    await openSettings(page);
     await expect(page.locator('.settings-heading .eyebrow')).toHaveCount(0);
     const aboutCardLayout = await page.locator('.about-card').evaluate((card) => {
       const brand = card.querySelector('.about-brand');
@@ -286,43 +289,23 @@ test('neutral controls use the shared hover surface without overriding semantic 
     await expect(postRollToggle.getByRole('radio', { name: '短', exact: true })).toBeVisible();
     await expect(postRollToggle.getByRole('radio', { name: '短', exact: true })).toBeChecked();
     await expect(preRollToggle.getByRole('radio', { name: '1.5 s' })).toHaveCount(0);
-    const rallyRecognition = page.getByRole('radiogroup', { name: '回合识别方式' });
-    await expect(rallyRecognition.getByRole('radio', { name: '连续运动' })).toBeChecked();
-    await expect(rallyRecognition.getByRole('radio', { name: '落台判定' })).toBeVisible();
-    await expect(rallyRecognition.locator('xpath=..')).toHaveCount(1);
-    await expect(rallyRecognition.locator('xpath=../p')).toHaveCount(0);
+    // One processing-mode choice replaced the rally-recognition and precision settings.
+    await expect(page.getByRole('radiogroup', { name: '回合识别方式' })).toHaveCount(0);
     await expect(page.locator('.detector-settings-card')).toHaveCount(0);
-    await page.locator('label[for="settings-rally-recognition-0"]').click();
-    const analysisPrecision = page.locator('.detector-settings-card');
-    await expect(analysisPrecision.getByRole('heading', { name: '分析精度' })).toBeVisible();
-    await expect(analysisPrecision).toContainText('高精模式识别精度很高，花费时间增长。');
-    await expect(analysisPrecision.getByRole('slider')).toHaveCount(0);
-    const analysisPrecisionOrder = await analysisPrecision.evaluate((card) => {
-      const siblings = Array.from(card.parentElement?.children ?? []);
-      const index = siblings.indexOf(card);
+    const processingMode = page.getByRole('radiogroup', { name: '处理模式' });
+    await expect(processingMode.getByRole('radio', { name: '标准', exact: true })).toBeChecked();
+    await expect(processingMode.getByRole('radio', { name: '快速', exact: true })).toBeVisible();
+    const processingModeOrder = await processingMode.evaluate((group) => {
+      const card = group.closest('.setting-card');
+      const siblings = Array.from(card?.parentElement?.children ?? []);
       const language = siblings.findIndex((item) => item.classList.contains('setting-card') && item.textContent?.includes('语言'));
-      const rallyRecognition = siblings.findIndex((item) => item.classList.contains('setting-card') && item.textContent?.includes('回合识别方式'));
-      const normalizeVariableFrameRate = siblings.findIndex((item) => item.classList.contains('setting-card') && item.textContent?.includes('重编码为固定帧率'));
-      const calibration = siblings.findIndex((item) => item.classList.contains('setting-card') && item.textContent?.includes('球台标定'));
-      return { index, language, rallyRecognition, normalizeVariableFrameRate, calibration };
+      return { index: card ? siblings.indexOf(card) : -1, language };
     });
-    expect(analysisPrecisionOrder.rallyRecognition).toBe(analysisPrecisionOrder.language + 1);
-    expect(analysisPrecisionOrder.index).toBe(analysisPrecisionOrder.rallyRecognition + 1);
-    expect(analysisPrecisionOrder.normalizeVariableFrameRate).toBe(analysisPrecisionOrder.index + 1);
-    expect(analysisPrecisionOrder.calibration).toBe(analysisPrecisionOrder.normalizeVariableFrameRate + 1);
-    await expect(rallyRecognition.getByRole('radio', { name: '落台判定' })).toBeChecked();
-    await expect(rallyRecognition.getByRole('radio', { name: '连续运动' })).toBeVisible();
-    await page.locator('label[for="settings-rally-recognition-1"]').click();
-    await expect(page.locator('.detector-settings-card')).toHaveCount(0);
-    await page.locator('label[for="settings-rally-recognition-0"]').click();
-    await expect(page.locator('.detector-settings-card')).toHaveCount(1);
-    const analysisMode = page.getByRole('radiogroup', { name: '分析精度' });
-    await expect(analysisMode.getByRole('radio', { name: '默认' })).toBeChecked();
-    await expect(analysisMode.getByRole('radio', { name: '高精' })).toBeVisible();
-    await page.locator('label[for="settings-blurball-mode-1"]').click();
-    await expect(analysisPrecision.getByRole('slider')).toHaveCount(0);
-    await page.locator('label[for="settings-blurball-mode-0"]').click();
-    await expect(analysisPrecision.getByRole('slider')).toHaveCount(0);
+    expect(processingModeOrder.index).toBe(processingModeOrder.language + 1);
+    await page.locator('label[for="settings-analysis-mode-1"]').click();
+    await expect(processingMode.getByRole('radio', { name: '快速', exact: true })).toBeChecked();
+    await page.locator('label[for="settings-analysis-mode-0"]').click();
+    await expect(processingMode.getByRole('radio', { name: '标准', exact: true })).toBeChecked();
     const contactAuthor = page.getByRole('button', { name: '联系作者' });
     await expect(contactAuthor).toBeVisible();
     await expect(page.locator('.contact-author-qr')).toBeHidden();
@@ -343,7 +326,7 @@ test('neutral controls use the shared hover surface without overriding semantic 
     expect(Math.abs(contactAuthorAlignment.buttonCenter - contactAuthorAlignment.popupCenter)).toBeLessThan(1);
     await page.screenshot({ path: path.join(outputRoot, 'contact-author-qr-open.png'), fullPage: true });
     await page.locator('.timing-settings-card').screenshot({ path: path.join(outputRoot, 'timing-controls.png') });
-    await page.locator('.detector-settings-card').screenshot({ path: path.join(outputRoot, 'analysis-precision-control.png') });
+    await processingMode.screenshot({ path: path.join(outputRoot, 'processing-mode-control.png') });
     await page.getByRole('button', { name: '历史剪辑' }).click();
     await expect(page.locator('.history-page')).toBeVisible();
     await expect(page.locator('.history-header .eyebrow')).toHaveCount(0);
@@ -410,7 +393,7 @@ test('neutral controls use the shared hover surface without overriding semantic 
       '#hover-color-fixture .preview-close',
       '#hover-color-fixture .secondary:not(.disabled-probe):not(.donate-button)',
       '.sidebar nav button:not(.active):first-child',
-      '.window-controls button[aria-label="Minimize"]',
+      ...(process.platform === 'win32' ? ['.window-controls button[aria-label="Minimize"]'] : []),
       '#hover-color-fixture .mode-probe',
       '#hover-color-fixture .segmented-probe',
       '#hover-color-fixture .batch-mode-probe',

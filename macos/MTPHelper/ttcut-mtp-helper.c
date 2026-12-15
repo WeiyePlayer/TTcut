@@ -111,11 +111,19 @@ static void percent_decode(char *value) {
   *out = '\0';
 }
 
-static int parse_u32(const char *value, uint32_t *result) {
+static int parse_u64(const char *value, uint64_t *result) {
   char *end = NULL;
   errno = 0;
+  if (*value < '0' || *value > '9') return 0;
   unsigned long long parsed = strtoull(value, &end, 10);
-  if (errno || !end || *end || parsed > 0xFFFFFFFFULL) return 0;
+  if (errno || !end || *end) return 0;
+  *result = (uint64_t)parsed;
+  return 1;
+}
+
+static int parse_u32(const char *value, uint32_t *result) {
+  uint64_t parsed = 0;
+  if (!parse_u64(value, &parsed) || parsed > 0xFFFFFFFFULL) return 0;
   *result = (uint32_t)parsed;
   return 1;
 }
@@ -367,6 +375,31 @@ static void command_thumb(OpenDevice *entry, uint32_t object, const char *destin
   ok_begin(); fprintf(out, "{\"bytes\":%u}", size); ok_end();
 }
 
+/* Writes at most `length` bytes of an object from `offset` to a new file at `destination` with
+ * GetPartialObject64. Covers use it to read a video's index and first frame, never the whole
+ * video. Replies {"bytes":N}; N is short only at the end of the object. */
+#define MAX_RANGE_BYTES (4u * 1024u * 1024u)
+static void command_range(OpenDevice *entry, uint32_t object, uint64_t offset, uint32_t length, const char *destination) {
+  if (length == 0 || length > MAX_RANGE_BYTES) { fail("ANDROID_TRANSFER_FAILED", "Invalid range"); return; }
+  unsigned char *data = NULL;
+  unsigned int size = 0;
+  LIBMTP_Clear_Errorstack(entry->device);
+  if (LIBMTP_GetPartialObject(entry->device, object, offset, length, &data, &size) != 0 || size > length) {
+    free(data);
+    fail_device(entry, "ANDROID_TRANSFER_FAILED");
+    return;
+  }
+  int fd = open(destination, O_WRONLY | O_CREAT | O_EXCL, 0600);
+  ssize_t written = fd >= 0 && size ? write(fd, data, size) : 0;
+  free(data);
+  if (fd < 0 || written != (ssize_t)size || close(fd) != 0) {
+    if (fd >= 0) unlink(destination);
+    fail("ANDROID_TRANSFER_FAILED", "Range write failed");
+    return;
+  }
+  ok_begin(); fprintf(out, "{\"bytes\":%u}", size); ok_end();
+}
+
 static LIBMTP_filetype_t file_type(const char *name) {
   const char *dot = strrchr(name, '.');
   if (dot && strcasecmp(dot, ".mp4") == 0) return LIBMTP_FILETYPE_MP4;
@@ -441,6 +474,7 @@ int main(void) {
     current_id = strtol(args[0], NULL, 10);
     const char *command = args[1];
     uint32_t a = 0, b = 0, c = 0;
+    uint64_t offset = 0;
     OpenDevice *entry = NULL;
     if (strcmp(command, "devices") == 0) command_devices();
     else if (strcmp(command, "storages") == 0 && argc == 3) { if ((entry = require_device(args[2]))) command_storages(entry); }
@@ -461,6 +495,9 @@ int main(void) {
     }
     else if (strcmp(command, "thumb") == 0 && argc == 6 && parse_u32(args[3], &a) && parse_u32(args[5], &b)) {
       if ((entry = require_device(args[2]))) command_thumb(entry, a, args[4], b);
+    }
+    else if (strcmp(command, "range") == 0 && argc == 7 && parse_u32(args[3], &a) && parse_u64(args[4], &offset) && parse_u32(args[5], &b)) {
+      if ((entry = require_device(args[2]))) command_range(entry, a, offset, b, args[6]);
     }
     else if (strcmp(command, "close") == 0 && argc == 3) command_close(args[2]);
     else fail("ANDROID_TRANSFER_FAILED", "Invalid request");

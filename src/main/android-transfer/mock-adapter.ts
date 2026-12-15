@@ -146,8 +146,11 @@ export class MockAndroidAdapter implements AndroidTransferAdapter {
     node.thumbnail = image;
   }
 
-  /** Thumbnail and full-content reads served so far, to prove covers never pull whole videos. */
-  readonly reads = { thumbnails: 0, downloads: 0, listings: 0 };
+  /** Thumbnail, range and full-content reads served so far, to prove covers never pull whole videos. */
+  readonly reads = { thumbnails: 0, downloads: 0, listings: 0, rangeBytes: 0 };
+
+  /** Offer range reads, as the real helpers do, so covers can fall back to a video's first frame. */
+  rangeReads = false;
 
   /** Replaces the content of an existing file (keeps its handle), as if edited on the phone. */
   replaceFile(key: string, storageKey: string, filePath: string, content: Buffer): void {
@@ -273,7 +276,21 @@ class MockSession implements AdapterSession {
     readonly adapter: MockAndroidAdapter,
     private readonly device: MockDeviceState,
     private readonly generation: number,
-  ) {}
+  ) {
+    if (adapter.rangeReads) {
+      this.readRange = async (objectHandle, offset, length) => {
+        this.assertAlive();
+        const content = this.device.nodes.get(objectHandle)?.content;
+        if (!content) throw new AndroidTransferError('ANDROID_TRANSFER_FAILED', 'UNKNOWN_OBJECT');
+        const data = Buffer.from(content.subarray(offset, offset + length));
+        this.adapter.reads.rangeBytes += data.length;
+        return data;
+      };
+    }
+  }
+
+  // Declared, not defined: without range support the session must not have the property at all.
+  declare readRange?: NonNullable<AdapterSession['readRange']>;
 
   private assertAlive(): void {
     if (this.closed || !this.device.connected || this.device.generation !== this.generation) {

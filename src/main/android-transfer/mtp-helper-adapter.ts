@@ -60,13 +60,15 @@ type Pending = {
  * objects emits nothing until it ends (about 15 ms per object on Android), so it gets far longer
  * than a transfer, which reports progress at least every 200 ms while bytes move.
  */
-const STALL_MS: Record<string, number> = { devices: 60_000, storages: 60_000, list: 180_000, mkdir: 60_000, delete: 60_000, close: 30_000, thumb: 10_000 };
+const STALL_MS: Record<string, number> = { devices: 60_000, storages: 60_000, list: 180_000, mkdir: 60_000, delete: 60_000, close: 30_000, thumb: 10_000, range: 10_000 };
 
 export type HelperAdapterOptions = {
   helperPath: string;
   /** No-progress limit for transfers; other commands use STALL_MS. */
   stallTimeoutMs?: number;
   env?: NodeJS.ProcessEnv;
+  /** Receives the helper's diagnostic stderr lines (prefixed "ttcut: "), e.g. slow WPD calls. */
+  log?: (line: string) => void;
 };
 
 export class MtpHelperAdapter implements AndroidTransferAdapter {
@@ -105,7 +107,10 @@ export class MtpHelperAdapter implements AndroidTransferAdapter {
           pending.reject(new AndroidTransferError(code, String(message.message ?? code)));
         }
       });
-      child.stderr.resume();
+      const log = this.options.log;
+      // Only the helper's own "ttcut:" lines; libmtp repeats device banners on every poll.
+      if (log) createInterface({ input: child.stderr }).on('line', (line) => { if (line.startsWith('ttcut: ')) log(line.slice(7)); });
+      else child.stderr.resume();
       child.stdin.on('error', () => {
         if (this.child === child) child.kill('SIGKILL');
       });
@@ -262,6 +267,19 @@ class HelperSession implements AdapterSession {
 
   async deleteObject(objectHandle: string): Promise<void> {
     await this.adapter.request('delete', [this.device, objectHandle]);
+  }
+
+  async readRange(objectHandle: string, offset: number, length: number): Promise<Buffer> {
+    const destination = path.join(tmpdir(), `ttcut-range-${randomUUID()}`);
+    try {
+      const result = await this.adapter.request<{ bytes: number }>('range', [this.device, objectHandle, String(offset), String(length), destination]);
+      if (result.bytes === 0) return Buffer.alloc(0);
+      const data = await readFile(destination);
+      if (data.length !== result.bytes || data.length > length) throw new AndroidTransferError('ANDROID_TRANSFER_FAILED', 'Range length mismatch');
+      return data;
+    } finally {
+      await rm(destination, { force: true }).catch(() => undefined);
+    }
   }
 
   async thumbnail(objectHandle: string, maxBytes: number): Promise<Buffer | null> {

@@ -70,6 +70,22 @@ string json(const wstring& value) {
     return result + "\"";
 }
 
+string narrow(const wstring& value) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, value.data(), int(value.size()), nullptr, 0, nullptr, nullptr);
+    string out(n, 0);
+    WideCharToMultiByte(CP_UTF8, 0, value.data(), int(value.size()), out.data(), n, nullptr, nullptr);
+    return out;
+}
+// Diagnostics for the app log. Electron forwards only stderr lines with this prefix.
+void diag(const string& line) {
+    std::cerr << "ttcut: " << line << std::endl;
+}
+string hex(HRESULT hr) {
+    char buf[11];
+    sprintf_s(buf, "0x%08lx", static_cast<unsigned long>(hr));
+    return buf;
+}
+
 struct Array {
     string data = "[";
     void add(const string& item) { if (data.size() > 1) data += ','; data += item; }
@@ -251,16 +267,18 @@ Values command(REFPROPERTYKEY key, Values input) {
         return output;
     }
 
-    std::vector<BYTE> propertyList(ULONG parent, ULONG property) {
+    // One MTP operation with a data phase from the device, sent through the WPD pass-through.
+    // These go straight to the phone and do not depend on the driver's object cache.
+    std::vector<BYTE> readOperation(ULONG code, std::initializer_list<ULONG> values, ULONGLONG limit) {
         auto input = create<IPortableDeviceValues>(CLSID_PortableDeviceValues);
         auto params = create<IPortableDevicePropVariantCollection>(CLSID_PortableDevicePropVariantCollection);
-        for (ULONG n : {parent, 0UL, property, 0UL, 1UL}) {
+        for (ULONG n : values) {
             PROPVARIANT p{};
             p.vt = VT_UI4;
             p.ulVal = n;
             check(params->Add(&p));
         }
-        check(input->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPERATION_CODE, 0x9805));
+        check(input->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPERATION_CODE, code));
         check(input->SetIPortableDevicePropVariantCollectionValue(WPD_PROPERTY_MTP_EXT_OPERATION_PARAMS, params.Get()));
         auto start = command(WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITH_DATA_TO_READ, input);
         auto context = str(start, WPD_PROPERTY_MTP_EXT_TRANSFER_CONTEXT);
@@ -270,7 +288,7 @@ Values command(REFPROPERTYKEY key, Values input) {
         try {
             ULONGLONG size = 0;
             check(start->GetUnsignedLargeIntegerValue(WPD_PROPERTY_MTP_EXT_TRANSFER_TOTAL_DATA_SIZE, &size));
-            if (size > 32 * 1024 * 1024) throw Failure{"ANDROID_TRANSFER_FAILED"};
+            if (size > limit) throw Failure{"ANDROID_TRANSFER_FAILED"};
             auto optimal = number(start, WPD_PROPERTY_MTP_EXT_OPTIMAL_TRANSFER_BUFFER_SIZE);
             while (data.size() < size) {
                 auto read = create<IPortableDeviceValues>(CLSID_PortableDeviceValues);
@@ -296,12 +314,39 @@ Values command(REFPROPERTYKEY key, Values input) {
         if (number(result, WPD_PROPERTY_MTP_EXT_RESPONSE_CODE) != 0x2001) throw Failure{"ANDROID_TRANSFER_FAILED"};
         return data;
     }
+    std::vector<BYTE> propertyList(ULONG parent, ULONG property) {
+        return readOperation(0x9805, {parent, 0UL, property, 0UL, 1UL}, 32 * 1024 * 1024);
+    }
+    // Children of an MTP folder as the phone reports them now (GetObjectPropList, file names).
+    std::set<ULONG> deviceChildren(ULONG parent) {
+        Reader r{propertyList(parent, 0xdc07)};
+        std::set<ULONG> handles;
+        for (ULONG i = 0, count = r.next<ULONG>(); i < count; ++i) {
+            auto id = r.next<ULONG>();
+            if (r.next<USHORT>() != 0xdc07 || r.next<USHORT>() != 0xffff) throw Failure{"ANDROID_TRANSFER_FAILED"};
+            r.text();
+            if (id != parent) handles.insert(id);
+        }
+        if (r.pos != r.data.size()) throw Failure{"ANDROID_TRANSFER_FAILED"};
+        return handles;
+    }
+    // ParentObject of an MTP object, 0 for the storage root.
+    ULONG deviceParent(ULONG handle) {
+        Reader r{readOperation(0x9803, {handle, 0xdc0bUL}, 64)};
+        auto parent = r.next<ULONG>();
+        if (r.pos != r.data.size()) throw Failure{"ANDROID_TRANSFER_FAILED"};
+        return parent;
+    }
 // Match each property against WPD enumeration before trusting the MTP handle mapping.
+    // The phone is authoritative: an object WPD still enumerates but the phone no longer reports
+    // (for example right after a delete) is left out instead of being queried through the driver.
     string fastList(const wstring& parent, const Args& ids) {
         const auto handle = objectNumber(parent);
         std::map<ULONG, Entry> entries;
         for (const auto& id : ids) entries.emplace(objectNumber(id), Entry{});
         if (entries.size() != ids.size()) throw Failure{"ANDROID_TRANSFER_FAILED"};
+        std::set<ULONG> present;
+        bool first = true;
         for (auto property : {0xdc07, 0xdc04, 0xdc02, 0xdc09}) {
             Reader r{propertyList(handle, property)};
             auto count = r.next<ULONG>();
@@ -319,10 +364,17 @@ Values command(REFPROPERTYKEY key, Values input) {
                 else if (property == 0xdc09 && type == 0xffff) entry.time = mtpTime(r.text());
                 else throw Failure{"ANDROID_TRANSFER_FAILED"};
             }
-            if (seen.size() != ids.size() || r.pos != r.data.size()) throw Failure{"ANDROID_TRANSFER_FAILED"};
+            if (r.pos != r.data.size() || (!first && seen != present)) throw Failure{"ANDROID_TRANSFER_FAILED"};
+            present = seen;
+            first = false;
         }
+        // Nothing matched at all: the handle mapping cannot be confirmed, so let WPD answer.
+        if (present.empty()) throw Failure{"ANDROID_TRANSFER_FAILED"};
+        if (present.size() != ids.size())
+            diag("list " + narrow(parent) + " left out " + to_string(ids.size() - present.size()) + " objects the phone no longer reports");
         Array result;
-        for (const auto& id : ids) result.add(entries.at(objectNumber(id)).serialize(id));
+        for (const auto& id : ids)
+            if (present.count(objectNumber(id))) result.add(entries.at(objectNumber(id)).serialize(id));
         return result.finish();
     }
     string list(const wstring& parent) {
@@ -334,12 +386,16 @@ Values command(REFPROPERTYKEY key, Values input) {
         children(parent, [&](const wstring& id) { ids.push_back(id); });
         wchar_t slow[2]{};
         GetEnvironmentVariableW(L"TTCUT_MTP_SLOW_LIST", slow, 2);
-        if (ids.size() >= 12 && !parent.empty() && parent.front() == L'o' && slow[0] != L'1') {
+        if (!ids.empty() && !parent.empty() && parent.front() == L'o' && slow[0] != L'1') {
             try { return fastList(parent, ids); }
             catch (const Failure&) { /* Unsupported operation or changed listing: use WPD. */ }
         }
         for (const auto& id : ids) {
-            auto v = values(id, keys.Get());
+            Values v;
+            auto hr = props->GetValues(id.c_str(), keys.Get(), &v);
+            // Deleted since the driver enumerated it: skip it rather than fail the folder.
+            if (hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) || hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) continue;
+            check(hr);
             auto name = str(v, WPD_OBJECT_ORIGINAL_FILE_NAME);
             if (name.empty()) name = str(v, WPD_OBJECT_NAME);
             Entry entry{name, matches(v, WPD_OBJECT_CONTENT_TYPE, WPD_CONTENT_TYPE_FOLDER)};
@@ -461,12 +517,43 @@ string Device::execute(const Args& a, int request) {
         return json(id);
     }
     if (cmd == L"delete") {
+        // Confirm on the phone itself, through MTP pass-through, rather than by enumerating the
+        // folder through the driver again: a driver that stalls after a delete must not leave the
+        // result unknown. Root objects (parent 0) are only checked through WPD's own result.
+        const auto handle = objectNumber(a.at(3));
+        ULONG parent = 0;
+        try { parent = deviceParent(handle); }
+        catch (const Failure&) { diag("delete " + narrow(a.at(3)) + " parent unavailable"); }
         auto ids = create<IPortableDevicePropVariantCollection>(CLSID_PortableDevicePropVariantCollection);
         appendId(ids.Get(), a.at(3));
         ComPtr<IPortableDevicePropVariantCollection> results;
         auto hr = content->Delete(PORTABLE_DEVICE_DELETE_NO_RECURSION, ids.Get(), &results);
-        if (hr != S_OK) throw Failure{"ANDROID_WRITE_UNCONFIRMED", hr};
-        return "null";
+        HRESULT item = hr;
+        PROPVARIANT status{};
+        if (hr == S_OK && results && SUCCEEDED(results->GetAt(0, &status))) {
+            if (status.vt == VT_ERROR) item = status.scode;
+            PropVariantClear(&status);
+        }
+        diag("delete " + narrow(a.at(3)) + " " + hex(hr) + " item " + hex(item));
+        if (hr != S_OK || FAILED(item)) throw Failure{"ANDROID_WRITE_UNCONFIRMED", FAILED(item) ? item : hr};
+        if (!parent) return "{\"confirmed\":false}";
+        std::set<ULONG> remaining;
+        try { remaining = deviceChildren(parent); }
+        catch (const Failure&) { return "{\"confirmed\":false}"; }
+        if (remaining.count(handle)) throw Failure{"ANDROID_WRITE_UNCONFIRMED"};
+        return "{\"confirmed\":true}";
+    }
+    if (cmd == L"range") {
+        // GetPartialObject64: at most a cover's worth of bytes, never a whole video.
+        const ULONGLONG offset = std::stoull(a.at(4));
+        const ULONG length = std::stoul(a.at(5));
+        if (!length || length > 4UL * 1024 * 1024) throw Failure{"ANDROID_TRANSFER_FAILED"};
+        auto data = readOperation(0x95c1, {objectNumber(a.at(3)), ULONG(offset & 0xffffffffULL), ULONG(offset >> 32), length}, length);
+        LocalFile file(a.at(6), false);
+        DWORD written = 0;
+        if (!data.empty() && (!WriteFile(file.handle, data.data(), DWORD(data.size()), &written, nullptr) || written != data.size()))
+            throw Failure{"ANDROID_TRANSFER_FAILED"};
+        return "{\"bytes\":" + to_string(data.size()) + "}";
     }
     ComPtr<IStream> stream;
     DWORD optimal = 0;
@@ -553,9 +640,22 @@ int main() {
             }
             id = std::stoi(fields.at(0));
             if (!id && fields.at(1) == L"cancel") continue;
+            // A command that never returns leaves only its start in the log, which names the call
+            // the driver blocked in. Starts are logged for writes and for anything soon after one.
+            static ULONGLONG lastWrite = 0;
+            const auto& name = fields.at(1);
+            const bool write = name == L"delete" || name == L"put" || name == L"mkdir";
+            const auto started = GetTickCount64();
+            const bool traced = write || (lastWrite && started - lastWrite < 60000 && name != L"devices");
+            if (traced) diag("begin " + to_string(id) + " " + narrow(name));
+            if (write) lastWrite = started;
             auto result = dispatch(fields, id);
+            const auto elapsed = GetTickCount64() - started;
+            if (traced || (elapsed > 2000 && name != L"get" && name != L"put"))
+                diag("end " + to_string(id) + " " + narrow(name) + " " + to_string(elapsed) + " ms");
             std::cout << "{\"id\":" << id << ",\"ok\":true,\"result\":" << result << "}" << std::endl;
         } catch (const Failure& error) {
+            diag("fail " + to_string(id) + " " + error.code + " " + hex(error.hr));
             std::cout << "{\"id\":" << id << ",\"ok\":false,\"code\":\"" << error.code
                       << "\",\"message\":\"WPD " << unsigned(error.hr) << "\"}" << std::endl;
         } catch (...) {

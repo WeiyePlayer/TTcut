@@ -213,7 +213,14 @@ WPD 和 MTP 对象 ID 只在有效会话内使用。设备名称、型号或 USB
 - 使用打包版 WPD 程序和发送队列向 Redmi K70 写入 4,644,184,766 字节 MP4。暂停导致原会话失效，发送队列重连后从头重传成功。测试脚本沿用旧会话编号，回读报 `ANDROID_SESSION_EXPIRED`。另开会话用同一打包程序回读完整文件，用时 115.61 秒，SHA-256 与原件一致（`5d3ddce369e0c5ab36debb7c456b4979bf13cd418a7633f273b2ef9bc328767b`）。已删除本次手机测试文件并复查目录。证据为 `output/android-windows/large-20261215-122127.log` 和 `output/android-windows/readback-DCB0Aj/verification.json`。测试脚本已改为重连后重新匹配可信设备与存储，未重跑完整用例。
 - 未验证手机相册收录和播放、写入中途物理拔线恢复、其他机型、安装器或签名。
 
-真机测试按文件单独运行，避免争用。设置 `TTCUT_MTP_HELPER` 为辅助程序绝对路径并设置 `TTCUT_ANDROID_DEVICE_TESTS=1`。只读目录对照使用 `tests/android-mtp-listing.integration.test.ts`。运行 `tests/android-mtp-device.integration.test.ts` 默认会写入短视频，设置 `TTCUT_ANDROID_CLEANUP_SHORT=1` 可在哈希通过后删除该短视频。设置 `TTCUT_ANDROID_CANCEL_TEST=1` 可用大于 64 MiB 的原片验证取消。
+## 验收问题修复（2026-12-15，macOS 主机）
+
+- **视频封面**：Redmi K70 对视频的 MTP GetThumb 一律无数据（macOS libmtp 实测 5/5 为空），与平台无关；原生 Android 只为图片提供缩略图。现在设备缩略图为空时，两端 helper 用 GetPartialObject64（`range` 命令，单次最多 4 MiB）读取 MP4 盒头、moov 和首个视频样本，主进程用随包 FFmpeg 解码为封面（`video-cover.ts`、`cover-decoder.ts`）。每个封面最多读 4 MiB，moov 超过 3 MiB、分片 MP4 或非 H.264/HEVC 保持占位。真机 10 个视频（含 6.4 GB 与 5.0 GB）每个读 80 KiB–2.2 MiB，约 0.2 s。合成竖拍视频 90/180/270° 旋转与 FFmpeg 自动旋转逐像素一致。只读集成测试经主进程完整链路 12/12 取得封面，中位 228 ms。HDR 视频封面不做色调映射。
+- **WPD 删除后阻塞**：macOS 上对同一手机写入后删除再列目录正常（小文件删除 86 ms，4.7 GB 文件 654 ms，随后 3 次列目录均确认已删除），阻塞位于 Windows WPD 驱动一侧，本机无法复现。WPD helper 改为：删除时检查逐项结果，并经 MTP 直通命令向手机读取父目录确认对象已不存在（返回 `{"confirmed":true}`）；非根目录列目录全部走 MTP 直通属性列表，驱动仍枚举而手机已不报告的对象直接略去，不再逐项经驱动查询；逐项查询遇到对象不存在时跳过。helper 在写入及其后 60 秒内的命令、超过 2 秒的命令和失败时向 stderr 输出 `ttcut:` 诊断行，主进程写入 `android` 日志，用于定位再次阻塞时卡住的调用。
+- **E2E**：删除依赖已移除组件安装界面的用例（`component-import.spec.ts`、首次安装与在线安装用例）。DPI 与悬停用例改为从侧栏进入设置，检查「内置组件」与「重新检查」，并改测「处理模式」；自定义窗口按钮只在 Windows 断言。真实流程用例默认 BlurBall 改为 ONNX，不再要求未使用的外部 Python。
+- 证据：macOS 上 `tests/android-mtp-listing.integration.test.ts`（含封面）与 `tests/android-mtp-device.integration.test.ts`（`TTCUT_ANDROID_CLEANUP_SHORT=1`，写入、SHA-256 回读、删除后重新列目录）均通过；DPI 与悬停 4 项 E2E 用 macOS Electron 通过。**未验证**：WPD helper 编译与 Windows 真机（删除阻塞是否消除、WPD 下 GetPartialObject64 封面）、Windows 完整 `npm.cmd run test:e2e`、真实流程 E2E。
+
+真机测试按文件单独运行，避免争用。设置 `TTCUT_MTP_HELPER` 为辅助程序绝对路径并设置 `TTCUT_ANDROID_DEVICE_TESTS=1`。只读目录对照及封面使用 `tests/android-mtp-listing.integration.test.ts`。运行 `tests/android-mtp-device.integration.test.ts` 默认会写入短视频，设置 `TTCUT_ANDROID_CLEANUP_SHORT=1` 可在哈希通过后删除该短视频。设置 `TTCUT_ANDROID_CANCEL_TEST=1` 可用大于 64 MiB 的原片验证取消。
 ## 技术依据
 
 - [Google USB 文件传输说明](https://support.google.com/android/answer/9064445) 说明解锁、选择文件传输及数据线要求。
