@@ -165,7 +165,7 @@ describe('Android transfer controller', () => {
       expect((await controller.openPanel()).status).toBe('busy');
     });
 
-    it('lists recent camera and movie videos newest first and ignores other files', async () => {
+    it('lists recent camera videos first, each folder newest first, and ignores other files', async () => {
       adapter.addDevice('a', { model: '15' });
       adapter.addFile('a', 'internal', 'DCIM/Camera/old.mp4', bytes(10), { capturedAtMs: 1_000 });
       adapter.addFile('a', 'internal', 'DCIM/Camera/new.MOV', bytes(10), { capturedAtMs: 3_000 });
@@ -177,9 +177,42 @@ describe('Android transfer controller', () => {
       expect(device.displayName).toBe('Xiaomi 15');
       expect(device.trustedIdentity).toBe(true);
       const recent = await controller.recentVideos(device.deviceId, device.storages[0]!.storageId);
-      expect(recent.videos.map((video) => video.name)).toEqual(['new.MOV', 'mid.mp4', 'old.mp4']);
+      // Arrival order: files already shown never move when a later folder arrives.
+      expect(recent.videos.map((video) => video.name)).toEqual(['new.MOV', 'old.mp4', 'mid.mp4']);
       expect(recent.scanned).toEqual(['DCIM/Camera', 'Movies', 'Movies/Clips']);
+      expect(recent.truncatedFolders).toEqual([]);
     });
+
+    it('reports each folder of a recent scan as it is listed, and lists every folder once', async () => {
+      adapter.addDevice('a');
+      adapter.addFile('a', 'internal', 'DCIM/Camera/cam.mp4', bytes(10), { modifiedAtMs: 1_000 });
+      adapter.addFile('a', 'internal', 'Movies/Clips/clip.mp4', bytes(10), { modifiedAtMs: 2_000 });
+      adapter.addFile('a', 'internal', 'Pictures/pic.mp4', bytes(10), { modifiedAtMs: 3_000 });
+      const device = (await controller.openPanel()).devices[0]!;
+      adapter.reads.listings = 0;
+      const recent = await controller.recentVideos(device.deviceId, device.storages[0]!.storageId, 'scan_1');
+      const batches = events.filter((event): event is Extract<AndroidTransferEvent, { type: 'recent-batch' }> => event.type === 'recent-batch');
+      expect(batches.map((event) => [event.scanId, event.videos.map((video) => video.name)])).toEqual([
+        ['scan_1', ['cam.mp4']], ['scan_1', ['clip.mp4']], ['scan_1', ['pic.mp4']],
+      ]);
+      expect(recent.videos.map((video) => video.objectId)).toEqual(batches.flatMap((event) => event.videos.map((video) => video.objectId)));
+      // Root, DCIM, Camera, Movies, Clips and Pictures: the root is read once, not once per scan root.
+      expect(adapter.reads.listings).toBe(6);
+    });
+
+    it('names a scan root that was cut short so it can be browsed', async () => {
+      adapter.addDevice('a');
+      for (let index = 0; index < 3001; index += 1) adapter.addFile('a', 'internal', `Movies/f${index}.mp4`, bytes(1));
+      adapter.addFile('a', 'internal', 'Movies/Sub/hidden.mp4', bytes(1));
+      const device = (await controller.openPanel()).devices[0]!;
+      const storageId = device.storages[0]!.storageId;
+      const recent = await controller.recentVideos(device.deviceId, storageId);
+      expect(recent.truncated).toBe(true);
+      expect(recent.truncatedFolders.map((folder) => folder.path)).toEqual(['Movies']);
+      const listing = await controller.listFolder(device.deviceId, storageId, recent.truncatedFolders[0]!.folderId);
+      expect(listing.folder).toBe('Movies');
+      expect(listing.folders.map((folder) => folder.name)).toEqual(['Sub']);
+    }, 20_000);
 
     it('rejects object ids that were never listed or belong to an old connection', async () => {
       adapter.addDevice('a');
@@ -194,6 +227,57 @@ describe('Android transfer controller', () => {
       state = await controller.refresh();
       expect(state.devices[0]!.deviceId).not.toBe(deviceId);
       await expect(controller.startImport(deviceId, [recent.videos[0]!.objectId])).rejects.toMatchObject({ code: 'ANDROID_SESSION_EXPIRED' });
+    });
+  });
+
+  describe('covers', () => {
+    function png(width: number, height: number, extra = 16): Buffer {
+      const header = Buffer.alloc(24 + extra);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header, 0);
+      header.writeUInt32BE(13, 8);
+      header.write('IHDR', 12, 'latin1');
+      header.writeUInt32BE(width, 16);
+      header.writeUInt32BE(height, 20);
+      return header;
+    }
+
+    async function listedWithCovers() {
+      adapter.addDevice('a');
+      const big = adapter.addFile('a', 'internal', 'DCIM/Camera/big.mp4', bytes(512 * KiB), { modifiedAtMs: 3_000 });
+      const odd = adapter.addFile('a', 'internal', 'DCIM/Camera/odd.mp4', bytes(10), { modifiedAtMs: 2_000 });
+      adapter.addFile('a', 'internal', 'DCIM/Camera/none.mp4', bytes(10), { modifiedAtMs: 1_000 });
+      adapter.setThumbnail('a', big, png(320, 180));
+      adapter.setThumbnail('a', odd, png(5000, 100));
+      const device = (await controller.openPanel()).devices[0]!;
+      const recent = await controller.recentVideos(device.deviceId, device.storages[0]!.storageId);
+      return { deviceId: device.deviceId, videos: recent.videos };
+    }
+
+    it('reads only the phone thumbnail, validates it and serves repeats from the cache', async () => {
+      const { deviceId, videos } = await listedWithCovers();
+      const [big, odd, none] = videos;
+      const cover = await controller.thumbnail(deviceId, big!.objectId);
+      expect(cover).toEqual({ mime: 'image/png', data: png(320, 180).toString('base64') });
+      expect(await controller.thumbnail(deviceId, big!.objectId)).toEqual(cover);
+      // Oversized images and missing thumbnails become placeholders, remembered for a while too.
+      expect(await controller.thumbnail(deviceId, odd!.objectId)).toBeNull();
+      expect(await controller.thumbnail(deviceId, none!.objectId)).toBeNull();
+      expect(await controller.thumbnail(deviceId, none!.objectId)).toBeNull();
+      expect(adapter.reads.thumbnails).toBe(3);
+      expect(adapter.reads.downloads).toBe(0);
+      await expect(controller.thumbnail(deviceId, 'unknown')).rejects.toMatchObject({ code: 'ANDROID_SESSION_EXPIRED' });
+    });
+
+    it('leaves covers as placeholders while a copy is running, without remembering that', async () => {
+      const { deviceId, videos } = await listedWithCovers();
+      adapter.chunkSize = 1 * KiB;
+      adapter.chunkDelayMs = 5;
+      const job = await controller.startImport(deviceId, [videos[0]!.objectId]);
+      expect(await controller.thumbnail(deviceId, videos[0]!.objectId)).toBeNull();
+      expect(adapter.reads.thumbnails).toBe(0);
+      controller.imports.cancel(job.jobId);
+      await waitFor(() => latestImport(job.jobId)?.items[0]?.status === 'cancelled');
+      expect(await controller.thumbnail(deviceId, videos[0]!.objectId)).not.toBeNull();
     });
   });
 
@@ -279,6 +363,25 @@ describe('Android transfer controller', () => {
       });
       expect(await readFile(done.items[0]!.localPath!)).toEqual(content);
       expect(done.items[0]!.objectId).not.toBe(videos[0]!.objectId);
+    });
+
+    it('retries every failed item at once and never copies a ready one again', async () => {
+      const { deviceId, videos } = await listed([
+        ['1.mp4', bytes(20 * KiB, 1), 4000], ['2.mp4', bytes(20 * KiB, 2), 3000], ['3.mp4', bytes(20 * KiB, 3), 2000],
+      ]);
+      adapter.setFaults('a', { afterTransfers: 1, disconnectAfterBytes: 10 * KiB });
+      const job = await controller.startImport(deviceId, videos.map((video) => video.objectId));
+      await waitFor(() => latestImport(job.jobId)?.status === 'finished');
+      adapter.connect('a');
+      adapter.reads.downloads = 0;
+      await controller.retryFailedImports(job.jobId);
+      const done = await waitFor(() => {
+        const current = latestImport(job.jobId);
+        return current?.status === 'finished' && current.items.every((item) => item.status === 'ready') && current;
+      });
+      expect(adapter.reads.downloads).toBe(2);
+      expect((await readdir(job.directory)).sort()).toEqual(['1.mp4', '2.mp4', '3.mp4']);
+      expect(done.items[0]!.localPath).toBe(path.join(job.directory, '1.mp4'));
     });
 
     it('does not retry against a file that changed on the phone after a reconnect', async () => {
@@ -384,6 +487,25 @@ describe('Android transfer controller', () => {
       const done = await waitFor(() => latestSend(job.jobId)?.status === 'finished' && latestSend(job.jobId));
       expect(done.items.map((item) => item.status)).toEqual(['failed', 'saved']);
       expect(done.items[0]!.errorCode).toBe('ANDROID_STORAGE_FULL');
+    });
+
+    it('resends every failed item in one retry, never a saved one, and names the storage', async () => {
+      const picked = await target('a', { storages: { internal: { label: '内部存储', freeBytes: 50 * KiB } } });
+      const first = await localOutput('first.mp4', 60 * KiB, 1);
+      const second = await localOutput('second.mp4', 60 * KiB, 2);
+      const small = await localOutput('small.mp4', 10 * KiB, 3);
+      const job = await controller.queueSend(picked, [first, second, small].map((localPath) => ({ localPath, warning: false })));
+      expect(job.storageLabel).toBe('内部存储');
+      const stopped = await waitFor(() => latestSend(job.jobId)?.status === 'finished' && latestSend(job.jobId));
+      expect(stopped.items.map((item) => item.status)).toEqual(['failed', 'failed', 'saved']);
+      adapter.setFreeBytes('a', 'internal', 10 * 1024 * KiB);
+      await controller.sends.retryFailed(job.jobId, false);
+      const done = await waitFor(() => {
+        const current = latestSend(job.jobId);
+        return current?.status === 'finished' && current.items.every((item) => item.status === 'saved') && current;
+      });
+      expect(done.items.map((item) => item.remotePath)).toEqual(['Movies/TTcut/first.mp4', 'Movies/TTcut/second.mp4', 'Movies/TTcut/small.mp4']);
+      expect(adapter.filesIn('a', 'internal', 'Movies/TTcut').sort()).toEqual(['first.mp4', 'second.mp4', 'small.mp4']);
     });
 
     it('holds recovered outputs until the user accepts the warning', async () => {

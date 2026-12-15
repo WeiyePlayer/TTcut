@@ -9,7 +9,7 @@ import fixture from './fixtures/native-silent-hdr.json';
 
 const state = vi.hoisted(() => ({
   spawn: vi.fn(), log: vi.fn(), code: null as string | null,
-  source: '', hdr: 'hdr10Plus',
+  source: '', hdr: 'hdr10Plus', reportedPath: null as string | null,
 }));
 vi.mock('node:child_process', () => ({ spawn: state.spawn }));
 vi.mock('../src/main/macos/runtime', () => ({ verifyMacRuntime: async () => {}, macRuntimeRoot: () => '/runtime' }));
@@ -26,6 +26,7 @@ beforeEach(async () => {
   await writeFile(state.source, 'probe fixture');
   state.code = null;
   state.hdr = 'hdr10Plus';
+  state.reportedPath = null;
   state.log.mockReset().mockResolvedValue(undefined);
   state.spawn.mockReset().mockImplementation(() => {
     const child = Object.assign(new EventEmitter(), {
@@ -38,7 +39,7 @@ beforeEach(async () => {
       child.stdout.write(JSON.stringify({
         schemaVersion: 1, taskID: request.taskID, type: state.code ? 'error' : 'result',
         ...(state.code ? { error: { code: state.code, message: 'Native probe error' } }
-          : { video: { ...fixture, path: state.source, hdr: state.hdr } }),
+          : { video: { ...fixture, path: state.reportedPath ?? state.source, hdr: state.hdr } }),
       }) + '\n');
       child.emit('close', state.code ? 1 : 0, null);
     });
@@ -46,6 +47,17 @@ beforeEach(async () => {
   });
 });
 afterEach(async () => { await rm(directory, { recursive: true, force: true }); });
+
+describe('macOS probe source path', () => {
+  it('keeps the path it was asked to probe when the worker reports a standardized one', async () => {
+    // Foundation's standardizedFileURL turns /private/tmp/… into /tmp/…; the source must stay the
+    // same file path, or the change check after analysis reports INPUT_MOVED for an untouched file.
+    state.reportedPath = path.join('/tmp', path.basename(directory), 'source.mp4');
+    const video = await probeMacVideo(state.source);
+    expect(video.path).toBe(state.source);
+    expect(video.container).toBe('mp4');
+  });
+});
 
 describe('macOS HDR probe diagnostics', () => {
   it('records the actual HDR kind without rejecting a dynamic HDR probe', async () => {

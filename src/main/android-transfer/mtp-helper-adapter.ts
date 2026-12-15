@@ -1,4 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { isAndroidTransferErrorCode } from '../../shared/android-transfer';
 import {
@@ -56,7 +60,7 @@ type Pending = {
  * objects emits nothing until it ends (about 15 ms per object on Android), so it gets far longer
  * than a transfer, which reports progress at least every 200 ms while bytes move.
  */
-const STALL_MS: Record<string, number> = { devices: 60_000, storages: 60_000, list: 180_000, mkdir: 60_000, delete: 60_000, close: 30_000 };
+const STALL_MS: Record<string, number> = { devices: 60_000, storages: 60_000, list: 180_000, mkdir: 60_000, delete: 60_000, close: 30_000, thumb: 10_000 };
 
 export type HelperAdapterOptions = {
   helperPath: string;
@@ -245,6 +249,18 @@ class HelperSession implements AdapterSession {
 
   async deleteObject(objectHandle: string): Promise<void> {
     await this.adapter.request('delete', [this.device, objectHandle]);
+  }
+
+  async thumbnail(objectHandle: string, maxBytes: number): Promise<Buffer | null> {
+    const destination = path.join(tmpdir(), `ttcut-thumb-${randomUUID()}`);
+    try {
+      const result = await this.adapter.request<{ bytes: number } | null>('thumb', [this.device, objectHandle, destination, String(maxBytes)]);
+      if (!result) return null;
+      const data = await readFile(destination);
+      return data.length > 0 && data.length <= maxBytes ? data : null;
+    } finally {
+      await rm(destination, { force: true }).catch(() => undefined);
+    }
   }
 
   async close(): Promise<void> {

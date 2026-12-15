@@ -10,6 +10,7 @@
  * SIGUSR1 cancels the transfer in progress. libmtp is not thread-safe, so commands run serially.
  */
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <libmtp.h>
 #include <libusb.h>
@@ -341,6 +342,31 @@ static void command_get(OpenDevice *entry, uint32_t object, const char *destinat
   ok_begin(); fprintf(out, "null"); ok_end();
 }
 
+/* Writes the device's own thumbnail of an object (never the object itself) to `destination` when
+ * it has one of at most `max_bytes`. Replies {"bytes":N}, or null when the device offers none. */
+static void command_thumb(OpenDevice *entry, uint32_t object, const char *destination, uint32_t max_bytes) {
+  unsigned char *data = NULL;
+  unsigned int size = 0;
+  LIBMTP_Clear_Errorstack(entry->device);
+  int result = LIBMTP_Get_Thumbnail(entry->device, object, &data, &size);
+  LIBMTP_Clear_Errorstack(entry->device);
+  if (result != 0 || !data || size == 0 || size > max_bytes) {
+    free(data);
+    if (result != 0 && !device_present(entry->bus, entry->devnum)) { fail("ANDROID_DEVICE_DISCONNECTED", "Device gone"); return; }
+    ok_begin(); fprintf(out, "null"); ok_end();
+    return;
+  }
+  int fd = open(destination, O_WRONLY | O_CREAT | O_EXCL, 0600);
+  ssize_t written = fd >= 0 ? write(fd, data, size) : -1;
+  free(data);
+  if (fd < 0 || written != (ssize_t)size || close(fd) != 0) {
+    if (fd >= 0) unlink(destination);
+    fail("ANDROID_TRANSFER_FAILED", "Thumbnail write failed");
+    return;
+  }
+  ok_begin(); fprintf(out, "{\"bytes\":%u}", size); ok_end();
+}
+
 static LIBMTP_filetype_t file_type(const char *name) {
   const char *dot = strrchr(name, '.');
   if (dot && strcasecmp(dot, ".mp4") == 0) return LIBMTP_FILETYPE_MP4;
@@ -432,6 +458,9 @@ int main(void) {
     }
     else if (strcmp(command, "delete") == 0 && argc == 4 && parse_u32(args[3], &c)) {
       if ((entry = require_device(args[2]))) command_delete(entry, c);
+    }
+    else if (strcmp(command, "thumb") == 0 && argc == 6 && parse_u32(args[3], &a) && parse_u32(args[5], &b)) {
+      if ((entry = require_device(args[2]))) command_thumb(entry, a, args[4], b);
     }
     else if (strcmp(command, "close") == 0 && argc == 3) command_close(args[2]);
     else fail("ANDROID_TRANSFER_FAILED", "Invalid request");

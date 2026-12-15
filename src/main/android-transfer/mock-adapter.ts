@@ -27,6 +27,7 @@ type MockNode = {
   content: Buffer;
   capturedAtMs: number | null;
   modifiedAtMs: number | null;
+  thumbnail?: Buffer;
 };
 
 export type MockFaults = {
@@ -138,6 +139,16 @@ export class MockAndroidAdapter implements AndroidTransferAdapter {
     return handle;
   }
 
+  /** Gives a file a device thumbnail, as phones do for camera videos. */
+  setThumbnail(key: string, handle: string, image: Buffer): void {
+    const node = this.device(key).nodes.get(handle);
+    if (!node || node.isFolder) throw new Error(`No mock file ${handle}`);
+    node.thumbnail = image;
+  }
+
+  /** Thumbnail and full-content reads served so far, to prove covers never pull whole videos. */
+  readonly reads = { thumbnails: 0, downloads: 0, listings: 0 };
+
   /** Replaces the content of an existing file (keeps its handle), as if edited on the phone. */
   replaceFile(key: string, storageKey: string, filePath: string, content: Buffer): void {
     const device = this.device(key);
@@ -173,6 +184,13 @@ export class MockAndroidAdapter implements AndroidTransferAdapter {
     return [...device.nodes.values()]
       .filter((node) => node.storage === storageKey && node.parent === parent && !node.isFolder)
       .map((node) => node.name);
+  }
+
+  /** Changes the free space a storage reports, e.g. after the user cleared some room. */
+  setFreeBytes(key: string, storageKey: string, freeBytes: number | null): void {
+    const storage = this.device(key).storages.get(storageKey);
+    if (!storage) throw new Error(`Unknown mock storage ${storageKey}`);
+    storage.freeBytes = freeBytes;
   }
 
   setFaults(key: string, faults: MockFaults): void {
@@ -274,9 +292,17 @@ class MockSession implements AdapterSession {
     return [...this.device.storages.entries()].map(([handle, storage]) => ({ handle, ...storage }));
   }
 
+  async thumbnail(objectHandle: string, maxBytes: number): Promise<Buffer | null> {
+    this.assertAlive();
+    this.adapter.reads.thumbnails += 1;
+    const image = this.device.nodes.get(objectHandle)?.thumbnail;
+    return image && image.length <= maxBytes ? Buffer.from(image) : null;
+  }
+
   async listFolder(storageHandle: string, folderHandle: string | null): Promise<AdapterObject[]> {
     this.assertAlive();
     this.storage(storageHandle);
+    this.adapter.reads.listings += 1;
     return [...this.device.nodes.values()]
       .filter((node) => node.storage === storageHandle && node.parent === folderHandle)
       .map((node) => ({
@@ -313,6 +339,7 @@ class MockSession implements AdapterSession {
 
   async download(objectHandle: string, destinationPath: string, options: TransferOptions): Promise<void> {
     this.assertAlive();
+    this.adapter.reads.downloads += 1;
     const node = this.device.nodes.get(objectHandle);
     if (!node || node.isFolder) throw new AndroidTransferError('ANDROID_TRANSFER_FAILED', 'UNKNOWN_OBJECT');
     const budget = this.takeDisconnectBudget();

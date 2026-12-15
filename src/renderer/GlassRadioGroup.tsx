@@ -15,7 +15,8 @@ interface GlassRadioGroupProps<T extends GlassRadioValue> {
   name: string;
   onChange: (value: T) => void;
   options: readonly GlassRadioOption<T>[];
-  value: T;
+  /** Null leaves every option unchecked, e.g. until a user resolves conflicting legacy settings. */
+  value: T | null;
 }
 
 /**
@@ -33,14 +34,14 @@ export function GlassRadioGroup<T extends GlassRadioValue>({
   options,
   value,
 }: GlassRadioGroupProps<T>) {
-  const selectedIndex = Math.max(0, options.findIndex((option) => option.value === value));
+  const selectedIndex = options.findIndex((option) => option.value === value);
   const style = {
     '--glass-option-count': options.length,
-    '--glass-selected-index': selectedIndex,
+    '--glass-selected-index': Math.max(0, selectedIndex),
   } as CSSProperties;
 
   return (
-    <div className={`glass-radio-group ${className}`.trim()} role="radiogroup" aria-label={ariaLabel} style={style}>
+    <div className={`glass-radio-group ${selectedIndex < 0 ? 'is-unset' : ''} ${className}`.replace(/\s+/g, ' ').trim()} role="radiogroup" aria-label={ariaLabel} style={style}>
       {options.map((option, index) => {
         const inputId = `${idPrefix}-${index}`;
         return (

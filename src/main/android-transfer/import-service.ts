@@ -183,19 +183,30 @@ export class AndroidImportService {
   }
 
   /** Retries one failed or cancelled item of a job that is not running. */
-  async retry(jobId: string, itemId: string): Promise<void> {
+  retry(jobId: string, itemId: string): Promise<void> {
+    return this.retryMany(jobId, [itemId]);
+  }
+
+  /**
+   * Retries failed or cancelled items of a job that is not running, in one pass. Items that are
+   * already copied are left alone, so nothing verified is copied twice.
+   */
+  async retryMany(jobId: string, itemIds: string[]): Promise<void> {
     const runtime = this.jobs.get(jobId);
-    const item = runtime?.job.items.find((candidate) => candidate.itemId === itemId);
-    if (!runtime || !item) throw new AndroidTransferError('ANDROID_TRANSFER_FAILED', 'UNKNOWN_ITEM');
+    const items = itemIds.map((itemId) => runtime?.job.items.find((candidate) => candidate.itemId === itemId));
+    if (!runtime || items.some((item) => !item)) throw new AndroidTransferError('ANDROID_TRANSFER_FAILED', 'UNKNOWN_ITEM');
     if (runtime.job.status === 'running') throw new AndroidTransferError('ANDROID_TRANSFER_FAILED', 'JOB_RUNNING');
-    if (item.status !== 'failed' && item.status !== 'cancelled') return;
+    const retryable = items.filter((item) => item!.status === 'failed' || item!.status === 'cancelled');
+    if (!retryable.length) return;
     if (!this.dependencies.sessionFor(runtime.job.deviceId)) throw new AndroidTransferError('ANDROID_SESSION_EXPIRED');
     runtime.job.status = 'running';
-    item.status = 'waiting';
-    item.errorCode = null;
-    item.bytesDone = 0;
+    for (const item of retryable) {
+      item!.status = 'waiting';
+      item!.errorCode = null;
+      item!.bytesDone = 0;
+    }
     this.emit(runtime, true);
-    void this.run(runtime, [itemId]);
+    void this.run(runtime, retryable.map((item) => item!.itemId));
   }
 
   /**

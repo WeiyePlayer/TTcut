@@ -5,6 +5,7 @@ import { stat, writeFile } from 'node:fs/promises';
 import {
   app,
   BrowserWindow,
+  clipboard,
   Menu,
   dialog,
   ipcMain,
@@ -267,6 +268,7 @@ function registerIpc(): void {
       calibration: record.calibration,
       analysis,
       customEditorDraft: record.custom_editor_draft,
+      sourcePath: record.source.path,
     };
   });
   ipcMain.handle(IPC.customEditorDraftSave, async (_event, id: unknown, draft: unknown) => {
@@ -300,6 +302,20 @@ function registerIpc(): void {
       return;
     }
     shell.showItemInFolder(path.resolve(value));
+  });
+  ipcMain.handle(IPC.sourceReveal, async (_event, id: unknown) => {
+    if (typeof id !== 'string') throw new Error('INVALID_REQUEST');
+    // The renderer names an analysis; the original's path comes from its history record.
+    const sourcePath = (await getHistoryStore().open(id)).source.path;
+    if (e2eHarnessEnabled() && process.env.TTCUT_E2E_REVEAL_MARKER) {
+      await writeFile(process.env.TTCUT_E2E_REVEAL_MARKER, sourcePath, 'utf8');
+      return;
+    }
+    shell.showItemInFolder(sourcePath);
+  });
+  ipcMain.handle(IPC.clipboardWriteText, (_event, value: unknown) => {
+    if (typeof value !== 'string' || !value || value.length > 4096) throw new Error('INVALID_REQUEST');
+    clipboard.writeText(value);
   });
   ipcMain.handle(IPC.outputDirectoryOpen, async (_event, value: unknown) => {
     if (typeof value !== 'string') throw new Error('INVALID_REQUEST');
