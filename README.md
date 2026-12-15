@@ -1,139 +1,94 @@
-# TTcut
+<p align="center"><img src="public/ttcut-icon.png" alt="TTcut" width="88"></p>
 
-<p align="center"><img src="public/ttcut-icon.png" alt="TTcut 图标" width="160"></p>
+<h1 align="center">TTcut</h1>
 
-**简体中文** | [English](docs/readme/README.en.md)
+<p align="center">尽管记录每一拍，其余交给TTcut</p>
 
-TTcut 是一款面向乒乓球爱好者的本地乒乓球视频自动剪辑工具。它从比赛视频中定位乒乓球、按所选回合识别方式整理有效回合，并按所选模式导出剪辑成片。
+<p align="center"><strong>简体中文</strong> · <a href="docs/readme/README.zh-Hant.md">繁體中文</a> · <a href="docs/readme/README.en.md">English</a></p>
 
-视频、分析结果和历史记录只保存在本机；软件不要求登录、不上传视频、不采集遥测。Windows 完整安装包与 macOS 安装包已包含运行资源，安装完成后可以离线分析、预览和剪辑。
+<p align="center">
+  <a href="https://github.com/WeiyePlayer/TTcut/releases/latest">Windows / macOS 下载</a> ·
+  <a href="https://github.com/WeiyePlayer/TTcut-Mobile-Releases/releases">Android 下载</a> ·
+  <a href="https://apps.apple.com/us/app/pingduo/id6818115664">iPhone / iPad 下载</a>
+</p>
 
-> 当前 Windows x64 与 macOS 15+ Apple Silicon 稳定版本均为 `v1.3.12`。
+![TTcut 自定义剪辑：回合列表、视频预览、比分牌与时间轴](docs/images/readme/desktop-editor-zh.png)
+
+<p align="center"><sub>桌面版真实应用截图，预览画面使用演示素材。</sub></p>
+
+## 从整场比赛，到你的精彩集锦
+
+TTcut 是面向乒乓球爱好者的视频剪辑工具。导入比赛视频，识别有效回合，再选择全部保留、筛选精彩或逐段精修，省去反复拖动长视频寻找好球的时间。
+
+| 想做什么 | TTcut 可以帮你 |
+| --- | --- |
+| 快速整理比赛 | 自动识别回合，支持自动球桌标定，也可手动调整球桌四角。 |
+| 只留下精彩 | 导出全部回合，或按板数、时长筛选精彩回合，筛选方式随识别模式而定。 |
+| 精修每个片段 | 在回合列表与时间轴中预览、勾选、拆分、新增和删除片段，调整起止位置，支持撤销与重做。 |
+| 给比赛加比分 | 设置选手姓名、局分与比分，选择比分牌样式和位置，并随视频一起导出。 |
+| 一次整理多场 | 批量添加视频、分析与剪辑，也可将多个视频的剪辑结果合并成片。 |
+| 继续编辑或分享 | 导出合并视频、每回合的独立视频，或可导入 Premiere 的剪辑文件。 |
+
+**视频留在自己的电脑里。** 桌面版无需登录，视频与分析记录保存在本机，不上传视频。安装完成后可以离线分析、预览和剪辑；从“历史剪辑”再次打开已分析的视频，可继续整理，无需重复分析。
 
 ## 下载与安装
 
-1. Windows x64 从 [TTcut Release](https://github.com/WeiyePlayer/TTcut/releases) 下载完整安装包。
-2. macOS 15+ Apple Silicon 从同一 [TTcut Release](https://github.com/WeiyePlayer/TTcut/releases) 下载 DMG（推荐）或 ZIP。当前 macOS 构建使用临时签名且未公证，首次打开若被拦截，请在“系统设置 > 隐私与安全性”中确认允许。
-3. Android 从 [TTcut-Mobile-Releases](https://github.com/WeiyePlayer/TTcut-Mobile-Releases/releases) 下载。
-4. Windows 完整安装包已包含分析模型、运行时和视频处理工具，安装后无需再下载或导入组件。
+| 设备 | 下载入口 | 选择哪个 |
+| --- | --- | --- |
+| Windows x64 | [下载桌面版](https://github.com/WeiyePlayer/TTcut/releases/latest) | 选择文件名以 `x64-Setup.exe` 结尾的完整安装包。 |
+| macOS 15 及以上 · Apple Silicon | [下载 Mac 版](https://github.com/WeiyePlayer/TTcut/releases/latest) | 推荐 DMG，打开后将 TTcut 拖入“应用程序”；也提供 ZIP。不支持 Intel Mac。 |
+| Android | [前往安卓下载页面](https://github.com/WeiyePlayer/TTcut-Mobile-Releases/releases) | 按发布页说明下载并安装 APK。 |
+| iPhone / iPad | [在 App Store 获取乒乓拍档](https://apps.apple.com/us/app/pingduo/id6818115664) | iOS / iPadOS 18 及以上，功能介绍见下方。 |
 
-## v1.3.12 更新
+桌面完整安装包已包含运行所需资源，安装后即可使用。版本更新内容请查看[发布说明](https://github.com/WeiyePlayer/TTcut/releases/latest)。
 
-- Windows 标定预览无法解码时自动回退到逐帧提取。
-- 提取支持显示旋转、HDR 预览色调映射及最新请求优先。
-- macOS 同步共享标定界面，继续沿用兼容视频预览。
+<details>
+<summary>macOS 首次打开提示</summary>
 
-详见 [v1.3.12 发布说明](docs/release-notes-v1.3.12.md)。
+当前 Mac 版尚未公证，首次打开可能被系统拦截。确认安装包来自本仓库后，可在“系统设置 → 隐私与安全性”中允许打开。具体安装提示以对应版本的发布说明为准。
 
-## 联系作者加微信 m2924931661
+</details>
 
-欢迎反馈使用问题、bug 反馈和新功能建议。
+## 三步完成一段剪辑
 
-## 使用方法
+1. **导入比赛。** 选择或拖入 MP4 / MOV 视频，使用自动标定；需要修正时，手动点选球桌四角。
+2. **选择回合。** 分析完成后，选择“所有回合”“精彩回合”或“自定义”。自定义模式可逐段预览并调整边界，也可添加比分牌。
+3. **导出成片。** 设置回合前后的保留时间，开始剪辑。完成后直接播放，或打开输出文件夹。
 
-### 1. 选择视频与标定球桌
+建议使用机位稳定、球桌完整可见的视频。自动识别结果可以手动修正；请保留原始视频，方便日后继续编辑。
 
-- 在“自动剪辑”中选择或拖入一个 `.mp4` 文件。
-- 默认使用自动标定；应用会抽取视频画面并自动识别球桌区域。
-- 需要人工调整时切换到手动标定，使用视频进度条选择清晰画面。
-- 按任意顺序点击球桌四角；标满四点后可拖动编号点修正位置。
-- 确认四点没有重合、越界，并形成足够大的凸四边形后，点击“开始分析”。
-- 标定或模式选择阶段可以使用标题栏左上角“返回”重新选择视频。
+## iPhone 与 iPad：乒乓拍档
 
-![球桌四点标定](docs/images/calibration.png)
+![尽管记录每一拍，其余交给乒乓拍档](docs/images/readme/ios-header-zh.png)
 
-### 2. 等待本地分析
+想在手机或平板上整理比赛，推荐使用 **乒乓拍档（PingDuo）**。从照片中选择视频，就能在设备上整理回合、回看比赛、制作集锦。
 
-分析页面显示真实处理进度。任务运行期间可以取消；关闭软件时会提示退出、最小化或继续任务。没有识别到有效回合时，可以重新标定或更换视频。
+<table>
+  <tr>
+    <td><img src="docs/images/readme/ios-library-zh.png" alt="乒乓拍档片库：管理比赛视频" width="260"></td>
+    <td><img src="docs/images/readme/ios-hero-zh.png" alt="乒乓拍档英雄页：滑动浏览回合" width="260"></td>
+    <td><img src="docs/images/readme/ios-basket-zh.png" alt="乒乓拍档集锦：调整回合顺序并导出" width="260"></td>
+  </tr>
+</table>
 
-### 3. 选择剪辑模式
+- **导入与识别：** 从照片选择比赛视频，在设备上分析；球追踪可标定球桌四角，动作识别无需标定。
+- **回合回看：** 在“英雄”中上下滑动浏览，收藏好球、排除不需要的回合，调整片段起止位置。
+- **集锦剪辑：** 将多个视频里的回合加入集锦、调整顺序、预览并导出，也可一键导出单个视频的全部或精彩回合。
+- **球友与时光机：** 记录球友的球拍配置和便签，关联比赛视频，按球友或日期重温比赛。
+- **本地保存：** 视频、识别结果和编辑记录保存在设备上，不上传这些资料。
 
-- **所有回合**：剪辑全部有效回合。
-- **精彩回合**：使用“落台判定”时按板数筛选，使用“连续运动”时按时长档位筛选。
-- **自定义**：进入独立时间轴逐项选择回合；每个片段均可预览并独立调整起止边界。还可手动新增或删除回合，并选择导出合并 MP4、独立 MP4 或 Premiere 可导入的 FCP7 XML。
+每台设备可完成 **5 次免费分析**，失败或取消不扣次数；需要更多分析时，可在应用内了解会员。价格与订阅信息以 App Store 购买页面为准；下载可用性以 Apple ID 所在地区为准。
 
-![选择剪辑模式](docs/images/cutting-modes.png)
+**[在 App Store 获取乒乓拍档 →](https://apps.apple.com/us/app/pingduo/id6818115664)**
 
-### 4. 设置剪辑边界并导出
+## 交流与反馈
 
-“所有回合”和“精彩回合”沿用“设置”中的回合前后保留时间；“自定义”模式可在独立时间轴中直接调整每个片段的起止边界，然后开始导出。自定义导出可以保留合并 MP4，也可以额外生成每个回合的独立 MP4 和 Premiere 可导入的 FCP7 XML。输出保存在原视频目录：
+遇到问题或有新功能建议，欢迎[提交反馈](https://github.com/WeiyePlayer/TTcut/issues)，也可以添加作者微信：**m2924931661**。反馈时附上系统、应用版本和操作步骤，有助于更快定位问题。
 
-- `match.mp4` 导出为 `match_ttcut.mp4`。
-- 名称已存在时依次使用 `match_ttcut_2.mp4`、`match_ttcut_3.mp4`，不会覆盖原文件或已有结果。
-- 导出完成后可直接播放成片，或使用“在文件夹中打开”定位文件。
+## 打赏支持
 
-### 5. 历史剪辑
+如果 TTcut 帮你省下了剪辑时间，欢迎通过爱发电支持作者，让这个小工具继续打磨。每一份支持，都是继续维护和改进的动力。谢谢！
 
-分析完成的视频会保存本地分析记录和首帧封面，包括未识别到有效回合的记录。源视频未移动且内容未变化时，从“历史剪辑”打开记录可以直接进入剪辑模式，无需重新分析。
+<p align="center"><a href="https://ifdian.net/a/weiye"><img src="docs/images/readme/support-afdian.svg" alt="在爱发电支持 TTcut" width="208" height="48"></a></p>
 
-### 6. 批量任务
-
-在“批量任务”中一次选择多个 MP4 视频。进入页面后，视频会按列表顺序先逐个自动标定；标定成功的项目进入等待，标定失败的项目封面中央显示“标定失败 / 手动标定”，点击后可复用四点标定页。手动完成后返回原队列并保留任务状态。点击“开始分析剪辑”只处理已就绪项目，待手动项目不会阻塞其他视频；输出保存到各源视频目录。
-
-## 剪辑逻辑
-
-- 相邻回合原始间隔小于 5 秒时合并为一个剪辑组；正好 5 秒或更长时分开。
-- 每组只应用一次设置中的回合前时间和回合后时间。
-- 每个剪辑组最后一个回合结束后额外保留 1 秒，再应用所选回合后时间；超过源视频结尾时直接在结尾结束。
-- 扩展后的片段重叠时再次合并，避免重复画面。
-
-## 本地分析
-
-完整安装包内置运行所需的球识别、球桌识别和视频处理资源。本地分析负责：
-
-- 自动或手动球桌标定与坐标映射。
-- 定位乒乓球，并按“连续运动”或“落台判定”整理有效回合。
-- 使用统一的球台区域、时间间隔和回合规则整理有效回合。
-- 根据本机环境选择 GPU 加速或 CPU 处理。
-
-运行资源随应用一次安装完成，并在打包、启动和任务执行前按固定大小与 SHA-256 校验；资源损坏时会明确提示重新安装。
-
-## 视频处理
-
-视频处理能力负责：
-
-- 验证 MP4 的旋转方向、时长、分辨率、帧率、音视频流和关键帧。
-- 根据回合边界生成剪辑片段并合并。
-- 满足安全切点条件时尝试无损复制，否则执行一次准确重编码。
-- 保留分辨率、方向、宽高比和色彩信息，并校验输出时长、音画同步和可播放性。
-
-视频处理工具随完整安装包提供，无需额外安装扩展。程序不会放大低分辨率视频。
-
-## 从源码运行
-
-要求 Windows x64、Node.js 22、npm 10。安装依赖并启动：
-
-```powershell
-npm install
-npm start
-```
-
-验证与构建：
-
-```powershell
-npm run typecheck
-npm test
-python -m pytest worker/tests -q
-npm run test:e2e
-npm run verify:release
-npm run make
-npm run make:official
-```
-
-`npm run make` 生成当前版本的本地未签名安装包和更新元数据；它不修改版本，也不上传 Release。`npm run make:official` 执行正式签名和发布校验。
-
-真实端到端测试所需的视频、模型权重和运行资源不随仓库分发，需要在测试机器上使用已验证的本地文件。125%、150%、200% 的布局用例用于当前机器上的自动化 DPI 回归检查，不构成跨 Windows 版本认证。系统、架构和运行资源兼容性由应用启动自检与任务前检查共同保证，详见 [Windows 兼容策略](docs/windows-compatibility.md)。
-
-## 已知限制
-
-- 单视频工作流一次处理一个 MP4 或 MOV；批量任务支持一次选择多个 MP4/MOV，并按“先标定、后处理”的串行队列运行，失败项目可手动恢复。
-- 板数是落点事件的代理值，不是真实击球计数；“连续运动”的精彩回合仍按时长档位筛选，自定义剪辑仅在新分析结果包含板数元数据时显示和筛选板数。
-- 不再做 Windows build / 系统版本硬拦截；程序仍以 Windows x64 为主。旧版 Windows、x86、ARM64 能否实际运行取决于本机环境与依赖，不保证可用。
-
-更多实现和发行资料位于 [`docs`](docs) 目录。
-
-## 打赏
-
-如果本程序对你有帮助，希望能得到你的打赏支持，感谢！
-
-爱发电：https://ifdian.net/a/weiye
+<p align="center"><a href="https://ifdian.net/a/weiye">爱发电 · weiye</a></p>
