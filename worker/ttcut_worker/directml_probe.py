@@ -160,3 +160,62 @@ def select_configuration(
     reason = "; ".join(failures)
     write_cache(path, {"provider": "cpu", "reason": reason})
     return {"provider": "cpu", "batch_size": 4, "reason": reason}
+
+
+MOBILENET_SMALL_BATCHES = (32, 16, 8, 4, 2, 1)
+MOBILENET_SMALL_CPU_BATCH = 16
+
+
+def select_mobilenet_small_configuration(model: str | Path, width: int, *, retain_session: bool = False) -> dict:
+    """Probe the fast-mode student for this video's fixed input width.
+
+    The cache file is keyed by the model hash, so these entries never mix
+    with BlurBall's. Each width has its own largest passing DirectML batch.
+    """
+    from .mobilenet_onnx import LoadedMobileNetSmall, INPUT_HEIGHT
+
+    model = Path(model)
+    path = cache_path(model)
+    cached = read_cache(path)
+    shape = f"{width}x{INPUT_HEIGHT}"
+    if cached.get("provider") == "cpu":
+        return {"provider": "cpu", "batch_size": MOBILENET_SMALL_CPU_BATCH,
+                "reason": str(cached.get("reason", "Cached DirectML failure"))}
+    batches = cached.get("shapes", {})
+    batches = batches if isinstance(batches, dict) else {}
+    candidates = MOBILENET_SMALL_BATCHES
+    if batches.get(shape) in MOBILENET_SMALL_BATCHES:
+        if not retain_session:
+            return {"provider": "directml", "batch_size": batches[shape], "reason": ""}
+        candidates = MOBILENET_SMALL_BATCHES[MOBILENET_SMALL_BATCHES.index(batches[shape]):]
+    failures = []
+    write_cache(path, {"provider": "cpu", "reason": "DirectML probe did not complete"})
+    for batch in candidates:
+        loaded = inputs = output = None
+        try:
+            loaded = LoadedMobileNetSmall(
+                create_session(model, "directml", input_shape=(batch, 3, INPUT_HEIGHT, width)), "directml", model, batch_size=batch,
+            )
+            sample = np.linspace(-2.0, 2.5, 3 * INPUT_HEIGHT * width, dtype=np.float32).reshape(1, 3, INPUT_HEIGHT, width)
+            inputs = np.repeat(sample, batch, axis=0)
+            for iteration in range(3):
+                if iteration:
+                    inputs = np.roll(inputs, 1, axis=-1)
+                output = loaded.run(inputs)
+                if output.shape != (batch, 3):
+                    raise DirectMLFallbackRequired(f"Unexpected MobileNetSmall output shape: {output.shape}", retry_smaller_batch=False)
+                output = None
+            write_cache(path, {"provider": "directml", "shapes": {**batches, shape: batch}})
+            print(f"DirectML MobileNetSmall probe passed: {shape}, batch={batch}, runs=3", file=sys.stderr)
+            return {"provider": "directml", "batch_size": batch, "reason": "; ".join(failures),
+                    **({"session": loaded.session} if retain_session else {})}
+        except (DirectMLFallbackRequired, MemoryError) as error:
+            failures.append(f"DirectML batch {batch}: {error}; cause={error.__cause__}")
+            print(failures[-1], file=sys.stderr)
+            if isinstance(error, DirectMLFallbackRequired) and not error.retry_smaller_batch:
+                break
+        finally:
+            del loaded, inputs, output
+    reason = "; ".join(failures)
+    write_cache(path, {"provider": "cpu", "reason": reason})
+    return {"provider": "cpu", "batch_size": MOBILENET_SMALL_CPU_BATCH, "reason": reason}

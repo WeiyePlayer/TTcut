@@ -22,6 +22,13 @@ if str(WORKER_ROOT) not in sys.path:
 from ttcut_worker.blurball_model import create_blurball  # noqa: E402
 from ttcut_worker.table_model import FixedTableModel  # noqa: E402
 
+SCRIPTS_ROOT = Path(__file__).resolve().parent
+if str(SCRIPTS_ROOT) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_ROOT))
+
+from mobilenet_small_model import CHECKPOINT_SHA256 as MOBILENET_SMALL_CHECKPOINT_SHA256  # noqa: E402
+from mobilenet_small_model import load_student  # noqa: E402
+
 
 OPSET = 20
 RTOL = 1e-4
@@ -29,6 +36,13 @@ ATOL = 1e-5
 TABLE_MAX_ABS = 1.1e-4
 BLURBALL_SHAPES = ((1, 9, 160, 280), (4, 9, 176, 312), (16, 9, 160, 280))
 TABLE_SHAPE = (1, 3, 896, 1600)
+MOBILENET_SMALL_SHAPES = (
+    (1, 3, 256, 144), (4, 3, 256, 256), (8, 3, 256, 341),
+    (16, 3, 256, 455), (32, 3, 256, 455), (4, 3, 256, 597),
+)
+MOBILENET_SMALL_PROBABILITY_MAX_ABS = 1e-5
+POLICY_FILENAME = "rally_decoder_v5_merged75v_ema_6fps.json"
+POLICY_SHA256 = "1296809b240496f31e4df6e7c1a12ae3dfc44a6330f48c5ab9471f828a92cf5f"
 
 
 class BlurBallScaleZero(nn.Module):
@@ -146,6 +160,44 @@ def compare_table(model: nn.Module, onnx_path: Path) -> None:
             raise AssertionError(f"Peak candidate mismatch for {onnx_path.name} with shape {shape}")
 
 
+def softmax(values: np.ndarray) -> np.ndarray:
+    shifted = values - values.max(axis=1, keepdims=True)
+    exponent = np.exp(shifted)
+    return exponent / exponent.sum(axis=1, keepdims=True)
+
+
+def compare_mobilenet_small(model: nn.Module, onnx_path: Path) -> None:
+    graph = onnx.load(onnx_path)
+    operations = {node.op_type for node in graph.graph.node}
+    # AdaptiveAvgPool2d(1) must stay a global reduction (GlobalAveragePool or
+    # ReduceMean, depending on the exporter), never a width-specific kernel.
+    if "AveragePool" in operations or not operations & {"GlobalAveragePool", "ReduceMean"}:
+        raise AssertionError("MobileNetSmall pooling must stay global for dynamic widths.")
+    session = inference_session(onnx_path)
+    generator = torch.Generator(device="cpu").manual_seed(20261214)
+    for shape in MOBILENET_SMALL_SHAPES:
+        sample = torch.randn(shape, generator=generator, dtype=torch.float32)
+        with torch.inference_mode():
+            expected = model(sample).detach().cpu().numpy()
+        actual = session.run(["logits"], {"input": sample.numpy()})[0]
+        np.testing.assert_allclose(actual, expected, rtol=RTOL, atol=ATOL)
+        probability_error = float(np.max(np.abs(softmax(actual) - softmax(expected))))
+        if probability_error > MOBILENET_SMALL_PROBABILITY_MAX_ABS:
+            raise AssertionError(f"MobileNetSmall probabilities exceed max-abs gate for {shape}: {probability_error}")
+        if not np.array_equal(actual.argmax(axis=1), expected.argmax(axis=1)):
+            raise AssertionError(f"MobileNetSmall top-1 mismatch for shape {shape}")
+
+
+def verified_policy(path: Path) -> dict:
+    content = path.read_bytes()
+    if hashlib.sha256(content).hexdigest() != POLICY_SHA256:
+        raise RuntimeError(f"Fast-mode rally policy SHA-256 mismatch: {path}")
+    policy = json.loads(content.decode("utf-8"))
+    if policy.get("checkpoint_sha256") != MOBILENET_SMALL_CHECKPOINT_SHA256:
+        raise RuntimeError("Fast-mode rally policy is bound to a different checkpoint.")
+    return policy
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Export TTcut production models to verified ONNX files.")
     parser.add_argument("--models", type=Path, default=ROOT / "resources" / "models")
@@ -176,8 +228,21 @@ def main() -> int:
     export_model(table, torch.zeros(TABLE_SHAPE, dtype=torch.float32), table_output, None)
     compare_table(table, table_output)
 
+    mobilenet_source = models / "student_last.pt"
+    policy_path = models / POLICY_FILENAME
+    policy = verified_policy(policy_path)
+    mobilenet = load_student(mobilenet_source)
+    mobilenet_output = models / "mobilenet_small.onnx"
+    export_model(
+        mobilenet,
+        torch.zeros(MOBILENET_SMALL_SHAPES[3], dtype=torch.float32),
+        mobilenet_output,
+        {"input": {0: "batch", 3: "width"}, "logits": {0: "batch"}},
+    )
+    compare_mobilenet_small(mobilenet, mobilenet_output)
+
     manifest = {
-        "schema_version": 2,
+        "schema_version": 3,
         "opset": OPSET,
         "exporter": {
             "python": platform.python_version(),
@@ -206,6 +271,27 @@ def main() -> int:
                 "source_sha256": sha256(blurball_source),
                 "input": {"name": "input", "shape": ["batch", 9, "height", "width"], "dtype": "float32"},
                 "output": {"name": "logits", "shape": ["batch", 3, "height", "width"], "dtype": "float32"},
+            },
+            {
+                "model_id": "mobilenet_small_rally",
+                "identifier": "student_last",
+                "filename": mobilenet_output.name,
+                "size_bytes": mobilenet_output.stat().st_size,
+                "sha256": sha256(mobilenet_output),
+                "source_filename": mobilenet_source.name,
+                "source_sha256": sha256(mobilenet_source),
+                "input": {"name": "input", "shape": ["batch", 3, 256, "width"], "dtype": "float32"},
+                "output": {"name": "logits", "shape": ["batch", 3], "dtype": "float32"},
+            },
+        ],
+        "policies": [
+            {
+                "policy_id": "rally_decoder_v5",
+                "model_id": policy["model_id"],
+                "filename": policy_path.name,
+                "size_bytes": policy_path.stat().st_size,
+                "sha256": sha256(policy_path),
+                "bound_checkpoint_sha256": policy["checkpoint_sha256"],
             },
         ],
     }

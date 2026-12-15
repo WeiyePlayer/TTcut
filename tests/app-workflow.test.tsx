@@ -20,6 +20,7 @@ const bootstrap: BootstrapData = {
     pre_roll_seconds: 2.5,
     post_roll_seconds: 1,
     normalize_variable_frame_rate: false,
+    analysis_mode: 'standard',
   },
   components: {
     analysis: {
@@ -377,6 +378,30 @@ describe('App workflow notices and multi-task entry', () => {
     expect(within(screen.getByRole('radiogroup', { name: '回合后时间' })).getByRole('radio', { name: '短' })).toBeChecked();
   });
 
+  it('offers the processing mode and analyzes a fast video without table calibration', async () => {
+    const selected = { path: 'C:\\video\\fast.mp4', name: 'fast.mp4', size: 100, mediaUrl: 'ttcut-media://fast' };
+    selectVideos.mockResolvedValue([selected]);
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole('button', { name: '设置' }));
+    const group = screen.getByRole('radiogroup', { name: '处理模式' });
+    expect(within(group).getByRole('radio', { name: '标准' })).toBeChecked();
+    fireEvent.click(within(group).getByRole('radio', { name: '快速' }));
+    await waitFor(() => expect(window.ttcut.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ analysis_mode: 'fast' })));
+    await waitFor(() => expect(within(group).getByRole('radio', { name: '快速' })).toBeChecked());
+
+    fireEvent.click(screen.getByRole('button', { name: '自动剪辑' }));
+    fireEvent.click(await screen.findByRole('button', { name: '选择或将文件拖到这里' }));
+    await waitFor(() => expect(window.ttcut.startAnalysis).toHaveBeenCalledWith(expect.objectContaining({
+      videoPath: selected.path, calibrationChoice: { method: 'none' }, analysisMode: 'fast',
+    })));
+    expect(window.ttcut.startAutoCalibration).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: '开始分析' })).toBeNull();
+
+    act(() => taskListener?.({ type: 'error', taskId: 'analysis-task-1', code: 'ANALYSIS_CANCELLED', message: 'cancelled' }));
+    expect(await screen.findByRole('button', { name: '选择或将文件拖到这里' })).toBeVisible();
+  });
+
   it('hides the temporary BlurBall threshold controls and uses session defaults', async () => {
     const selected = {
       path: 'C:\\video\\threshold.mp4', name: 'threshold.mp4', size: 100, mediaUrl: 'ttcut-media://threshold',
@@ -398,7 +423,8 @@ describe('App workflow notices and multi-task entry', () => {
       videoPath: selected.path,
       normalizeVariableFrameRate: false,
     })));
-    for (const key of ['analysisMode', 'rallyRecognitionMethod', 'blurballConfidenceThreshold', 'blurballStage1ConfidenceThreshold', 'blurballStage2ConfidenceThreshold']) {
+    expect(vi.mocked(window.ttcut.startAnalysis).mock.calls[0]?.[0]).toMatchObject({ analysisMode: 'standard' });
+    for (const key of ['rallyRecognitionMethod', 'blurballConfidenceThreshold', 'blurballStage1ConfidenceThreshold', 'blurballStage2ConfidenceThreshold']) {
       expect(vi.mocked(window.ttcut.startAnalysis).mock.calls[0]?.[0]).not.toHaveProperty(key);
     }
   });

@@ -1,21 +1,27 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 const state = vi.hoisted(() => ({ root: '' }));
+const POLICY = 'rally_decoder_v5_merged75v_ema_6fps.json';
 vi.mock('electron', () => ({ app: { isPackaged: false, getAppPath: () => state.root } }));
 let runtime: typeof import('../src/main/macos/runtime');
 let manifest: { schema_version: number; architecture: string; minimum_os: string; files: { path: string; bytes: number; sha256: string }[] };
 beforeEach(async () => {
   vi.resetModules(); state.root = await mkdtemp(path.join(tmpdir(),'ttcut-runtime-test-'));
-  const required = ['bin/TTcutWorker','bin/TTcutMediaWorker','bin/ffmpeg','bin/ffprobe','Models/BlurBall.mlmodelc/weights/weight.bin','Models/Table.mlmodelc/weights/weight.bin'];
+  const required = ['bin/TTcutWorker','bin/TTcutMediaWorker','bin/ffmpeg','bin/ffprobe','Models/BlurBall.mlmodelc/weights/weight.bin','Models/Table.mlmodelc/weights/weight.bin','Models/MobileNetSmall.mlmodelc/weights/weight.bin'];
   manifest = { schema_version: 1, architecture: 'arm64', minimum_os: '15.0', files: [] };
   for (const name of required) {
     const file = path.join(state.root,'.runtime/macos',name);await mkdir(path.dirname(file),{recursive:true});await writeFile(file,'fixture',{mode:0o755});
     manifest.files.push({ path:name, bytes:7, sha256:createHash('sha256').update('fixture').digest('hex') });
   }
+  // The real decoder policy: the runtime only accepts the bytes bound to the fast checkpoint.
+  const policy = await readFile(path.resolve('resources/models', POLICY));
+  await mkdir(path.join(state.root,'.runtime/macos/Policies'),{recursive:true});
+  await writeFile(path.join(state.root,'.runtime/macos/Policies',POLICY),policy);
+  manifest.files.push({ path:`Policies/${POLICY}`, bytes:policy.length, sha256:createHash('sha256').update(policy).digest('hex') });
   runtime = await import('../src/main/macos/runtime');
 });
 afterEach(async () => { await rm(state.root,{recursive:true,force:true}); });
@@ -31,4 +37,14 @@ it('rejects incomplete and path-escaping manifests',async()=>{
 });
 it('rejects a missing executable before launching work',async()=>{
   await saveManifest();await rm(path.join(state.root,'.runtime/macos/bin/ffprobe'));expect((await runtime.inspectMacComponents()).media.available).toBe(false);
+});
+it('rejects a decoder policy that is not bound to the fast-mode checkpoint',async()=>{
+  const entry=manifest.files.find((file)=>file.path.startsWith('Policies/'))!;
+  await writeFile(path.join(state.root,'.runtime/macos',entry.path),'fixture');
+  Object.assign(entry,{bytes:7,sha256:createHash('sha256').update('fixture').digest('hex')});
+  await saveManifest();await expect(runtime.verifyMacRuntime()).rejects.toThrow('BUNDLED_RUNTIME_MANIFEST_INVALID');
+});
+it('reports verified digests for fast-mode provenance',async()=>{
+  await saveManifest();
+  await expect(runtime.macRuntimeFileSha256(runtime.MAC_FAST_MODEL_WEIGHTS)).resolves.toBe(createHash('sha256').update('fixture').digest('hex'));
 });

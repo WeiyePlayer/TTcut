@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +13,9 @@ vi.mock('../src/main/processes', async (original) => ({
 }));
 import { inspectComponentPaths, type ComponentPaths } from '../src/main/components';
 import { ProcessExecutionError } from '../src/main/processes';
+import { MOBILENET_SMALL } from '../src/shared/contracts';
+
+const POLICY = 'rally_decoder_v5_merged75v_ema_6fps.json';
 
 let paths: ComponentPaths;
 beforeEach(async () => {
@@ -20,15 +23,27 @@ beforeEach(async () => {
   const modelRoot = path.join(mock.root, 'resources', 'models');
   await mkdir(modelRoot, { recursive: true });
   const bytes = Buffer.from('test model');
-  const models = ['blurball_best.onnx', 'table_analyze.onnx'].map((filename) => ({
+  const models = ['blurball_best.onnx', 'table_analyze.onnx', 'mobilenet_small.onnx'].map((filename) => ({
     filename, size_bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
+    ...(filename === 'mobilenet_small.onnx' ? { source_sha256: MOBILENET_SMALL.checkpoint_sha256 } : {}),
   }));
   for (const { filename } of models) await writeFile(path.join(modelRoot, filename), bytes);
-  await writeFile(path.join(mock.root, 'resources', 'model-manifest.json'), JSON.stringify({ schema_version: 2, opset: 20, models }));
+  const policySource = path.resolve('resources', 'models', POLICY);
+  await copyFile(policySource, path.join(modelRoot, POLICY));
+  const policy = await readFile(policySource);
+  await writeFile(path.join(mock.root, 'resources', 'model-manifest.json'), JSON.stringify({
+    schema_version: 3, opset: 20, models,
+    policies: [{
+      filename: POLICY, size_bytes: policy.length, sha256: createHash('sha256').update(policy).digest('hex'),
+      bound_checkpoint_sha256: MOBILENET_SMALL.checkpoint_sha256,
+    }],
+  }));
   paths = {
     python: path.join(mock.root, 'python.exe'), runtimeVariant: 'bundled', worker: path.join(mock.root, 'worker'),
     blurballWeights: path.join(modelRoot, 'blurball_best.onnx'), tracknetWeights: null,
     tableAnalyzeWeights: path.join(modelRoot, 'table_analyze.onnx'),
+    mobilenetSmallWeights: path.join(modelRoot, 'mobilenet_small.onnx'),
+    mobilenetSmallPolicy: path.join(modelRoot, POLICY),
     ffmpeg: 'ffmpeg.exe', ffprobe: 'ffprobe.exe', mediaEncoder: 'libx264',
   };
   mock.log.mockReset().mockResolvedValue(undefined);

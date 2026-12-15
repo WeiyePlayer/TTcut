@@ -46,6 +46,8 @@ def session_options(provider: str, input_shape: tuple[int, int, int, int] | None
         options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
         if input_shape is not None:
             for name, value in zip(("batch", "height", "width"), (input_shape[0], *input_shape[2:])):
+                # MobileNetSmall has a fixed height and no "height" parameter;
+                # an override for an absent dimension name is ignored by ORT.
                 options.add_free_dimension_override_by_name(name, value)
     return options
 

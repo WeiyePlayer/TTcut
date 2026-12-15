@@ -256,6 +256,8 @@ public struct AnalysisRequest: Codable, Sendable {
   public var hardwareDecode: Bool?
   public var rallyRecognitionMethod: RallyRecognitionMethod?
   public var modelsDirectory: String
+  /// Root of the staged runtime; fast mode reads its decoder policy from `Policies`.
+  public var runtimeDirectory: String?
   public init(taskID: String, operation: String, video: VideoInfo, modelsDirectory: String) {
     self.taskID = taskID
     self.operation = operation
@@ -278,9 +280,35 @@ public struct WorkerEvent: Codable, Sendable {
   public var rallyTimebaseVersion: Int?
   public var observedPauses: [ObservedPause]?
   public var tableSamples: [TableSample]?
+  public var smallSegments: [SmallPhase]?
+  public var smallRallies: [SmallRally]?
+  public var smallModel: SmallModelInfo?
   public var error: TTError?
   public init(type: String, taskID: String) {
     self.type = type
     self.taskID = taskID
+  }
+}
+
+/// Fast-mode inference facts the Electron main process records as provenance.
+public struct SmallModelInfo: Codable, Equatable, Sendable {
+  public var computeUnits: String
+  public var precision: String
+  public var batchSize: Int
+  public var samplingFrameCount: Int
+  public var inputWidth: Int
+  public var inputHeight: Int
+  public var osVersion: String
+  public init(
+    computeUnits: String, precision: String, batchSize: Int, samplingFrameCount: Int, inputWidth: Int,
+    inputHeight: Int, osVersion: String
+  ) {
+    self.computeUnits = computeUnits
+    self.precision = precision
+    self.batchSize = batchSize
+    self.samplingFrameCount = samplingFrameCount
+    self.inputWidth = inputWidth
+    self.inputHeight = inputHeight
+    self.osVersion = osVersion
   }
 }

@@ -4,12 +4,15 @@ import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { app } from 'electron';
-import type { ComponentStatus } from '../../shared/contracts';
+import { MOBILENET_SMALL, type ComponentStatus } from '../../shared/contracts';
 
 export function macRuntimeRoot(): string {
   return app.isPackaged ? path.join(process.resourcesPath, 'runtime') : path.join(app.getAppPath(), '.runtime', 'macos');
 }
 let verified: Promise<void> | undefined;
+let verifiedDigests = new Map<string, string>();
+export const MAC_FAST_MODEL_WEIGHTS = 'Models/MobileNetSmall.mlmodelc/weights/weight.bin';
+const FAST_POLICY = `Policies/${MOBILENET_SMALL.policy_filename}`;
 const manifestSchema = z.object({
   schema_version: z.literal(1), architecture: z.literal('arm64'), minimum_os: z.literal('15.0'),
   files: z.array(z.object({ path: z.string().min(1), bytes: z.number().int().nonnegative(), sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict()).min(1),
@@ -21,16 +24,27 @@ export function verifyMacRuntime(): Promise<void> {
     const manifest = manifestSchema.parse(JSON.parse(await readFile(path.join(root, 'manifest.json'), 'utf8')));
     const listed = new Set(manifest.files.map((file) => file.path));
     const required = ['bin/TTcutWorker', 'bin/TTcutMediaWorker', 'bin/ffmpeg', 'bin/ffprobe',
-      'Models/BlurBall.mlmodelc/weights/weight.bin', 'Models/Table.mlmodelc/weights/weight.bin'];
+      'Models/BlurBall.mlmodelc/weights/weight.bin', 'Models/Table.mlmodelc/weights/weight.bin',
+      MAC_FAST_MODEL_WEIGHTS, FAST_POLICY];
     if (listed.size !== manifest.files.length || required.some((file) => !listed.has(file))) throw new Error('BUNDLED_RUNTIME_MANIFEST_INVALID');
+    // The decoder policy is bound to the fast-mode checkpoint; never accept another one.
+    if (manifest.files.find((file) => file.path === FAST_POLICY)?.sha256 !== MOBILENET_SMALL.config_sha256) throw new Error('BUNDLED_RUNTIME_MANIFEST_INVALID');
     for (const file of manifest.files) {
       const full = path.resolve(root, file.path);
       if (!full.startsWith(`${root}${path.sep}`)) throw new Error('BUNDLED_RUNTIME_MANIFEST_INVALID');
       const bytes = await readFile(full);
       if (bytes.length !== file.bytes || createHash('sha256').update(bytes).digest('hex') !== file.sha256) throw new Error(`BUNDLED_RESOURCE_CORRUPT: ${file.path}`);
     }
+    verifiedDigests = new Map(manifest.files.map((file) => [file.path, file.sha256]));
   })().catch((error) => { verified = undefined; throw Object.assign(error, { code: 'BUNDLED_COMPONENT_MISSING' }); });
   return verified;
+}
+/** SHA-256 of a verified runtime file, for analysis provenance. */
+export async function macRuntimeFileSha256(relativePath: string): Promise<string> {
+  await verifyMacRuntime();
+  const digest = verifiedDigests.get(relativePath);
+  if (!digest) throw Object.assign(new Error(`BUNDLED_RESOURCE_CORRUPT: ${relativePath}`), { code: 'BUNDLED_COMPONENT_MISSING' });
+  return digest;
 }
 export async function inspectMacComponents(): Promise<ComponentStatus> {
   const error = await verifyMacRuntime().then(() => null, (error: Error) => error.message);

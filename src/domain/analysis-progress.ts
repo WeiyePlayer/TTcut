@@ -59,6 +59,21 @@ const NORMALIZED_AUTOMATIC_ANALYSIS_RANGES: Record<string, readonly [number, num
   postprocess: [100, 100],
 };
 
+// Fast analysis has no table stage; Main reports CFR normalization as 0-25%.
+const FAST_ANALYSIS_RANGES: Record<string, readonly [number, number]> = {
+  probe: [0, 0],
+  load_model: [0, 5],
+  analysis: [5, 95],
+  postprocess: [95, 100],
+};
+
+const NORMALIZED_FAST_ANALYSIS_RANGES: Record<string, readonly [number, number]> = {
+  probe: [25, 25],
+  load_model: [25, 27],
+  analysis: [27, 95],
+  postprocess: [95, 100],
+};
+
 const CALIBRATION_RANGES: Record<string, readonly [number, number]> = {
   table_sampling: [0, 40],
   table_model: [40, 60],
@@ -78,13 +93,16 @@ function mapProgress(
 export function overallAnalysisProgress(
   stage: string,
   percent: number,
-  calibrationMethod: 'manual' | 'automatic' | 'precalibrated' = 'manual',
+  calibrationMethod: 'manual' | 'automatic' | 'precalibrated' | 'none' = 'manual',
   analysisMode: 'full' | 'two_stage' = 'full',
   processingMode: 'source' | 'normalized' = 'source',
 ): number {
   const effectiveStage = stage === 'provider_fallback'
     ? (analysisMode === 'two_stage' ? 'candidate_analysis' : 'analysis')
     : stage;
+  if (calibrationMethod === 'none') {
+    return mapProgress(processingMode === 'normalized' ? NORMALIZED_FAST_ANALYSIS_RANGES : FAST_ANALYSIS_RANGES, effectiveStage, percent);
+  }
   const ranges = processingMode === 'normalized'
     ? (calibrationMethod === 'automatic'
       ? NORMALIZED_AUTOMATIC_ANALYSIS_RANGES

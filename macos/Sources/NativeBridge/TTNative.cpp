@@ -1,6 +1,7 @@
 #include "TTNative.h"
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
+#include <opencv2/imgcodecs.hpp>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -34,8 +35,9 @@ struct TTReader {
     AVFrame *mapped = nullptr;
     AVFilterGraph *graph = nullptr;
     AVFilterContext *input = nullptr, *output = nullptr;
-    int stream = -1, rotation = 0, hdr = 0;
-    bool eof = false;
+    int stream = -1, rotation = 0, hdr = 0, sampleFps = 0;
+    bool eof = false, flushed = false;
+    int64_t lastPts = AV_NOPTS_VALUE, lastDuration = 0;
     int64_t index = 0;
     double fps = 30, start = 0;
     cv::Mat pixels;
@@ -79,8 +81,15 @@ TTReader *tt_reader_open(const char *path, int rotation, int hdr, double fps, in
     r->start = stream->start_time == AV_NOPTS_VALUE ? 0 : stream->start_time * av_q2d(stream->time_base);
     return r.release();
 }
+TTReader *tt_reader_open_sampled(const char *path, int rotation, int hdr, double fps, int sampleFps) {
+    if (sampleFps <= 0) { fail("invalid sampling rate"); return nullptr; }
+    TTReader *r = tt_reader_open(path, rotation, hdr, fps, 0);
+    if (r) r->sampleFps = sampleFps;
+    return r;
+}
 static int createGraph(TTReader *r) {
-    r->graph = avfilter_graph_alloc(); r->graph->nb_threads = 2;
+    // Fast sampling pins one thread: sliced filters change HDR pixels with the thread count.
+    r->graph = avfilter_graph_alloc(); r->graph->nb_threads = r->sampleFps ? 1 : 2;
     auto timebase = r->format->streams[r->stream]->time_base;
     std::string args = "video_size=" + std::to_string(r->frame->width) + "x" + std::to_string(r->frame->height)
         + ":pix_fmt=" + std::to_string(r->frame->format) + ":time_base=" + std::to_string(timebase.num) + "/" + std::to_string(timebase.den)
@@ -95,18 +104,100 @@ static int createGraph(TTReader *r) {
     code = avfilter_graph_create_filter(&r->output, avfilter_get_by_name("buffersink"), "output", nullptr, nullptr, r->graph);
     if (code < 0) return fail("create decoder filter output", code);
     // Tone mapping is confined to analysis/display pixels. Exports always read the original precision media.
-    const char *chain = r->hdr ? "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=full,format=bgr24" : "format=bgr24";
+    const char *tonemap = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=full";
+    std::string chain = r->hdr ? std::string(tonemap) + ",format=bgr24" : "format=bgr24";
+    if (r->sampleFps) {
+        // Mirrors worker/ttcut_worker/mobilenet_sampling.py so both platforms sample the same frames.
+        // Like FFmpeg's autorotate, turn the coded frame upright before any colour conversion.
+        const bool quarter = r->rotation == 90 || r->rotation == 270;
+        const std::string upright = r->rotation == 90 ? "transpose=clock," : r->rotation == 180 ? "hflip,vflip,"
+            : r->rotation == 270 ? "transpose=cclock," : "";
+        const int width = quarter ? r->frame->height : r->frame->width, height = quarter ? r->frame->width : r->frame->height;
+        chain = upright + "setpts=PTS-STARTPTS,fps=" + std::to_string(r->sampleFps) + (r->hdr ? std::string(",") + tonemap : "")
+            + ",scale=" + std::to_string(width) + ":" + std::to_string(height) + ":flags=area,format=bgr24";
+    }
     AVFilterInOut *inputs = avfilter_inout_alloc(), *outputs = avfilter_inout_alloc();
     outputs->name = av_strdup("in"); outputs->filter_ctx = r->input; outputs->pad_idx = 0;
     inputs->name = av_strdup("out"); inputs->filter_ctx = r->output; inputs->pad_idx = 0;
-    code = avfilter_graph_parse_ptr(r->graph, chain, &inputs, &outputs, nullptr);
+    code = avfilter_graph_parse_ptr(r->graph, chain.c_str(), &inputs, &outputs, nullptr);
     avfilter_inout_free(&inputs); avfilter_inout_free(&outputs);
     if (code < 0) return fail("parse decoder filter", code);
     code = avfilter_graph_config(r->graph, nullptr);
     return code < 0 ? fail("configure decoder filter", code) : 0;
 }
+static int emitFrame(TTReader *r, TTFrame *out, double timestamp) {
+    cv::Mat raw(r->filtered->height, r->filtered->width, CV_8UC3, r->filtered->data[0], r->filtered->linesize[0]);
+    if (r->sampleFps) raw.copyTo(r->pixels);  // already upright
+    else if (r->rotation == 90) cv::rotate(raw, r->pixels, cv::ROTATE_90_CLOCKWISE);
+    else if (r->rotation == 180) cv::rotate(raw, r->pixels, cv::ROTATE_180);
+    else if (r->rotation == 270) cv::rotate(raw, r->pixels, cv::ROTATE_90_COUNTERCLOCKWISE);
+    else raw.copyTo(r->pixels);
+    av_frame_unref(r->filtered);
+    *out = {r->pixels.data, r->pixels.cols, r->pixels.rows, (int)r->pixels.step, r->index++, std::max(0.0, timestamp)};
+    return 1;
+}
+/* Decodes the next frame into r->frame: 1 frame, 0 end of stream, -1 error. */
+static int decodeFrame(TTReader *r) {
+    while (true) {
+        int code = avcodec_receive_frame(r->codec, r->frame);
+        if (code == AVERROR_EOF) return 0;
+        if (code >= 0) return 1;
+        if (code != AVERROR(EAGAIN)) return fail("receive frame", code);
+        if (r->eof) return fail("decoder stopped before EOF");
+        while ((code = av_read_frame(r->format, r->packet)) >= 0) {
+            if (r->packet->stream_index == r->stream) break;
+            av_packet_unref(r->packet);
+        }
+        if (code == AVERROR_EOF) {
+            r->eof = true;
+            code = avcodec_send_packet(r->codec, nullptr);
+        } else {
+            if (code < 0) return fail("read packet", code);
+            code = avcodec_send_packet(r->codec, r->packet);
+            av_packet_unref(r->packet);
+        }
+        if (code < 0) return fail("decode packet", code);
+    }
+}
+static int nextSampled(TTReader *r, TTFrame *out) {
+    while (true) {
+        if (r->graph) {
+            int code = av_buffersink_get_frame(r->output, r->filtered);
+            if (code >= 0) {
+                // Sample n of the 1/fps grid, the same timestamp the Python worker assigns.
+                return emitFrame(r, out, r->index / (double)r->sampleFps);
+            }
+            if (code == AVERROR_EOF) return 0;
+            if (code != AVERROR(EAGAIN)) return fail("convert frame output", code);
+        }
+        if (r->flushed) return fail("sampling filter stopped before EOF");
+        int status = decodeFrame(r);
+        if (status < 0) return -1;
+        if (status == 0) {
+            if (!r->graph) return 0;
+            // Like the FFmpeg CLI, close the input at the end of the last frame.
+            int64_t end = r->lastPts == AV_NOPTS_VALUE ? AV_NOPTS_VALUE : r->lastPts + r->lastDuration;
+            int code = av_buffersrc_close(r->input, end, AV_BUFFERSRC_FLAG_PUSH);
+            if (code < 0) return fail("flush sampling filter", code);
+            r->flushed = true;
+            continue;
+        }
+        if (!r->graph && createGraph(r) < 0) return -1;
+        r->frame->pts = r->frame->best_effort_timestamp;
+        if (r->frame->pts != AV_NOPTS_VALUE) {
+            r->lastPts = r->frame->pts;
+            r->lastDuration = r->frame->duration;
+        }
+        int code = av_buffersrc_add_frame_flags(r->input, r->frame, 0);
+        av_frame_unref(r->frame);
+        if (code < 0) return fail("convert frame input", code);
+    }
+}
 int tt_reader_next(TTReader *r, TTFrame *out) {
     if (!r || !out) return fail("invalid decoder");
+    if (r->sampleFps) {
+        try { return nextSampled(r, out); } catch (const std::exception &e) { return fail(e.what()); }
+    }
     try {
         while (true) {
             int code = avcodec_receive_frame(r->codec, r->frame);
@@ -189,6 +280,19 @@ int tt_prepare_blurball(const TTFrame *f, int x, int y, int w, int h, int mw, in
         cv::Mat frame(f->height, f->width, CV_8UC3, const_cast<uint8_t *>(f->bytes), f->stride), warped;
         cv::warpAffine(frame(cv::Rect(x,y,w,h)), warped, affine(w,h,mw,mh), cv::Size(mw,mh), cv::INTER_LINEAR);
         normalize(warped, out); return 0;
+    } catch (const std::exception &e) { return fail(e.what()); }
+}
+int tt_prepare_mobilenet_small(const TTFrame *f, int width, float *out) {
+    if (!f || !out || width <= 0) return fail("invalid fast-mode frame");
+    try {
+        cv::Mat frame(f->height, f->width, CV_8UC3, const_cast<uint8_t *>(f->bytes), f->stride), resized, decoded, rgb;
+        cv::resize(frame, resized, cv::Size(width, 256), 0, 0, cv::INTER_AREA);
+        std::vector<uchar> encoded;
+        if (!cv::imencode(".jpg", resized, encoded, {cv::IMWRITE_JPEG_QUALITY, 95})) return fail("fast-mode JPEG encoding");
+        decoded = cv::imdecode(encoded, cv::IMREAD_COLOR);
+        if (decoded.cols != width || decoded.rows != 256 || decoded.type() != CV_8UC3) return fail("fast-mode JPEG decoding");
+        cv::cvtColor(decoded, rgb, cv::COLOR_BGR2RGB);
+        normalize(rgb, out); return 0;
     } catch (const std::exception &e) { return fail(e.what()); }
 }
 int tt_prepare_table(const TTFrame *f, float *out) {

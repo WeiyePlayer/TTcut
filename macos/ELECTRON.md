@@ -11,7 +11,14 @@ macos/.venv/bin/python macos/scripts/convert_models.py BlurBall
 xcrun coremlcompiler compile macos/Resources/Models/BlurBall.mlpackage macos/Resources/Models/compiled
 ```
 
-Staging rejects a compiled BlurBall model without FP16 computation. Conversion uses a separate FP16 tensor tolerance (`atol=0.005`, `rtol=0.01`); it is a numerical screening check, not a guarantee of unchanged rally boundaries. Table retains its FP32 tolerance.
+Fast processing mode uses MobileNetSmall, an FP32 CPU conversion of `resources/models/student_last.pt` (FP16 changed rally boundaries on real videos), plus the v5 decoder policy JSON:
+
+```sh
+macos/.venv/bin/python macos/scripts/convert_models.py MobileNetSmall
+xcrun coremlcompiler compile macos/Resources/Models/MobileNetSmall.mlpackage macos/Resources/Models/compiled
+```
+
+Staging rejects a compiled BlurBall model without FP16 computation, and a MobileNetSmall model that is FP16 or bound to another checkpoint. Conversion uses a separate FP16 tensor tolerance (`atol=0.005`, `rtol=0.01`); it is a numerical screening check, not a guarantee of unchanged rally boundaries. Table retains its FP32 tolerance.
 
 ```sh
 npm run build:native:mac
