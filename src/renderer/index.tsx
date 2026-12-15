@@ -8,8 +8,7 @@ import './styles.css';
 
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    {/* Phone transfer is wired on macOS; Windows waits for its WPD helper. */}
-    <AndroidTransferProvider enabled={window.ttcut.platform === 'darwin'}>
+    <AndroidTransferProvider enabled={window.ttcut.platform === 'darwin' || window.ttcut.platform === 'win32'}>
       <App />
     </AndroidTransferProvider>
   </React.StrictMode>,

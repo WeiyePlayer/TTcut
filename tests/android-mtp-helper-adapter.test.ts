@@ -1,20 +1,36 @@
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+// @vitest-environment node
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MtpHelperAdapter } from '../src/main/android-transfer/mtp-helper-adapter';
 
-/** Speaks the helper's JSON-lines protocol: "get" stalls after one progress line until SIGUSR1. */
+// Launch the fixture with Node explicitly. Windows cannot execute a shebang.
+vi.mock('node:child_process', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:child_process')>();
+  return {
+    ...original,
+    spawn(file: string, args: string[], options: import('node:child_process').SpawnOptions) {
+      return file.endsWith('helper.cjs')
+        ? original.spawn(process.execPath, [file, ...args], options)
+        : original.spawn(file, args, options);
+    },
+  };
+});
+
+/** "get" stalls after one progress line until a Windows cancel command or Unix signal. */
 const FAKE_HELPER = `
 const readline = require('node:readline');
 let current = null;
 const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n');
-process.on('SIGUSR1', () => {
+function cancel() {
   if (current !== null) { send({ id: current, ok: false, code: 'ANDROID_TRANSFER_CANCELLED', message: 'cancelled' }); current = null; }
-});
+}
+if (process.platform !== 'win32') process.on('SIGUSR1', cancel);
 send({ ready: true });
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
-  const [id, command] = line.split('\\t').map(decodeURIComponent);
+  const [id, command, target] = line.split('\\t').map(decodeURIComponent);
+  if (command === 'cancel' && Number(target) === current) return cancel();
   if (command === 'devices') send({ id: Number(id), ok: true, result: { mtp: [{ handle: '1', manufacturer: 'Maker', model: 'Phone', serial: 'S1', vendorId: 1, android: true, busy: false }], iphones: 0, pid: process.pid } });
   else if (command === 'get') { current = Number(id); send({ id: current, progress: 10, total: 100 }); }
   else send({ id: Number(id), ok: true, result: process.pid });
@@ -27,9 +43,8 @@ describe('MTP helper process adapter', () => {
 
   beforeEach(async () => {
     directory = await mkdtemp(path.join(tmpdir(), 'ttcut-fake-helper-'));
-    helperPath = path.join(directory, 'helper');
-    await writeFile(helperPath, `#!${process.execPath}\n${FAKE_HELPER}`);
-    await chmod(helperPath, 0o755);
+    helperPath = path.join(directory, 'helper.cjs');
+    await writeFile(helperPath, FAKE_HELPER);
   });
   afterEach(async () => { await rm(directory, { recursive: true, force: true }); });
 

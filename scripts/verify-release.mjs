@@ -67,7 +67,7 @@ async function auditWorker(directory, label) {
 async function auditRuntime(directory, label) {
   check(existsSync(directory), `${label} is missing.`);
   const required = [
-    'python/python.exe', 'ffmpeg/ffmpeg.exe', 'ffmpeg/ffprobe.exe', 'runtime-manifest.json',
+    'python/python.exe', 'ffmpeg/ffmpeg.exe', 'ffmpeg/ffprobe.exe', 'runtime-manifest.json', 'ttcut-wpd-helper.exe',
     'python/msvcp140.dll', 'python/msvcp140_1.dll', 'python/vcruntime140.dll', 'python/vcruntime140_1.dll',
   ];
   for (const name of required) check(existsSync(path.join(directory, ...name.split('/'))), `${label} is missing ${name}.`);

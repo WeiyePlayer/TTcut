@@ -26,13 +26,15 @@ import { onExportTerminal } from '../export-observers';
 import { activeTaskIds } from '../processes';
 import { AndroidTransferController } from './controller';
 
-/**
- * macOS uses the bundled libmtp helper after the runtime manifest verifies. Windows reports itself
- * unavailable until its WPD helper ships, rather than guessing at devices.
- */
 function createAdapter(): AndroidTransferAdapter {
   const mock = e2eMockAdapter();
   if (mock) return mock;
+  if (process.platform === 'win32') return lazyAdapter(async () => {
+    const root = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), '.runtime');
+    const helperPath = path.join(root, 'windows', 'ttcut-wpd-helper.exe');
+    await access(helperPath, constants.X_OK);
+    return new MtpHelperAdapter({ helperPath });
+  });
   if (process.platform !== 'darwin') return unavailableAdapter;
   return lazyAdapter(async () => {
     await verifyMacRuntime();

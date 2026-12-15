@@ -113,6 +113,12 @@ export class AndroidDeviceManager {
           const id = opaqueId();
           storages.set(id, { id, adapter: storage });
         }
+        // A locked phone may expose its USB device before it exposes any storage.
+        // Reopen on the next poll instead of retaining an unusable session forever.
+        if (!storages.size) {
+          await session.close();
+          continue;
+        }
         const id = opaqueId();
         this.devices.set(id, { id, adapter: adapterDevice, identity, session, storages, objects: new Map(), folderPaths: new Map(), thumbnailQueue: Promise.resolve() });
       } catch (error) {

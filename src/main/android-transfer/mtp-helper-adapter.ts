@@ -16,7 +16,7 @@ import {
 } from './adapter';
 
 /**
- * Adapter for the out-of-process MTP helper (macOS libmtp build in macos/MTPHelper). One helper
+ * Adapter for the out-of-process MTP helper (Windows WPD or macOS libmtp). One helper
  * process serves all devices; commands run serially in it. A command that makes no progress for
  * `stallTimeoutMs` kills the helper, which releases the USB interface; the next call restarts it.
  */
@@ -39,10 +39,10 @@ type HelperStorage = {
   handle: string;
   label: string;
   removable: boolean;
-  filesystemType: number;
+  filesystem?: string;
   readOnly: boolean;
   capacityBytes: number;
-  freeBytes: number;
+  freeBytes: number | null;
 };
 
 type HelperObject = { handle: string; name: string; isFolder: boolean; size: number; modifiedAt: number };
@@ -80,12 +80,13 @@ export class MtpHelperAdapter implements AndroidTransferAdapter {
 
   private start(): Promise<void> {
     if (this.ready) return this.ready;
-    const child = spawn(this.options.helperPath, [], { stdio: ['pipe', 'pipe', 'pipe'], env: this.options.env ?? process.env });
+    const child = spawn(this.options.helperPath, [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: this.options.env ?? process.env });
     this.child = child;
     this.ready = new Promise<void>((resolve, reject) => {
       const lines = createInterface({ input: child.stdout });
       let started = false;
       lines.on('line', (line) => {
+        if (this.child !== child) return;
         let message: Record<string, unknown>;
         try { message = JSON.parse(line) as Record<string, unknown>; } catch { return; }
         if (!started && message.ready === true) { started = true; resolve(); return; }
@@ -105,6 +106,9 @@ export class MtpHelperAdapter implements AndroidTransferAdapter {
         }
       });
       child.stderr.resume();
+      child.stdin.on('error', () => {
+        if (this.child === child) child.kill('SIGKILL');
+      });
       child.once('error', (error) => {
         if (this.child === child) this.reset(new AndroidTransferError('ANDROID_HELPER_UNAVAILABLE', error.message));
         if (!started) reject(new AndroidTransferError('ANDROID_HELPER_UNAVAILABLE', error.message));
@@ -131,8 +135,11 @@ export class MtpHelperAdapter implements AndroidTransferAdapter {
   private arm(pending: Pending): void {
     if (pending.timer) clearTimeout(pending.timer);
     pending.timer = setTimeout(() => {
-      // A stalled USB call cannot be interrupted inside libmtp; ending the process frees the device.
-      this.child?.kill('SIGKILL');
+      // A blocked WPD driver can delay process exit even after TerminateProcess.
+      // Settle the request now so the UI can recover and retry independently.
+      const child = this.child;
+      this.reset(new AndroidTransferError('ANDROID_DEVICE_DISCONNECTED', 'MTP helper stalled'));
+      child?.kill('SIGKILL');
     }, pending.stallMs);
   }
 
@@ -153,7 +160,13 @@ export class MtpHelperAdapter implements AndroidTransferAdapter {
         };
         this.pending.set(id, pending);
         this.arm(pending);
-        const onAbort = () => child.kill('SIGUSR1');
+        const onAbort = () => {
+          if (process.platform === 'win32') {
+            child.stdin.write(`0\tcancel\t${id}\n`);
+            pending.stallMs = Math.min(pending.stallMs, 5000);
+            this.arm(pending);
+          } else child.kill('SIGUSR1');
+        };
         transfer?.signal.addEventListener('abort', onAbort, { once: true });
         const cleanup = () => transfer?.signal.removeEventListener('abort', onAbort);
         pending.resolve = (value) => { cleanup(); resolve(value as T); };
@@ -207,8 +220,8 @@ class HelperSession implements AdapterSession {
       handle: storage.handle,
       label: storage.label,
       removable: storage.removable,
-      // Android reports only "generic hierarchical"; FAT32 cannot be identified over MTP.
-      fileSystem: 'unknown',
+      fileSystem: storage.filesystem?.toLowerCase() === 'fat32' ? 'fat32'
+        : storage.filesystem?.toLowerCase() === 'exfat' ? 'exfat' : 'unknown',
       freeBytes: storage.freeBytes,
       capacityBytes: storage.capacityBytes || null,
     }));

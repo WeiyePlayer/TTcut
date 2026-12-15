@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile, copyFile, readdir } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import { compileWindows } from './windows-compiler.mjs';
 
 if (process.platform !== 'win32') process.exit(0);
 const root = path.resolve(import.meta.dirname, '..');
@@ -49,15 +50,7 @@ const exe = path.join(destination, 'ttcut-preview.exe');
 const manifestPath = path.join(destination, 'manifest.json');
 const previous = existsSync(manifestPath) ? JSON.parse(await readFile(manifestPath, 'utf8')) : {};
 if (!existsSync(exe) || previous.buildHash !== buildHash || !await verified(exe, previous.exeSha256)) {
-  const vswhere = path.join(process.env['ProgramFiles(x86)'] ?? 'C:/Program Files (x86)', 'Microsoft Visual Studio/Installer/vswhere.exe');
-  const vs = execFileSync(vswhere, ['-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-property', 'installationPath'], { encoding: 'utf8', windowsHide: true }).trim();
-  if (!vs) throw new Error('Visual Studio C++ x64 Build Tools are required to build the preview host');
-  const vcvars = path.join(vs, 'VC/Auxiliary/Build/vcvars64.bat');
-  const envText = execFileSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', `""${vcvars}" >nul && set"`], { encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true });
-  const env = { ...process.env };
-  for (const line of envText.split(/\r?\n/)) { const index = line.indexOf('='); if (index > 0) env[line.slice(0, index)] = line.slice(index + 1); }
-  const compiler = path.join(env.VCToolsInstallDir, 'bin/Hostx64/x64/cl.exe');
-  execFileSync(compiler, ['/nologo', '/std:c++17', '/EHsc', '/O2', '/MT', '/utf-8', '/DUNICODE', '/D_UNICODE', '/I' + path.dirname(path.dirname(header)), '/I' + cache, source, '/Fo' + path.join(cache, 'preview.obj'), '/Fe' + exe, '/link', 'user32.lib', 'gdi32.lib', '/DYNAMICBASE', '/NXCOMPAT', '/MANIFEST:EMBED', '/MANIFESTINPUT:' + applicationManifest], { cwd: cache, env, stdio: 'inherit', windowsHide: true });
+  compileWindows(cache, ['/I' + path.dirname(path.dirname(header)), '/I' + cache, source, '/Fo' + path.join(cache, 'preview.obj'), '/Fe' + exe, '/link', 'user32.lib', 'gdi32.lib', '/MANIFEST:EMBED', '/MANIFESTINPUT:' + applicationManifest]);
 }
 await writeFile(manifestPath, JSON.stringify({ version: spec.version, buildHash, exeSha256: hash(await readFile(exe)), dllSha256: hash(await readFile(dll)), archiveSha256: spec.sha256 }, null, 2));
 console.log('Pinned libmpv preview runtime ready:', destination);
