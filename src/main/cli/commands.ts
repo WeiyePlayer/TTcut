@@ -19,7 +19,7 @@ type FeatureState = 'available' | 'unavailable' | 'not_implemented';
 type Feature = { status: FeatureState; reason?: string };
 
 /** Commands this protocol version serves. Later commands are listed as not implemented, never as available. */
-const PLANNED_FEATURES = ['jobs', 'phone_transfer_jobs', 'player_scoring', 'scoreboard_export', 'custom_scoreboards'] as const;
+const PLANNED_FEATURES = ['phone_transfer_jobs', 'player_scoring', 'scoreboard_export', 'custom_scoreboards'] as const;
 
 function androidTransferFeature(platform: NodeJS.Platform): Feature {
   // The desktop page supports phones on these platforms; CLI jobs that use it are not available yet.
@@ -56,6 +56,8 @@ export function createCliCommandHandlers(deps: CliCommandDependencies): CliHandl
       const media: Feature = components.media.available ? { status: 'available' } : { status: 'unavailable', reason: 'media_component_missing' };
       const features: Record<string, Feature> = {
         settings_resolve: { status: 'available' },
+        // Computer videos: analyze, then export separately or merged next to the sources.
+        jobs: analysis.status === 'available' ? { status: 'available' } : analysis,
         analysis,
         export: media,
         android_transfer: androidTransferFeature(deps.platform),

@@ -1,11 +1,10 @@
 import { constants } from 'node:fs';
+import { sendTaskEvent, type TaskEventSink } from './task-events';
 import { copyFile, link, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { BrowserWindow } from 'electron';
 import { batchExportRequestSchema, type BatchExportRequest, type CutGroup, type VideoMetadata } from '../shared/contracts';
 import type { AppEvent } from '../shared/api';
-import { IPC } from '../shared/ipc';
 import { createCutGroups, SelectionError } from '../domain/segments';
 import { getHistoryStore } from './history';
 import { loadSettings } from './settings';
@@ -21,12 +20,12 @@ import { logLine } from './logger';
 import { resolveWritableOutputDirectory } from './output-location';
 import { notifyExportEvent } from './export-observers';
 
-function send(window: BrowserWindow, event: AppEvent): void {
+function send(window: TaskEventSink, event: AppEvent): void {
   notifyExportEvent(event);
-  if (!window.isDestroyed()) window.webContents.send(IPC.taskEvent, event);
+  sendTaskEvent(window, event);
 }
 
-async function executeBatchExport(window: BrowserWindow, taskId: string, request: BatchExportRequest, signal: AbortSignal) {
+async function executeBatchExport(window: TaskEventSink, taskId: string, request: BatchExportRequest, signal: AbortSignal) {
   let temporaryDirectory: string | null = null;
   let terminal: AppEvent = { type: 'error', taskId, code: 'EXPORT_FAILED', message: 'Batch export did not complete' };
   try {
@@ -190,7 +189,7 @@ async function executeBatchExport(window: BrowserWindow, taskId: string, request
   send(window, terminal);
 }
 
-export async function startBatchExport(window: BrowserWindow, rawRequest: unknown): Promise<string> {
+export async function startBatchExport(window: TaskEventSink, rawRequest: unknown): Promise<string> {
   const request = batchExportRequestSchema.parse(rawRequest);
   const taskId = randomUUID();
   // Reserve the task slot before asynchronous history/component reads.

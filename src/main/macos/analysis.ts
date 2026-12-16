@@ -1,11 +1,11 @@
 import path from 'node:path';
+import { sendTaskEvent, type TaskEventSink } from '../task-events';
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdir, rename, rm, stat } from 'node:fs/promises';
-import { app, type BrowserWindow } from 'electron';
+import { app } from 'electron';
 import { analysisResultSchema, calibrationSchema, tableAnalysisSchema, MOBILENET_SMALL, SOURCE_TIME_RALLY_TIMEBASE, type Calibration, type TableAnalysis, type AnalysisResultV1 } from '../../shared/contracts';
 import type { NativeEvent } from '../../shared/native-contracts';
 import type { AppEvent } from '../../shared/api';
-import { IPC } from '../../shared/ipc';
 import { overallAnalysisProgress } from '../../domain/analysis-progress';
 import { beginTrackedTask, endTrackedTask } from '../processes';
 import { getHistoryStore } from '../history';
@@ -78,7 +78,7 @@ function isEndOnTableView(calibration: Calibration): boolean {
     && (top + bottom) / (left + right) >= 2.0;
 }
 const corners = ['top_left', 'top_right', 'bottom_right', 'bottom_left'] as const;
-function send(window: BrowserWindow, event: AppEvent) { if (!window.isDestroyed()) window.webContents.send(IPC.taskEvent, event); }
+function send(window: TaskEventSink, event: AppEvent) { sendTaskEvent(window, event); }
 function readCalibration(event: NativeEvent): { calibration: Calibration; table: TableAnalysis } {
   if (!event.calibration || !event.tableSamples) throw new Error('NATIVE_CALIBRATION_RESULT_MISSING');
   return {
@@ -91,7 +91,7 @@ function nativeCalibration(calibration: Calibration) {
 }
 async function identity(file: string) { const value = await stat(file); if (!value.isFile()) throw new Error('INPUT_MOVED'); return JSON.stringify([path.resolve(file), value.size, value.mtimeMs]); }
 
-export async function startMacCalibration(window: BrowserWindow, value: { videoPath: string; device: string }): Promise<string> {
+export async function startMacCalibration(window: TaskEventSink, value: { videoPath: string; device: string }): Promise<string> {
   if (value.device === 'cuda') throw new Error('UNSUPPORTED_ANALYSIS_DEVICE');
   const taskId = randomUUID(); const controller = beginTrackedTask(taskId);
   void (async () => {
@@ -133,7 +133,7 @@ function fastResult(result: NativeEvent, video: AnalysisResultV1['video'], sourc
     },
   });
 }
-export async function startMacAnalysis(window: BrowserWindow, value: AnalysisOptions): Promise<string> {
+export async function startMacAnalysis(window: TaskEventSink, value: AnalysisOptions): Promise<string> {
   if (value.device === 'cuda') throw new Error('UNSUPPORTED_ANALYSIS_DEVICE');
   const fast = value.analysisMode === 'fast';
   if (fast !== (value.calibrationChoice.method === 'none')) throw new Error('INVALID_REQUEST');

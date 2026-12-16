@@ -29,9 +29,16 @@ function handlers(overrides: Partial<CliCommandDependencies> = {}) {
 describe('CLI commands', () => {
   it('lists implemented commands and never reports planned features as available', async () => {
     const result = await handlers().capabilities!({}) as { commands: string[]; features: Record<string, { status: string }> };
-    expect(result.commands).toEqual(['version', 'capabilities', 'doctor', 'settings.show', 'settings.resolve']);
+    expect(result.commands).toEqual(['version', 'capabilities', 'doctor', 'settings.show', 'settings.resolve',
+      'jobs.plan', 'jobs.submit', 'jobs.list', 'jobs.status', 'jobs.cancel', 'jobs.retry']);
     expect(result.features.analysis?.status).toBe('available');
-    for (const name of ['jobs', 'player_scoring', 'scoreboard_export']) expect(result.features[name]?.status).toBe('not_implemented');
+    expect(result.features.jobs?.status).toBe('available');
+    for (const name of ['phone_transfer_jobs', 'player_scoring', 'scoreboard_export']) expect(result.features[name]?.status).toBe('not_implemented');
+  });
+
+  it('reports jobs as unavailable when analysis is missing', async () => {
+    const result = await handlers({ inspectComponents: async () => components(false) }).capabilities!({}) as { features: Record<string, { status: string; reason?: string }> };
+    expect(result.features.jobs).toEqual({ status: 'unavailable', reason: 'analysis_component_missing' });
   });
 
   it('reports missing components in doctor without exposing install paths', async () => {

@@ -61,7 +61,7 @@ import { distributionIdentity } from './distribution';
 import { androidTransfer, registerAndroidTransferIpc } from './android-transfer/ipc';
 import { CLI_LAUNCHED_SWITCH, cliArguments } from './cli/client';
 import { runCliEntry } from './cli/entry';
-import { startCliHost, stopCliHost } from './cli/host';
+import { cliJobsUnfinished, cliTaskRunning, startCliHost, stopCliHost, stopCliJobs } from './cli/host';
 
 protocol.registerSchemesAsPrivileged([{
   scheme: 'ttcut-media',
@@ -117,6 +117,11 @@ async function selectedVideo(filePath: string) {
     size: info.size,
     mediaUrl: registerMediaPath(filePath, container === 'mov' ? 'video/quicktime' : 'video/mp4'),
   };
+}
+
+/** Some task modules do not check the shared task slot themselves; a CLI job may hold it. */
+function assertNoCliTask(): void {
+  if (cliTaskRunning()) throw new Error('TASK_BUSY');
 }
 
 function registerIpc(): void {
@@ -205,6 +210,7 @@ function registerIpc(): void {
     return url;
   });
   ipcMain.handle(IPC.calibrationStart, async (_event, value: unknown) => {
+    assertNoCliTask();
     if (!value || typeof value !== 'object') throw new Error('INVALID_REQUEST');
     const record = value as Record<string, unknown>;
     if (Object.keys(record).length !== 2 || !Object.hasOwn(record, 'videoPath') || !Object.hasOwn(record, 'device')) {
@@ -216,6 +222,7 @@ function registerIpc(): void {
     return startAutoCalibration(currentWindow(), { videoPath: record.videoPath, device });
   });
   ipcMain.handle(IPC.analysisStart, async (_event, value: unknown) => {
+    assertNoCliTask();
     if (!value || typeof value !== 'object') throw new Error('INVALID_REQUEST');
     const record = value as Record<string, unknown>;
     if (typeof record.videoPath !== 'string') throw new Error('INVALID_REQUEST');
@@ -240,9 +247,11 @@ function registerIpc(): void {
     });
   });
   ipcMain.handle(IPC.exportStart, async (_event, value: unknown) => {
+    assertNoCliTask();
     return startExport(currentWindow(), exportRequestSchema.parse(value));
   });
   ipcMain.handle(IPC.batchExportStart, async (_event, value: unknown) => {
+    assertNoCliTask();
     return startBatchExport(currentWindow(), value);
   });
   ipcMain.handle(IPC.historyList, async () => {
@@ -369,6 +378,7 @@ function registerIpc(): void {
     }
     if (action === 'exit') {
       exitApproved = true;
+      stopCliJobs();
       await cancelAllTasksAndWait('app-exit');
       if (isMac) app.quit();
       else window.close();
@@ -427,9 +437,9 @@ async function createWindow(): Promise<void> {
   else await mainWindow.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`));
 }
 
-/** Running tasks, plus phone transfers that exit would cut off mid-file. */
+/** Running tasks, phone transfers that exit would cut off mid-file, and unfinished CLI jobs. */
 function exitInterruptsWork(): boolean {
-  return hasActiveTasks() || Boolean(androidTransfer()?.isTransferring());
+  return hasActiveTasks() || Boolean(androidTransfer()?.isTransferring()) || cliJobsUnfinished();
 }
 
 function startDesktop(): void {
@@ -483,12 +493,13 @@ function startDesktop(): void {
     }
     if (!exitInterruptsWork()) {
       exitApproved = true;
-      if (isMac && (hasBackgroundProcesses() || hasPreemptibleTasks())) { event.preventDefault(); await cancelAllTasksAndWait('app-exit'); app.quit(); return; }
+      if (isMac && (hasBackgroundProcesses() || hasPreemptibleTasks())) { event.preventDefault(); stopCliJobs(); await cancelAllTasksAndWait('app-exit'); app.quit(); return; }
     }
     if (!exitApproved && exitInterruptsWork()) {
       event.preventDefault();
       if (isMac) { mainWindow?.show(); mainWindow?.webContents.send(IPC.windowCloseRequested); return; }
       exitApproved = true;
+      stopCliJobs();
       await cancelAllTasksAndWait('app-exit');
       app.quit();
     }

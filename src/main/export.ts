@@ -1,10 +1,11 @@
 import { renderMacMedia } from './macos/client';
+import { dialogWindow, sendTaskEvent, type TaskEventSink } from './task-events';
 import { notifyExportEvent } from './export-observers';
 import { loadSettings } from './settings';
 import { access, mkdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { dialog, type BrowserWindow } from 'electron';
+import { dialog } from 'electron';
 import type { AppEvent } from '../shared/api';
 import {
   exportRequestSchema,
@@ -18,7 +19,6 @@ import {
   type ScoreboardScore,
   type VideoMetadata,
 } from '../shared/contracts';
-import { IPC } from '../shared/ipc';
 import {
   assessFastConcatDuration,
   assessExportDuration,
@@ -154,9 +154,9 @@ function timingInfo(timing: ExportTimingAssessment): ExportTimingInfo {
   };
 }
 
-function send(window: BrowserWindow, event: AppEvent): void {
+function send(window: TaskEventSink, event: AppEvent): void {
   notifyExportEvent(event);
-  if (!window.isDestroyed()) window.webContents.send(IPC.taskEvent, event);
+  sendTaskEvent(window, event);
 }
 
 async function available(filePath: string): Promise<boolean> {
@@ -227,13 +227,13 @@ export async function retainUsableExportOutput(
 }
 
 // Runs before the export task exists, so a fallback is logged under 'app', not a task ID.
-async function chooseOutput(window: BrowserWindow, input: string, request: ExportRequest): Promise<string> {
+async function chooseOutput(window: TaskEventSink, input: string, request: ExportRequest): Promise<string> {
   const base = path.basename(input, path.extname(input));
   const label = (request.mode_label ?? request.selection.mode).replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').trim();
   if (request.destination === 'source') {
     return uniqueOutput(input, label || request.selection.mode, await resolveWritableOutputDirectory(input));
   }
-  const result = await dialog.showSaveDialog(window, {
+  const result = await dialog.showSaveDialog(dialogWindow(window), {
     title: 'Save TTcut video',
     defaultPath: path.join(await defaultSaveDialogDirectory(input), `${base}_TTcut.mp4`),
     filters: [{ name: 'MP4 video', extensions: ['mp4'] }],
@@ -318,7 +318,7 @@ export function clearExportProgress(taskId: string): void {
 }
 
 export async function runFfmpeg(
-  window: BrowserWindow,
+  window: TaskEventSink,
   taskId: string,
   executable: string,
   args: string[],
@@ -644,7 +644,7 @@ async function writeScoreboardAssets(
 }
 
 async function encodeExportSegment(
-  window: BrowserWindow,
+  window: TaskEventSink,
   taskId: string,
   components: { ffmpeg: string; mediaEncoder: MediaEncoder },
   segment: {
@@ -671,7 +671,7 @@ async function encodeExportSegment(
 }
 
 async function executeFastSegmented(
-  window: BrowserWindow,
+  window: TaskEventSink,
   taskId: string,
   components: { ffmpeg: string; ffprobe: string; mediaEncoder: MediaEncoder },
   analysisVideo: VideoMetadata,
@@ -759,7 +759,7 @@ async function executeFastSegmented(
 }
 
 async function executeFastSingle(
-  window: BrowserWindow,
+  window: TaskEventSink,
   taskId: string,
   components: { ffmpeg: string; ffprobe: string; mediaEncoder: MediaEncoder },
   analysisVideo: VideoMetadata,
@@ -792,7 +792,7 @@ async function executeFastSingle(
 }
 
 async function executeExport(
-  window: BrowserWindow,
+  window: TaskEventSink,
   taskId: string,
   request: ExportRequest,
   record: Awaited<ReturnType<ReturnType<typeof getHistoryStore>['open']>>,
@@ -1147,7 +1147,7 @@ function artifactFailure(
 }
 
 async function executeCustomArtifactExport(
-  window: BrowserWindow,
+  window: TaskEventSink,
   taskId: string,
   record: Awaited<ReturnType<ReturnType<typeof getHistoryStore>['open']>>,
   outputs: { rallyVideos: boolean; premiereXml: boolean },
@@ -1390,7 +1390,7 @@ async function executeCustomArtifactExport(
   }
 }
 
-export async function startExport(window: BrowserWindow, rawRequest: ExportRequest): Promise<string> {
+export async function startExport(window: TaskEventSink, rawRequest: ExportRequest): Promise<string> {
   const parsedRequest = exportRequestSchema.safeParse(rawRequest);
   if (!parsedRequest.success) {
     const candidate = rawRequest as { selection?: { mode?: unknown }; outputs?: unknown; scoreboard?: unknown };

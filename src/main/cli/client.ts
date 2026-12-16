@@ -19,7 +19,15 @@ export const CLI_LAUNCHED_SWITCH = '--ttcut-launched-by-cli';
 export type ParsedCli =
   | { kind: 'help'; json: boolean }
   | { kind: 'command'; command: CliCommand; args: Record<string, unknown>; inputFile: string | null; json: boolean; launch: boolean; timeoutSeconds: number }
+  | { kind: 'watch'; jobId: string; intervalSeconds: number; maxWaitSeconds: number | null; jsonl: boolean; json: boolean; launch: boolean; timeoutSeconds: number }
   | { kind: 'error'; json: boolean; message: string };
+
+const SETTINGS_HELP = `      --analysis-mode standard|fast
+      --calibration automatic|manual
+      --pre-roll 1.5|2.5|5          --post-roll 0.5|1|2|4
+      --normalize-vfr | --no-normalize-vfr
+      --scoreboard-style classic|classic-orange|classic-green|red-blue
+      --bounces-gt <n> | --bounces-gte <n> | --duration-tier short_rally|rally|long_rally`;
 
 export const CLI_USAGE = `Usage: ttcut [--json] [--no-launch] [--timeout <seconds>] <command>
 
@@ -29,18 +37,31 @@ Commands:
   doctor                  Check the platform and bundled components
   settings show           Saved settings and product defaults
   settings resolve        Settings one job would run with; nothing is saved
-      --analysis-mode standard|fast
-      --calibration automatic|manual
-      --pre-roll 1.5|2.5|5          --post-roll 0.5|1|2|4
-      --normalize-vfr | --no-normalize-vfr
-      --scoreboard-style classic|classic-orange|classic-green|red-blue
-      --bounces-gt <n> | --bounces-gte <n> | --duration-tier short_rally|rally|long_rally
+${SETTINGS_HELP}
       --input <file.json>           The same fields as a JSON object
+  jobs plan <path>...     Check videos and settings for a job without starting it
+  jobs submit <path>...   Start the job; prints its ID at once
+      --recursive                   Include subfolders of named folders
+      --select all|highlights|analyze-only
+      --output separate|merged      One video per source, or one for the job
+      --request-id <id>             (submit) Repeating it returns the same job
+      (and the settings options above; --input <file.json> takes the whole request)
+  jobs list               Recent jobs
+  jobs status <job-id>    Progress, outputs and the next action
+  jobs watch <job-id>     Wait until the job finishes
+      --interval <seconds>  --max-wait <seconds>  --jsonl (one progress object per line)
+  jobs cancel <job-id>    Stop this job; sources and finished videos stay
+  jobs retry <job-id>     Run failed, cancelled or interrupted items again
+      --item <n>                    Only this item
   help                    This help (with --json: machine-readable)
 
---json prints exactly one JSON object on stdout. Exit codes: 0 success,
-1 failure, 2 invalid arguments or conflict, 3 missing capability,
-4 waiting for the user, 5 partial failure, 6 cancelled, 7 TTcut unavailable.`;
+Paths must be absolute. --json prints exactly one JSON object on stdout.
+Exit codes: 0 success, 1 failure, 2 invalid arguments or conflict,
+3 missing capability, 4 waiting for the user, 5 partial failure,
+6 cancelled, 7 TTcut unavailable.`;
+
+const SETTINGS_FLAGS = ['--analysis-mode', '--calibration', '--pre-roll', '--post-roll', '--normalize-vfr', '--no-normalize-vfr',
+  '--scoreboard-style', '--bounces-gt', '--bounces-gte', '--duration-tier'] as const;
 
 export const CLI_HELP_JSON = {
   protocol_version: CLI_PROTOCOL_VERSION,
@@ -50,11 +71,16 @@ export const CLI_HELP_JSON = {
     capabilities: { args: [] },
     doctor: { args: [] },
     'settings show': { args: [] },
-    'settings resolve': {
-      args: ['--analysis-mode', '--calibration', '--pre-roll', '--post-roll', '--normalize-vfr', '--no-normalize-vfr',
-        '--scoreboard-style', '--bounces-gt', '--bounces-gte', '--duration-tier', '--input'],
-    },
+    'settings resolve': { args: [...SETTINGS_FLAGS, '--input'] },
+    'jobs plan': { positional: '<path>...', args: ['--recursive', '--select', '--output', ...SETTINGS_FLAGS, '--input'] },
+    'jobs submit': { positional: '<path>...', args: ['--recursive', '--select', '--output', '--request-id', ...SETTINGS_FLAGS, '--input'] },
+    'jobs list': { args: [] },
+    'jobs status': { positional: '<job-id>', args: [] },
+    'jobs watch': { positional: '<job-id>', args: ['--interval', '--max-wait', '--jsonl'] },
+    'jobs cancel': { positional: '<job-id>', args: [] },
+    'jobs retry': { positional: '<job-id>', args: ['--item'] },
   },
+  job_exit_codes: { completed: 0, partial_failure: 5, failed: 1, cancelled: 6, interrupted: 1 },
   exit_codes: CLI_EXIT_CODES,
 } as const;
 
@@ -72,6 +98,45 @@ function numberValue(flag: string, raw: string | undefined): number {
   if (!Number.isFinite(value)) throw new Error(`${flag} needs a number.`);
   return value;
 }
+
+/** Reads the settings options into a job-settings request. Returns false for other flags. */
+function readSettingsFlag(flag: string, next: () => string, set: (key: string, value: unknown) => void): boolean {
+  switch (flag) {
+    case '--analysis-mode': set('analysis_mode', next()); return true;
+    case '--calibration': set('calibration_method', next()); return true;
+    case '--pre-roll': set('pre_roll_seconds', numberValue(flag, next())); return true;
+    case '--post-roll': set('post_roll_seconds', numberValue(flag, next())); return true;
+    case '--normalize-vfr': set('normalize_variable_frame_rate', true); return true;
+    case '--no-normalize-vfr': set('normalize_variable_frame_rate', false); return true;
+    case '--scoreboard-style': set('scoreboard_style', next()); return true;
+    case '--bounces-gt': set('highlight', { kind: 'bounces', op: 'gt', value: numberValue(flag, next()) }); return true;
+    case '--bounces-gte': set('highlight', { kind: 'bounces', op: 'gte', value: numberValue(flag, next()) }); return true;
+    case '--duration-tier': set('highlight', { kind: 'duration_tier', tier: next() }); return true;
+    default: return false;
+  }
+}
+
+function setter(target: Record<string, unknown>) {
+  return (key: string, value: unknown) => {
+    if (Object.hasOwn(target, key)) throw new Error(`Only one value may be given for ${key}.`);
+    target[key] = value;
+  };
+}
+
+const COMMAND_WORDS: Record<string, CliCommand | 'jobs.watch'> = {
+  version: 'version',
+  capabilities: 'capabilities',
+  doctor: 'doctor',
+  'settings show': 'settings.show',
+  'settings resolve': 'settings.resolve',
+  'jobs plan': 'jobs.plan',
+  'jobs submit': 'jobs.submit',
+  'jobs list': 'jobs.list',
+  'jobs status': 'jobs.status',
+  'jobs watch': 'jobs.watch',
+  'jobs cancel': 'jobs.cancel',
+  'jobs retry': 'jobs.retry',
+};
 
 export function parseCliArguments(input: readonly string[]): ParsedCli {
   let json = false;
@@ -92,51 +157,74 @@ export function parseCliArguments(input: readonly string[]): ParsedCli {
         if (timeoutSeconds <= 0 || timeoutSeconds > 3600) throw new Error('--timeout must be between 0 and 3600 seconds.');
       } else rest.push(value);
     }
-    if (help) return { kind: 'help', json };
-    const firstOption = rest.findIndex((value) => value.startsWith('-'));
-    const words = firstOption < 0 ? rest : rest.slice(0, firstOption);
-    const options = firstOption < 0 ? [] : rest.slice(firstOption);
-    const name = words.join(' ');
-    if (!name || name === 'help') return { kind: 'help', json };
-    const simple: Record<string, CliCommand> = {
-      version: 'version', capabilities: 'capabilities', doctor: 'doctor', 'settings show': 'settings.show',
-    };
-    if (Object.hasOwn(simple, name)) {
-      if (options.length) throw new Error(`${name} takes no options.`);
-      return { kind: 'command', command: simple[name]!, args: {}, inputFile: null, json, launch, timeoutSeconds };
-    }
-    if (name !== 'settings resolve') throw new Error(`Unknown command: ${name}. Run "ttcut help".`);
-    const request: Record<string, unknown> = {};
+    if (help || rest.length === 0 || rest[0] === 'help') return { kind: 'help', json };
+    const two = rest.slice(0, 2).join(' ');
+    const wordCount = Object.hasOwn(COMMAND_WORDS, two) ? 2 : Object.hasOwn(COMMAND_WORDS, rest[0]!) ? 1 : 0;
+    if (wordCount === 0) throw new Error(`Unknown command: ${rest.slice(0, 2).join(' ')}. Run "ttcut help".`);
+    const name = rest.slice(0, wordCount).join(' ');
+    const command = COMMAND_WORDS[name]!;
+    const tokens = rest.slice(wordCount);
+
+    const args: Record<string, unknown> = {};
+    const settings: Record<string, unknown> = {};
+    const positionals: string[] = [];
     let inputFile: string | null = null;
-    const set = (key: string, value: unknown) => {
-      if (Object.hasOwn(request, key)) throw new Error(`Only one value may be given for ${key}.`);
-      request[key] = value;
-    };
-    for (let index = 0; index < options.length; index += 1) {
-      const flag = options[index]!;
+    let intervalSeconds = 2;
+    let maxWaitSeconds: number | null = null;
+    let jsonl = false;
+    const isJobRequest = command === 'jobs.plan' || command === 'jobs.submit';
+    for (let index = 0; index < tokens.length; index += 1) {
+      const token = tokens[index]!;
       const next = () => {
-        const value = options[index + 1];
-        if (value === undefined || value.startsWith('--')) throw new Error(`${flag} needs a value.`);
+        const value = tokens[index + 1];
+        if (value === undefined || value.startsWith('--')) throw new Error(`${token} needs a value.`);
         index += 1;
         return value;
       };
-      switch (flag) {
-        case '--analysis-mode': set('analysis_mode', next()); break;
-        case '--calibration': set('calibration_method', next()); break;
-        case '--pre-roll': set('pre_roll_seconds', numberValue(flag, next())); break;
-        case '--post-roll': set('post_roll_seconds', numberValue(flag, next())); break;
-        case '--normalize-vfr': set('normalize_variable_frame_rate', true); break;
-        case '--no-normalize-vfr': set('normalize_variable_frame_rate', false); break;
-        case '--scoreboard-style': set('scoreboard_style', next()); break;
-        case '--bounces-gt': set('highlight', { kind: 'bounces', op: 'gt', value: numberValue(flag, next()) }); break;
-        case '--bounces-gte': set('highlight', { kind: 'bounces', op: 'gte', value: numberValue(flag, next()) }); break;
-        case '--duration-tier': set('highlight', { kind: 'duration_tier', tier: next() }); break;
-        case '--input': inputFile = next(); break;
-        default: throw new Error(`Unknown option for settings resolve: ${flag}`);
+      if (!token.startsWith('--')) {
+        positionals.push(token);
+        continue;
       }
+      if (command === 'settings.resolve' || isJobRequest) {
+        if (readSettingsFlag(token, next, setter(command === 'settings.resolve' ? args : settings))) continue;
+        if (token === '--input') { inputFile = next(); continue; }
+      }
+      if (isJobRequest) {
+        if (token === '--recursive') { setter(args)('recursive', true); continue; }
+        if (token === '--select') { setter(args)('select', next().replace('-', '_')); continue; }
+        if (token === '--output') { setter(args)('output', next()); continue; }
+        if (token === '--request-id' && command === 'jobs.submit') { setter(args)('request_id', next()); continue; }
+      }
+      if (command === 'jobs.retry' && token === '--item') { setter(args)('item', numberValue(token, next())); continue; }
+      if (command === 'jobs.watch') {
+        if (token === '--interval') { intervalSeconds = numberValue(token, next()); continue; }
+        if (token === '--max-wait') { maxWaitSeconds = numberValue(token, next()); continue; }
+        if (token === '--jsonl') { jsonl = true; continue; }
+      }
+      throw new Error(`Unknown option for ${name}: ${token}`);
     }
-    if (inputFile && Object.keys(request).length) throw new Error('Use either --input or individual options, not both.');
-    return { kind: 'command', command: 'settings.resolve', args: request, inputFile, json, launch, timeoutSeconds };
+
+    const needsJobId = command === 'jobs.status' || command === 'jobs.watch' || command === 'jobs.cancel' || command === 'jobs.retry';
+    if (needsJobId) {
+      if (positionals.length !== 1) throw new Error(`${name} needs exactly one job ID.`);
+      args.job_id = positionals[0];
+    } else if (isJobRequest) {
+      if (positionals.length) args.inputs = positionals;
+      if (Object.keys(settings).length) args.settings = settings;
+      if (inputFile && (positionals.length || Object.keys(settings).length || Object.keys(args).some((key) => key !== 'request_id'))) {
+        throw new Error('Use either --input or paths and options, not both.');
+      }
+      if (!inputFile && positionals.length === 0) throw new Error(`${name} needs at least one video or folder path.`);
+    } else if (positionals.length) {
+      throw new Error(`${name} takes no paths.`);
+    }
+    if (command === 'settings.resolve' && inputFile && Object.keys(args).length) throw new Error('Use either --input or individual options, not both.');
+    if (command === 'jobs.watch') {
+      if (intervalSeconds < 0.2 || intervalSeconds > 60) throw new Error('--interval must be between 0.2 and 60 seconds.');
+      if (maxWaitSeconds !== null && maxWaitSeconds <= 0) throw new Error('--max-wait must be positive.');
+      return { kind: 'watch', jobId: String(args.job_id), intervalSeconds, maxWaitSeconds, jsonl, json, launch, timeoutSeconds };
+    }
+    return { kind: 'command', command, args, inputFile, json, launch, timeoutSeconds };
   } catch (error) {
     return { kind: 'error', json, message: error instanceof Error ? error.message : String(error) };
   }
@@ -205,6 +293,21 @@ async function emit(deps: CliClientDependencies, json: boolean, response: CliRes
   return response.ok ? CLI_EXIT_CODES.success : exitCodeForError(response.error.code);
 }
 
+const JOB_EXIT_CODES: Record<string, number> = {
+  completed: CLI_EXIT_CODES.success,
+  partial_failure: CLI_EXIT_CODES.partial_failure,
+  failed: CLI_EXIT_CODES.failure,
+  cancelled: CLI_EXIT_CODES.cancelled,
+  interrupted: CLI_EXIT_CODES.failure,
+};
+
+type JobStatusView = {
+  status: string;
+  waiting_for: string | null;
+  progress: Record<string, unknown>;
+  items: Array<{ index: number; status: string; stage: string | null; percent: number | null }>;
+};
+
 export async function runCli(argv: readonly string[], deps: CliClientDependencies): Promise<number> {
   const parsed = parseCliArguments(argv);
   if (parsed.kind === 'help') {
@@ -214,52 +317,101 @@ export async function runCli(argv: readonly string[], deps: CliClientDependencie
   }
   if (parsed.kind === 'error') return emit(deps, parsed.json, localFailure('invalid_arguments', parsed.message));
 
-  let args = parsed.args;
-  if (parsed.inputFile) {
-    try {
-      const value = JSON.parse(await deps.readTextFile(parsed.inputFile)) as unknown;
-      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('not an object');
-      args = value as Record<string, unknown>;
-    } catch {
-      return emit(deps, parsed.json, localFailure('invalid_arguments', 'The --input file must contain one JSON object.'));
-    }
-  }
-
   const sleep = deps.sleep ?? ((milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds)));
   const timeoutMs = parsed.timeoutSeconds * 1000;
-  const send = async (): Promise<CliResponse> => {
+  let launched = false;
+  const attempt = async (command: CliCommand, args: Record<string, unknown>): Promise<CliResponse> => {
     const descriptor = await deps.readDescriptor();
     if (!descriptor) throw new ConnectionUnavailable('TTcut is not running.');
     return sendCliRequest(descriptor, {
       protocol_version: CLI_PROTOCOL_VERSION,
       request_id: deps.createRequestId(),
       token: descriptor.token,
-      command: parsed.command,
+      command,
       args,
       client_version: deps.clientVersion,
     }, timeoutMs);
   };
-
-  try {
+  /** Sends one request, starting TTcut once if it is not running. */
+  const call = async (command: CliCommand, args: Record<string, unknown>): Promise<CliResponse> => {
     try {
-      return await emit(deps, parsed.json, await send());
-    } catch (error) {
-      if (!(error instanceof ConnectionUnavailable)) throw error;
-      if (!parsed.launch) return emit(deps, parsed.json, localFailure('unavailable', 'TTcut is not running. Start TTcut or omit --no-launch.'));
-    }
-    // The desktop instance owns all work; start it and wait until it accepts connections.
-    deps.launchApp();
-    const deadline = Date.now() + (deps.launchTimeoutMs ?? 30_000);
-    while (Date.now() < deadline) {
-      await sleep(250);
       try {
-        return await emit(deps, parsed.json, await send());
+        return await attempt(command, args);
       } catch (error) {
         if (!(error instanceof ConnectionUnavailable)) throw error;
+        if (!parsed.launch) return localFailure('unavailable', 'TTcut is not running. Start TTcut or omit --no-launch.');
+      }
+      // The desktop instance owns all work; start it and wait until it accepts connections.
+      if (!launched) {
+        deps.launchApp();
+        launched = true;
+      }
+      const deadline = Date.now() + (deps.launchTimeoutMs ?? 30_000);
+      while (Date.now() < deadline) {
+        await sleep(250);
+        try {
+          return await attempt(command, args);
+        } catch (error) {
+          if (!(error instanceof ConnectionUnavailable)) throw error;
+        }
+      }
+      return localFailure('unavailable', 'TTcut did not start in time. Open TTcut and try again.');
+    } catch (error) {
+      return localFailure('internal_error', error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  if (parsed.kind === 'watch') return watchJob(parsed, call, deps, sleep);
+
+  let args = parsed.args;
+  if (parsed.inputFile) {
+    try {
+      const value = JSON.parse(await deps.readTextFile(parsed.inputFile)) as unknown;
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('not an object');
+      // --request-id may accompany a request file.
+      args = { ...(value as Record<string, unknown>), ...(parsed.args.request_id === undefined ? {} : { request_id: parsed.args.request_id }) };
+    } catch {
+      return emit(deps, parsed.json, localFailure('invalid_arguments', 'The --input file must contain one JSON object.'));
+    }
+  }
+  return emit(deps, parsed.json, await call(parsed.command, args));
+}
+
+/**
+ * Polls a job until it finishes. --json prints only the final status; --jsonl
+ * prints one progress object per change, then the final response.
+ */
+async function watchJob(
+  parsed: Extract<ParsedCli, { kind: 'watch' }>,
+  call: (command: CliCommand, args: Record<string, unknown>) => Promise<CliResponse>,
+  deps: CliClientDependencies,
+  sleep: (milliseconds: number) => Promise<void>,
+): Promise<number> {
+  const machine = parsed.json || parsed.jsonl;
+  const started = Date.now();
+  let last = '';
+  while (true) {
+    const response = await call('jobs.status', { job_id: parsed.jobId });
+    if (!response.ok) return emit(deps, machine, response);
+    const view = response.result as JobStatusView;
+    const active = view.items.find((item) => item.status === 'analyzing' || item.status === 'exporting') ?? null;
+    const snapshot = { status: view.status, waiting_for: view.waiting_for, progress: view.progress, active };
+    const key = JSON.stringify(snapshot);
+    if (key !== last) {
+      last = key;
+      if (parsed.jsonl) await deps.write('stdout', `${JSON.stringify({ schema_version: CLI_PROTOCOL_VERSION, type: 'progress', job_id: parsed.jobId, ...snapshot })}\n`);
+      else if (!parsed.json) {
+        const where = active ? ` item ${active.index} ${active.status}${active.stage ? ` ${active.stage}` : ''}${active.percent === null ? '' : ` ${active.percent}%`}` : '';
+        await deps.write('stderr', `ttcut: ${view.status}${view.waiting_for ? ` (waiting for ${view.waiting_for})` : ''}${where}\n`);
       }
     }
-    return emit(deps, parsed.json, localFailure('unavailable', 'TTcut did not start in time. Open TTcut and try again.'));
-  } catch (error) {
-    return emit(deps, parsed.json, localFailure('internal_error', error instanceof Error ? error.message : String(error)));
+    const finished = Object.hasOwn(JOB_EXIT_CODES, view.status);
+    const timedOut = parsed.maxWaitSeconds !== null && Date.now() - started >= parsed.maxWaitSeconds * 1000;
+    if (finished || timedOut) {
+      await emit(deps, machine, response);
+      // Still running after --max-wait: success, and result.status says so.
+      return finished ? JOB_EXIT_CODES[view.status]! : CLI_EXIT_CODES.success;
+    }
+    await sleep(parsed.intervalSeconds * 1000);
   }
 }

@@ -1,7 +1,7 @@
 import { startMacCalibration } from './macos/analysis';
+import { sendTaskEvent, type TaskEventSink } from './task-events';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { BrowserWindow } from 'electron';
 import {
   analysisRequestSchema,
   calibrationResultSchema,
@@ -9,7 +9,6 @@ import {
   type WorkerEventV1,
 } from '../shared/contracts';
 import type { AppEvent } from '../shared/api';
-import { IPC } from '../shared/ipc';
 import { resolveUsableAnalysisComponents } from './components';
 import { logLine } from './logger';
 import { probeVideo } from './probe';
@@ -17,12 +16,12 @@ import { hasActiveTasks, spawnTracked } from './processes';
 import { analysisProcessEnvironment } from './analysis-environment';
 import { pythonRuntimeLaunch } from './python-runtime';
 
-function send(window: BrowserWindow, event: AppEvent): void {
-  if (!window.isDestroyed()) window.webContents.send(IPC.taskEvent, event);
+function send(window: TaskEventSink, event: AppEvent): void {
+  sendTaskEvent(window, event);
 }
 
 export async function startAutoCalibration(
-  window: BrowserWindow,
+  window: TaskEventSink,
   value: {
     videoPath: string;
     device: 'auto' | 'cuda' | 'cpu';

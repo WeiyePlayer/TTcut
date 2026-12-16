@@ -30,9 +30,33 @@ describe('CLI arguments', () => {
     expect(parseCliArguments(['settings', 'resolve', '--input', 'job.json'])).toMatchObject({ inputFile: 'job.json', args: {} });
   });
 
+  it('builds job requests from paths and options in any order', () => {
+    expect(parseCliArguments(['jobs', 'submit', '--select', 'highlights', '/v/a.mp4', '--bounces-gte', '8', '/v/day', '--recursive', '--output', 'merged', '--request-id', 'r-1', '--pre-roll', '5'])).toEqual({
+      kind: 'command', command: 'jobs.submit', inputFile: null, json: false, launch: true, timeoutSeconds: 60,
+      args: {
+        inputs: ['/v/a.mp4', '/v/day'], select: 'highlights', recursive: true, output: 'merged', request_id: 'r-1',
+        settings: { highlight: { kind: 'bounces', op: 'gte', value: 8 }, pre_roll_seconds: 5 },
+      },
+    });
+    expect(parseCliArguments(['jobs', 'plan', '/v', '--select', 'analyze-only'])).toMatchObject({ args: { inputs: ['/v'], select: 'analyze_only' } });
+    expect(parseCliArguments(['jobs', 'submit', '--input', 'job.json', '--request-id', 'r-2'])).toMatchObject({ inputFile: 'job.json', args: { request_id: 'r-2' } });
+    expect(parseCliArguments(['jobs', 'status', 'job_1'])).toMatchObject({ command: 'jobs.status', args: { job_id: 'job_1' } });
+    expect(parseCliArguments(['jobs', 'retry', 'job_1', '--item', '2'])).toMatchObject({ command: 'jobs.retry', args: { job_id: 'job_1', item: 2 } });
+    expect(parseCliArguments(['jobs', 'watch', 'job_1', '--jsonl', '--interval', '0.5', '--max-wait', '30'])).toEqual({
+      kind: 'watch', jobId: 'job_1', intervalSeconds: 0.5, maxWaitSeconds: 30, jsonl: true, json: false, launch: true, timeoutSeconds: 60,
+    });
+  });
+
   it('reports argument mistakes locally', () => {
     for (const argv of [
       ['jobs', 'submit'],
+      ['jobs', 'status'],
+      ['jobs', 'status', 'job_1', 'job_2'],
+      ['jobs', 'list', '/v'],
+      ['jobs', 'plan', '/v', '--request-id', 'x'],
+      ['jobs', 'submit', '--input', 'job.json', '/v'],
+      ['jobs', 'watch', 'job_1', '--interval', '0'],
+      ['jobs', 'cancel', 'job_1', '--item', '2'],
       ['constructor'],
       ['version', '--analysis-mode', 'fast'],
       ['settings', 'resolve', '--pre-roll'],
@@ -160,6 +184,53 @@ describe('CLI client', () => {
     const deps = dependencies({ readTextFile: async () => '[1, 2]' });
     await expect(runCli(['settings', 'resolve', '--input', 'job.json', '--json'], deps)).resolves.toBe(CLI_EXIT_CODES.invalid_arguments);
     expect(JSON.parse(output.stdout)).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+  });
+
+  it('keeps --request-id with a request file', async () => {
+    let sent: unknown = null;
+    const token = createCliToken();
+    const endpoint = cliEndpointAddress(directory, process.platform, directory);
+    server = new CliServer({ token, handlers: { 'jobs.submit': (args) => { sent = args; return { job_id: 'job_1' }; } } });
+    await server.listen(endpoint);
+    await writeCliDescriptor(directory, { schema_version: 1, protocol_version: 1, ...endpoint, token, pid: process.pid, app_version: '1' });
+    const deps = dependencies({ readTextFile: async () => JSON.stringify({ inputs: ['/v/a.mp4'] }) });
+    await expect(runCli(['jobs', 'submit', '--input', 'job.json', '--request-id', 'r-9', '--json'], deps)).resolves.toBe(CLI_EXIT_CODES.success);
+    expect(sent).toEqual({ inputs: ['/v/a.mp4'], request_id: 'r-9' });
+  });
+
+  it('watches a job until it finishes and exits with its outcome', async () => {
+    const statuses = ['queued', 'running', 'running', 'partial_failure'];
+    let calls = 0;
+    const token = createCliToken();
+    const endpoint = cliEndpointAddress(directory, process.platform, directory);
+    server = new CliServer({ token, handlers: { 'jobs.status': () => {
+      const status = statuses[Math.min(calls, statuses.length - 1)]!;
+      calls += 1;
+      return { job_id: 'job_1', status, waiting_for: null, progress: { done: calls }, items: [{ index: 1, status: status === 'running' ? 'analyzing' : 'pending', stage: null, percent: calls * 10 }] };
+    } } });
+    await server.listen(endpoint);
+    await writeCliDescriptor(directory, { schema_version: 1, protocol_version: 1, ...endpoint, token, pid: process.pid, app_version: '1' });
+    await expect(runCli(['jobs', 'watch', 'job_1', '--jsonl'], dependencies())).resolves.toBe(CLI_EXIT_CODES.partial_failure);
+    const lines = output.stdout.trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(lines.slice(0, -1).every((line) => line.type === 'progress')).toBe(true);
+    expect(lines.at(-1)).toMatchObject({ ok: true, result: { status: 'partial_failure' } });
+    expect(calls).toBe(4);
+
+    output = { stdout: '', stderr: '' };
+    calls = 0;
+    await expect(runCli(['jobs', 'watch', 'job_1', '--json'], dependencies())).resolves.toBe(CLI_EXIT_CODES.partial_failure);
+    expect(output.stdout.trim().split('\n')).toHaveLength(1);
+  });
+
+  it('stops watching after --max-wait and reports the job still running', async () => {
+    const token = createCliToken();
+    const endpoint = cliEndpointAddress(directory, process.platform, directory);
+    server = new CliServer({ token, handlers: { 'jobs.status': () => ({ job_id: 'job_1', status: 'running', waiting_for: 'desktop_task', progress: {}, items: [] }) } });
+    await server.listen(endpoint);
+    await writeCliDescriptor(directory, { schema_version: 1, protocol_version: 1, ...endpoint, token, pid: process.pid, app_version: '1' });
+    await expect(runCli(['jobs', 'watch', 'job_1', '--json', '--max-wait', '0.01', '--interval', '0.2'], dependencies({ sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 20))) })))
+      .resolves.toBe(CLI_EXIT_CODES.success);
+    expect(JSON.parse(output.stdout)).toMatchObject({ result: { status: 'running' } });
   });
 
   it('prints machine-readable help without contacting TTcut', async () => {

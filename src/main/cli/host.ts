@@ -1,14 +1,38 @@
+import path from 'node:path';
 import { app } from 'electron';
+import { startAnalysis } from '../analysis';
+import { startBatchExport } from '../batch-export';
+import { startExport } from '../export';
+import { getHistoryStore } from '../history';
+import { cancelTask, hasActiveTasks } from '../processes';
 import { CLI_PROTOCOL_VERSION } from '../../shared/cli-protocol';
 import { inspectInstalledComponents } from '../component-status';
 import { logLine } from '../logger';
 import { getPlatformCompatibility } from '../platform-compatibility';
 import { DEFAULT_SETTINGS, loadConfiguredSettings, loadSettings } from '../settings';
 import { createCliCommandHandlers } from './commands';
+import { createJobCommandHandlers } from './job-commands';
+import { CliJobManager } from './jobs';
 import { cliEndpointAddress, createCliToken, removeCliDescriptorSync, writeCliDescriptor } from './endpoint';
 import { CliServer } from './server';
 
 let server: CliServer | null = null;
+let jobs: CliJobManager | null = null;
+
+/** A CLI job owns the one task slot right now; desktop pages must not start another. */
+export function cliTaskRunning(): boolean {
+  return jobs?.isRunningTask() ?? false;
+}
+
+/** Before TTcut cancels all tasks to exit: CLI jobs stop starting work and stay resumable. */
+export function stopCliJobs(): void {
+  jobs?.stop();
+}
+
+/** CLI jobs that are queued or running, so closing TTcut can warn first. */
+export function cliJobsUnfinished(): boolean {
+  return jobs?.hasUnfinishedWork() ?? false;
+}
 
 function log(level: string, message: string): void {
   void logLine('cli', level, message).catch(() => undefined);
@@ -20,19 +44,43 @@ export async function startCliHost(productName: string): Promise<void> {
   const userData = app.getPath('userData');
   const token = createCliToken();
   const endpoint = cliEndpointAddress(userData);
+  const manager = new CliJobManager({
+    directory: path.join(userData, 'cli', 'jobs'),
+    startAnalysis,
+    startExport,
+    startBatchExport,
+    cancelTask: (taskId) => cancelTask(taskId, 'user'),
+    hasActiveTasks,
+    loadAnalysis: async (analysisId) => (await getHistoryStore().open(analysisId)).analysis,
+    log,
+  });
+  try {
+    await manager.load();
+  } catch (error) {
+    log('ERROR', `CLI jobs could not be loaded: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  jobs = manager;
   const candidate = new CliServer({
     token,
-    handlers: createCliCommandHandlers({
-      appVersion: app.getVersion(),
-      productName,
-      platform: process.platform,
-      arch: process.arch,
-      loadSettings,
-      loadConfiguredSettings,
-      defaultSettings: DEFAULT_SETTINGS,
-      inspectComponents: inspectInstalledComponents,
-      platformCompatibility: getPlatformCompatibility,
-    }),
+    handlers: {
+      ...createJobCommandHandlers({
+        manager,
+        loadConfiguredSettings,
+        defaultSettings: DEFAULT_SETTINGS,
+        inspectComponents: inspectInstalledComponents,
+      }),
+      ...createCliCommandHandlers({
+        appVersion: app.getVersion(),
+        productName,
+        platform: process.platform,
+        arch: process.arch,
+        loadSettings,
+        loadConfiguredSettings,
+        defaultSettings: DEFAULT_SETTINGS,
+        inspectComponents: inspectInstalledComponents,
+        platformCompatibility: getPlatformCompatibility,
+      }),
+    },
     onRequest: ({ command, code, error }) => {
       // Command names and outcomes only: arguments may hold private paths or names.
       const detail = code === 'internal_error' && error instanceof Error ? ` ${error.stack ?? error.message}` : '';
