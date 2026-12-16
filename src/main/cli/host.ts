@@ -2,9 +2,9 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
 import { startAnalysis } from '../analysis';
-import { startBatchExport } from '../batch-export';
 import { startExport } from '../export';
 import { getHistoryStore } from '../history';
+import { startPlanExport } from '../plan-export';
 import { cancelTask, hasActiveTasks } from '../processes';
 import type { AgentStatus } from '../../shared/agent';
 import { CLI_PROTOCOL_VERSION } from '../../shared/cli-protocol';
@@ -96,10 +96,13 @@ export async function startCliHost(productName: string): Promise<void> {
     directory: path.join(userData, 'cli', 'jobs'),
     startAnalysis,
     startExport,
-    startBatchExport,
+    startPlanExport,
     cancelTask: (taskId) => cancelTask(taskId, 'user'),
     hasActiveTasks,
-    loadAnalysis: async (analysisId) => (await getHistoryStore().open(analysisId)).analysis,
+    loadAnalysis: async (analysisId) => {
+      const record = await getHistoryStore().open(analysisId);
+      return { analysis: record.analysis, analyzed_at: record.analyzed_at };
+    },
     log,
   });
   try {

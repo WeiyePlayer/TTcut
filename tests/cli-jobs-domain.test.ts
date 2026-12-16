@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import provenance from './fixtures/hybrid-provenance.json';
 import mobilenetResult from './fixtures/mobilenet-small-result-v4.json';
-import { cliJobRequestSchema, effectiveSelect, finalJobStatus, mergedOutputSupported, selectionForAnalysis } from '../src/domain/cli-jobs';
+import { cliJobRequestSchema, effectiveSelect, finalJobStatus, mergedExportPlan, selectionForAnalysis } from '../src/domain/cli-jobs';
+import { createCutGroups } from '../src/domain/segments';
+import { exportPlanSchema } from '../src/shared/export-plan';
 import { validateCustomExportSegments } from '../src/domain/custom-clips';
 import { analysisResultSchema, type AnalysisResultV1 } from '../src/shared/contracts';
 import type { EffectiveHighlight } from '../src/domain/job-settings';
@@ -41,11 +43,43 @@ describe('CLI job requests', () => {
     expect(cliJobRequestSchema.safeParse({ inputs: ['/v'], destination: '/tmp' }).success).toBe(false);
   });
 
-  it('allows merged output only for selections the batch export takes', () => {
-    expect(mergedOutputSupported('all', productDefault)).toBe(true);
-    expect(mergedOutputSupported('highlights', { kind: 'bounces', op: 'gt', value: 7 })).toBe(true);
-    expect(mergedOutputSupported('highlights', { kind: 'bounces', op: 'gt', value: 8 })).toBe(false);
-    expect(mergedOutputSupported('highlights', { kind: 'bounces', op: 'gte', value: 5 })).toBe(false);
+});
+
+describe('merged export plan', () => {
+  const first = hybrid([[10, 14, 7], [30, 36, 8], [60, 68, 9]]);
+  const second = hybrid([[5, 9, 12], [40, 44, 2]]);
+  const empty = hybrid([[5, 9, 1]]);
+  const source = (index: number, analysis: AnalysisResultV1, selection: ReturnType<typeof pick>) => ({
+    index, analysis_id: `${index}1111111-1111-4111-8111-111111111111`, analyzed_at: `t${index}`, analysis, selection,
+  });
+  const pick = (analysis: AnalysisResultV1, highlight: EffectiveHighlight) => {
+    const choice = selectionForAnalysis(analysis, 'highlights', settings(highlight));
+    if (choice.kind !== 'export') throw new Error(choice.kind);
+    return choice.selection;
+  };
+
+  it('expands a desktop selection exactly as the merged batch export does', () => {
+    const selection = pick(first, { kind: 'bounces', op: 'gt', value: 7 });
+    const plan = mergedExportPlan([source(1, first, selection)])!;
+    const groups = createCutGroups(first, selection).sort((a, b) => a.start - b.start);
+    expect(plan.segments.map((segment) => [segment.start_seconds, segment.end_seconds])).toEqual(groups.map((group) => [group.start, group.end]));
+    expect(plan.outputs).toEqual([{ output_id: 'merged', segment_ids: plan.segments.map((segment) => segment.segment_id), label: '合并集锦' }]);
+  });
+
+  it('merges any bounce count, keeps job order, leaves out sources without segments and is a valid plan', () => {
+    const atLeastEight = { kind: 'bounces', op: 'gte', value: 8 } as const;
+    const plan = mergedExportPlan([
+      source(1, first, pick(first, atLeastEight)),
+      source(2, empty, { mode: 'all', ...rolls }),
+      source(3, second, pick(second, atLeastEight)),
+    ])!;
+    expect(exportPlanSchema.parse(plan)).toEqual(plan);
+    expect(plan.sources.map((item) => [item.source_key, item.analyzed_at])).toEqual([['item-1', 't1'], ['item-2', 't2'], ['item-3', 't3']]);
+    // 30–36 (8) and 60–68 (9) from the first video, every rally of the second, then 5–9 (12) from the third.
+    expect(plan.segments.map((segment) => [segment.source_key, segment.rally_id])).toEqual([
+      ['item-1', 'rally_002'], ['item-1', 'rally_003'], ['item-2', 'rally_001'], ['item-3', 'rally_001'],
+    ]);
+    expect(mergedExportPlan([])).toBeNull();
   });
 });
 

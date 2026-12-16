@@ -3,6 +3,7 @@ import path from 'node:path';
 import {
   finalJobStatus,
   isTerminalJobStatus,
+  mergedExportPlan,
   selectionForAnalysis,
   type CliItemStatus,
   type CliJobRequest,
@@ -11,7 +12,8 @@ import {
 } from '../../domain/cli-jobs';
 import type { ResolvedJobSettings } from '../../domain/job-settings';
 import type { AppEvent } from '../../shared/api';
-import type { AnalysisMode, AnalysisResultV1, BatchExportRequest, CalibrationChoice, CutSelectionV1, ExportRequest } from '../../shared/contracts';
+import type { AnalysisMode, AnalysisResultV1, CalibrationChoice, CutSelectionV1, ExportRequest } from '../../shared/contracts';
+import type { ExportPlan, PlanExportRequest } from '../../shared/export-plan';
 import { taskEventListener, type TaskEventSink } from '../task-events';
 import type { JobInputFile, RejectedInput } from './job-inputs';
 
@@ -46,7 +48,13 @@ export type CliJob = {
   settings: ResolvedJobSettings;
   rejected_inputs: RejectedInput[];
   items: CliJobItem[];
-  merged: null | { status: 'pending' | 'running' | 'done' | 'skipped' | 'failed' | 'cancelled'; output_path: string | null; error: { code: string; message: string } | null };
+  merged: null | {
+    status: 'pending' | 'running' | 'done' | 'skipped' | 'failed' | 'cancelled';
+    output_path: string | null;
+    error: { code: string; message: string } | null;
+    /** The export plan last rendered, kept with the job as the record of what went into the video. */
+    plan?: ExportPlan | null;
+  };
   waiting_for: 'desktop_task' | null;
   cancel_requested: boolean;
 };
@@ -64,10 +72,11 @@ export type CliJobManagerDependencies = {
   directory: string;
   startAnalysis(sink: TaskEventSink, options: AnalysisStartOptions): Promise<string>;
   startExport(sink: TaskEventSink, request: ExportRequest): Promise<string>;
-  startBatchExport(sink: TaskEventSink, request: BatchExportRequest): Promise<string>;
+  startPlanExport(sink: TaskEventSink, request: PlanExportRequest): Promise<string>;
   cancelTask(taskId: string): unknown;
   hasActiveTasks(): boolean;
-  loadAnalysis(analysisId: string): Promise<AnalysisResultV1>;
+  /** A finished analysis and when it was made, which identifies it in an export plan. */
+  loadAnalysis(analysisId: string): Promise<{ analysis: AnalysisResultV1; analyzed_at: string }>;
   now?(): Date;
   sleep?(milliseconds: number): Promise<void>;
   busyPollMs?: number;
@@ -344,7 +353,7 @@ export class CliJobManager {
   private async analyzeItem(job: CliJob, item: CliJobItem): Promise<AnalysisResultV1 | null> {
     if (item.analysis_id) {
       try {
-        return await this.deps.loadAnalysis(item.analysis_id);
+        return (await this.deps.loadAnalysis(item.analysis_id)).analysis;
       } catch {
         item.analysis_id = null;
         item.selection = null;
@@ -445,18 +454,22 @@ export class CliJobManager {
 
   private async mergeOutputs(job: CliJob): Promise<boolean> {
     const merged = job.merged!;
-    const items = job.items.filter((item) => item.status === 'done' && item.analysis_id && item.selection && item.selection.value.mode !== 'custom');
-    if (items.length === 0) {
-      merged.status = 'skipped';
-      return false;
-    }
+    const items = job.items.filter((item) => item.status === 'done' && item.analysis_id && item.selection);
     merged.status = 'running';
     await this.touch(job);
     let terminal: Terminal;
     try {
-      terminal = await this.runTask(job, (sink) => this.deps.startBatchExport(sink, {
-        items: items.map((item) => ({ analysis_id: item.analysis_id!, selection: item.selection!.value as BatchExportRequest['items'][number]['selection'] })),
-      }), () => undefined);
+      const sources = await Promise.all(items.map(async (item) => {
+        const { analysis, analyzed_at } = await this.deps.loadAnalysis(item.analysis_id!);
+        return { index: item.index, analysis_id: item.analysis_id!, analyzed_at, analysis, selection: item.selection!.value };
+      }));
+      const plan = mergedExportPlan(sources);
+      merged.plan = plan;
+      if (!plan) {
+        merged.status = 'skipped';
+        return false;
+      }
+      terminal = await this.runTask(job, (sink) => this.deps.startPlanExport(sink, { plan, output_id: 'merged' }), () => undefined);
     } catch (error) {
       if (error instanceof JobCancelled || error instanceof JobStopped) throw error;
       merged.status = 'failed';

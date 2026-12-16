@@ -10,7 +10,8 @@ import {
   type Rally,
 } from '../shared/contracts';
 import { jobSettingsRequestSchema, type EffectiveHighlight, type EffectiveJobSettings } from './job-settings';
-import { buildCutGroups, exportExclusions, selectRallies, SelectionError } from './segments';
+import type { ExportPlan } from '../shared/export-plan';
+import { buildCutGroups, createCutGroups, exportExclusions, selectRallies, SelectionError } from './segments';
 
 export const CLI_JOB_MAX_INPUTS = 500;
 
@@ -45,13 +46,39 @@ function isTierThreshold(value: number): value is typeof HIGHLIGHT_VALUES[number
   return (HIGHLIGHT_VALUES as readonly number[]).includes(value);
 }
 
+export type MergeSource = { index: number; analysis_id: string; analyzed_at: string; analysis: AnalysisResultV1; selection: CutSelectionV1 };
+
 /**
- * Merged output goes through the existing batch export, which only takes the
- * desktop selections. Other bounce counts need the export plan (development plan §5.3).
+ * One merged video as an export plan: each source's groups in time order,
+ * sources in job order, named like the desktop's merged export. Desktop
+ * selections expand exactly as the batch export expands them; other bounce
+ * counts use the custom segments chosen for the item. Null when nothing matched.
  */
-export function mergedOutputSupported(select: CliJobSelect, highlight: EffectiveHighlight): boolean {
-  if (select !== 'highlights') return true;
-  return highlight.kind !== 'bounces' || (highlight.op === 'gt' && isTierThreshold(highlight.value));
+export function mergedExportPlan(sources: readonly MergeSource[], label = '合并集锦'): ExportPlan | null {
+  const plan: ExportPlan = { schema_version: 1, sources: [], segments: [], outputs: [] };
+  for (const source of sources) {
+    let groups: Array<{ start: number; end: number; rallyId: string | null }>;
+    if (source.selection.mode === 'custom') {
+      groups = source.selection.segments.map((segment) => ({ start: segment.start_time_seconds, end: segment.end_time_seconds, rallyId: 'rally_id' in segment ? segment.rally_id : null }));
+    } else {
+      try {
+        groups = createCutGroups(source.analysis, source.selection).map((group) => ({ start: group.start, end: group.end, rallyId: group.rallyIds[0] ?? null }));
+      } catch (error) {
+        if (!(error instanceof SelectionError) || !['NO_RALLIES', 'NO_HIGHLIGHTS'].includes(error.code)) throw error;
+        groups = [];
+      }
+    }
+    groups = groups.filter((group) => group.end > group.start).sort((left, right) => left.start - right.start);
+    if (groups.length === 0) continue;
+    const key = `item-${source.index}`;
+    plan.sources.push({ source_key: key, analysis_id: source.analysis_id, analyzed_at: source.analyzed_at, draft_revision: null });
+    for (const [position, group] of groups.entries()) {
+      plan.segments.push({ segment_id: `${key}-${position + 1}`, source_key: key, rally_id: group.rallyId, start_seconds: group.start, end_seconds: group.end });
+    }
+  }
+  if (plan.segments.length === 0) return null;
+  plan.outputs.push({ output_id: 'merged', segment_ids: plan.segments.map((segment) => segment.segment_id), label });
+  return plan;
 }
 
 export type ItemSelection =

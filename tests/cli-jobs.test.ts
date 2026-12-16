@@ -7,6 +7,7 @@ import provenance from './fixtures/hybrid-provenance.json';
 import { CliError } from '../src/shared/cli-protocol';
 import { analysisResultSchema, type AnalysisResultV1, type AppSettings, type ComponentStatus } from '../src/shared/contracts';
 import type { AppEvent } from '../src/shared/api';
+import type { PlanExportRequest } from '../src/shared/export-plan';
 import { createJobCommandHandlers } from '../src/main/cli/job-commands';
 import { CliJobManager, jobView, type AnalysisStartOptions } from '../src/main/cli/jobs';
 import { taskEventListener, type TaskEventSink } from '../src/main/task-events';
@@ -82,9 +83,9 @@ class FakeTasks {
     return taskId;
   }
 
-  async startBatchExport(sink: TaskEventSink, request: { items: unknown[] }): Promise<string> {
+  async startPlanExport(sink: TaskEventSink, request: PlanExportRequest): Promise<string> {
     const taskId = `task-${++this.counter}`;
-    this.started.push({ kind: 'batch', target: String(request.items.length), options: request });
+    this.started.push({ kind: 'plan', target: String(request.plan.segments.length), options: request });
     setImmediate(() => this.emit(sink, { type: 'batch-export-result', taskId, data: { outputPath: '/out/merged.mp4', mediaUrl: 'x', width: 1, height: 1, skippedAnalysisIds: [] } }));
     return taskId;
   }
@@ -117,13 +118,13 @@ describe('CLI jobs', () => {
     directory: path.join(root, 'jobs'),
     startAnalysis: (sink, options) => tasks.startAnalysis(sink, options),
     startExport: (sink, request) => tasks.startExport(sink, request),
-    startBatchExport: (sink, request) => tasks.startBatchExport(sink, request),
+    startPlanExport: (sink, request) => tasks.startPlanExport(sink, request),
     cancelTask: (taskId) => tasks.cancelTask(taskId),
     hasActiveTasks: () => tasks.active,
     loadAnalysis: async (id) => {
       const found = tasks.analyses.get(id);
       if (!found) throw new Error('HISTORY_NOT_FOUND');
-      return found;
+      return { analysis: found, analyzed_at: `analyzed-${id}` };
     },
     sleep: () => new Promise((resolve) => setTimeout(resolve, 5)),
     busyPollMs: 5,
@@ -158,12 +159,14 @@ describe('CLI jobs', () => {
     expect(manager.list()).toEqual([]);
   });
 
-  it('refuses merged output for bounce counts the batch export cannot take, and explicit manual calibration', async () => {
+  it('refuses explicit manual calibration, and accepts any bounce count for a merged video', async () => {
     const plan = await handlers()['jobs.plan']!({ inputs: [video('a.mp4')], output: 'merged', settings: { calibration_method: 'manual', highlight: { kind: 'bounces', op: 'gte', value: 8 } } }) as Record<string, any>;
     expect(plan.ready).toBe(false);
-    expect(plan.problems.map((problem: { code: string }) => problem.code)).toEqual(['manual_calibration_unavailable', 'merged_bounce_condition_unavailable']);
-    await expect(handlers()['jobs.submit']!({ inputs: [video('a.mp4')], output: 'merged', settings: { highlight: { kind: 'bounces', op: 'gte', value: 8 } } }))
+    expect(plan.problems.map((problem: { code: string }) => problem.code)).toEqual(['manual_calibration_unavailable']);
+    await expect(handlers()['jobs.submit']!({ inputs: [video('a.mp4')], output: 'merged', settings: { calibration_method: 'manual' } }))
       .rejects.toMatchObject({ code: 'capability_missing' });
+    const merged = await handlers()['jobs.plan']!({ inputs: [video('a.mp4')], output: 'merged', settings: { highlight: { kind: 'bounces', op: 'gte', value: 8 } } }) as Record<string, any>;
+    expect(merged).toMatchObject({ ready: true, problems: [] });
   });
 
   it('analyzes and exports each video, continuing past a failure and a video without matches', async () => {
@@ -247,8 +250,21 @@ describe('CLI jobs', () => {
     const view = jobView(manager.get('job_1')!);
     expect(view).toMatchObject({ status: 'completed', merged: { status: 'done', output_path: '/out/merged.mp4' } });
     expect(view.items.map((item) => item.status)).toEqual(['done', 'skipped']);
-    expect(tasks.started.map((task) => task.kind)).toEqual(['analysis', 'analysis', 'batch']);
-    expect(tasks.started.at(-1)?.options).toEqual({ items: [{ analysis_id: 'analysis-a.mp4', selection: expect.objectContaining({ mode: 'highlight' }) }] });
+    expect(tasks.started.map((task) => task.kind)).toEqual(['analysis', 'analysis', 'plan']);
+    const request = tasks.started.at(-1)!.options as PlanExportRequest;
+    expect(request.output_id).toBe('merged');
+    expect(request.plan.sources).toEqual([{ source_key: 'item-1', analysis_id: 'analysis-a.mp4', analyzed_at: 'analyzed-analysis-a.mp4', draft_revision: null }]);
+    expect(request.plan.outputs[0]).toMatchObject({ label: '合并集锦', segment_ids: ['item-1-1'] });
+    expect(manager.get('job_1')!.merged!.plan).toEqual(request.plan);
+  });
+
+  it('merges a bounce count the desktop highlights do not offer', async () => {
+    tasks.behaviour.set('b.mp4', { analysis: hybrid([7, 8]) });
+    await handlers()['jobs.submit']!({ inputs: [video('a.mp4'), video('b.mp4')], output: 'merged', settings: { highlight: { kind: 'bounces', op: 'gte', value: 8 } } });
+    await manager.whenIdle();
+    expect(jobView(manager.get('job_1')!)).toMatchObject({ status: 'completed', merged: { status: 'done' } });
+    const request = tasks.started.at(-1)!.options as PlanExportRequest;
+    expect(request.plan.segments.map((segment) => [segment.source_key, segment.rally_id])).toEqual([['item-1', 'rally_001'], ['item-2', 'rally_002']]);
   });
 
   it('returns the same job for a repeated request ID and refuses a different job under it', async () => {

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { cliJobRequestSchema, effectiveSelect, mergedOutputSupported } from '../../domain/cli-jobs';
+import { cliJobRequestSchema, effectiveSelect } from '../../domain/cli-jobs';
 import { JobSettingsConflict, resolveJobSettings } from '../../domain/job-settings';
 import { CliError } from '../../shared/cli-protocol';
 import type { AppSettings, ComponentStatus } from '../../shared/contracts';
@@ -47,9 +47,6 @@ async function planJob(rawArgs: Record<string, unknown>, deps: JobCommandDepende
     problems.push({ code: 'manual_calibration_unavailable', message: 'Manual table corners cannot be given through the CLI yet. Calibrate in TTcut, or allow automatic calibration.' });
   } else if (settings.effective_settings.calibration_method === 'manual') {
     notes.push('batch_calibrates_automatically');
-  }
-  if (request.output === 'merged' && !mergedOutputSupported(select, settings.effective_settings.highlight)) {
-    problems.push({ code: 'merged_bounce_condition_unavailable', message: 'A merged video supports more than 3, 5 or 7 bounces for now. Use separate outputs for other counts.' });
   }
   const components = await deps.inspectComponents();
   if (!components.analysis.available) problems.push({ code: 'analysis_component_missing', message: 'The analysis component is not available. Run "ttcut doctor".' });
