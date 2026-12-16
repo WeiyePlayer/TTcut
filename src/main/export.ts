@@ -4,7 +4,7 @@ import { loadSettings } from './settings';
 import { access, mkdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { dialog, type BrowserWindow } from 'electron';
+import { dialog } from 'electron';
 import type { AppEvent } from '../shared/api';
 import {
   exportRequestSchema,
@@ -18,7 +18,7 @@ import {
   type ScoreboardScore,
   type VideoMetadata,
 } from '../shared/contracts';
-import { IPC } from '../shared/ipc';
+import { sendTaskEvent, type TaskTarget } from './task-events';
 import {
   assessFastConcatDuration,
   assessExportDuration,
@@ -154,9 +154,9 @@ function timingInfo(timing: ExportTimingAssessment): ExportTimingInfo {
   };
 }
 
-function send(window: BrowserWindow, event: AppEvent): void {
+function send(target: TaskTarget, event: AppEvent): void {
   notifyExportEvent(event);
-  if (!window.isDestroyed()) window.webContents.send(IPC.taskEvent, event);
+  sendTaskEvent(target, event);
 }
 
 async function available(filePath: string): Promise<boolean> {
@@ -227,13 +227,14 @@ export async function retainUsableExportOutput(
 }
 
 // Runs before the export task exists, so a fallback is logged under 'app', not a task ID.
-async function chooseOutput(window: BrowserWindow, input: string, request: ExportRequest): Promise<string> {
+async function chooseOutput(target: TaskTarget, input: string, request: ExportRequest): Promise<string> {
   const base = path.basename(input, path.extname(input));
   const label = (request.mode_label ?? request.selection.mode).replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').trim();
   if (request.destination === 'source') {
     return uniqueOutput(input, label || request.selection.mode, await resolveWritableOutputDirectory(input));
   }
-  const result = await dialog.showSaveDialog(window, {
+  if (typeof target === 'function') throw new Error('INVALID_EXPORT_DESTINATION');
+  const result = await dialog.showSaveDialog(target, {
     title: 'Save TTcut video',
     defaultPath: path.join(await defaultSaveDialogDirectory(input), `${base}_TTcut.mp4`),
     filters: [{ name: 'MP4 video', extensions: ['mp4'] }],
@@ -318,7 +319,7 @@ export function clearExportProgress(taskId: string): void {
 }
 
 export async function runFfmpeg(
-  window: BrowserWindow,
+  target: TaskTarget,
   taskId: string,
   executable: string,
   args: string[],
@@ -347,7 +348,7 @@ export async function runFfmpeg(
             const candidate = mapFfmpegProgress(seconds, totalDuration, progressRange);
             const percent = Math.max(lastExportProgress.get(taskId) ?? 0, candidate);
             lastExportProgress.set(taskId, percent);
-            send(window, {
+            send(target, {
               type: 'progress',
               data: {
                 taskId,
@@ -644,7 +645,7 @@ async function writeScoreboardAssets(
 }
 
 async function encodeExportSegment(
-  window: BrowserWindow,
+  target: TaskTarget,
   taskId: string,
   components: { ffmpeg: string; mediaEncoder: MediaEncoder },
   segment: {
@@ -654,7 +655,7 @@ async function encodeExportSegment(
   signal?: AbortSignal,
 ): Promise<ExportValidationResult> {
   const { video, group, output } = segment;
-  const encode = (seekStart: number) => runFfmpeg(window, taskId, components.ffmpeg,
+  const encode = (seekStart: number) => runFfmpeg(target, taskId, components.ffmpeg,
     buildSegmentReencodeArgs(video.path, output, group, seekStart, video, components.mediaEncoder, segment.scoreboard),
     group.end - group.start, segment.stage, { segmentIndex: segment.index, seekStart }, segment.progressRange);
   try {
@@ -671,7 +672,7 @@ async function encodeExportSegment(
 }
 
 async function executeFastSegmented(
-  window: BrowserWindow,
+  target: TaskTarget,
   taskId: string,
   components: { ffmpeg: string; ffprobe: string; mediaEncoder: MediaEncoder },
   analysisVideo: VideoMetadata,
@@ -706,7 +707,7 @@ async function executeFastSegmented(
         + ` seekStart=${seekStart.toFixed(6)} encoder=${selectMediaEncoder(exportColorPlan(analysisVideo).target, components.mediaEncoder)}`,
     );
     try {
-      const validation = await encodeExportSegment(window, taskId, components, {
+      const validation = await encodeExportSegment(target, taskId, components, {
         video: analysisVideo, group, output: segmentPath, seekStart, stage: 'cutting-and-exporting',
         index: index + 1, progressRange, scoreboard: scoreboards?.[index],
       }, signal);
@@ -740,7 +741,7 @@ async function executeFastSegmented(
   );
   try {
     await runFfmpeg(
-      window,
+      target,
       taskId,
       components.ffmpeg,
       buildConcatArgs(manifest, partial, analysisVideo),
@@ -759,7 +760,7 @@ async function executeFastSegmented(
 }
 
 async function executeFastSingle(
-  window: BrowserWindow,
+  target: TaskTarget,
   taskId: string,
   components: { ffmpeg: string; ffprobe: string; mediaEncoder: MediaEncoder },
   analysisVideo: VideoMetadata,
@@ -780,7 +781,7 @@ async function executeFastSingle(
   );
   let validation: ExportValidationResult;
   try {
-    validation = await encodeExportSegment(window, taskId, components, {
+    validation = await encodeExportSegment(target, taskId, components, {
       video: analysisVideo, group, output: partial, seekStart, stage: 'cutting-and-exporting',
       index: 1, progressRange, scoreboard,
     }, signal);
@@ -792,7 +793,7 @@ async function executeFastSingle(
 }
 
 async function executeExport(
-  window: BrowserWindow,
+  target: TaskTarget,
   taskId: string,
   request: ExportRequest,
   record: Awaited<ReturnType<ReturnType<typeof getHistoryStore>['open']>>,
@@ -820,7 +821,7 @@ async function executeExport(
     terminalEvent = { type: 'error', taskId, code, message };
   };
   try {
-    send(window, { type: 'progress', data: { taskId, kind: 'export', stage: 'preparing', percent: 0 } });
+    send(target, { type: 'progress', data: { taskId, kind: 'export', stage: 'preparing', percent: 0 } });
     // Resolve the task-local source only after the task is registered, so the
     // complete CFR check can be cancelled while the renderer has its task ID.
     analysis = { ...analysis, video: await exportSourceVideo(analysis, signal, cfr) };
@@ -842,7 +843,7 @@ async function executeExport(
     const requestedBudget = assessExportDuration(duration, duration, groups.length, analysis.video);
     await logExportTiming(taskId, 'Export timing budget (fast segmented)', requestedBudget, analysis.video);
     if (process.platform === 'darwin') {
-      const rendered = await renderMacMedia(taskId, 'export', analysis.video.path, partial, groups, (percent) => send(window, { type: 'progress', data: { taskId, kind: 'export', stage: 'cutting', percent } }), { scoreboards: scoreboardAssets, hardwareEncode });
+      const rendered = await renderMacMedia(taskId, 'export', analysis.video.path, partial, groups, (percent) => send(target, { type: 'progress', data: { taskId, kind: 'export', stage: 'cutting', percent } }), { scoreboards: scoreboardAssets, hardwareEncode });
       if (!rendered) throw new Error('EXPORT_INVALID');
       finalMetadata = rendered;
       finalTiming = assessExportDuration(rendered.duration_seconds, duration, groups.length, analysis.video);
@@ -863,7 +864,7 @@ async function executeExport(
     if (canCopy) {
       try {
         await runFfmpeg(
-          window,
+          target,
           taskId,
           components.ffmpeg,
           buildStreamCopyArgs(analysis.video.path, partial, groups[0]!, analysis.video),
@@ -891,7 +892,7 @@ async function executeExport(
         await logLine(taskId, 'WARN', `Stream copy rejected; accurate encode follows: ${String(error)}`);
         await rm(partial, { force: true });
         const validation = await executeFastSingle(
-          window,
+          target,
           taskId,
           components,
           analysis.video,
@@ -909,7 +910,7 @@ async function executeExport(
       }
     } else if (groups.length > 1) {
       const encodedSegmentDurations = await executeFastSegmented(
-        window,
+        target,
         taskId,
         components,
         analysis.video,
@@ -946,7 +947,7 @@ async function executeExport(
       await logExportTiming(taskId, 'Fast final requested timing', requestedTiming, analysis.video);
     } else {
       const validation = await executeFastSingle(
-        window,
+        target,
         taskId,
         components,
         analysis.video,
@@ -992,7 +993,7 @@ async function executeExport(
       outputColor: outputColor(finalMetadata),
       ...(historyWarning ? { warning: historyWarning } : {}),
     };
-    send(window, { type: 'progress', data: { taskId, kind: 'export', stage: 'complete', percent: 100 } });
+    send(target, { type: 'progress', data: { taskId, kind: 'export', stage: 'complete', percent: 100 } });
     lastExportProgress.set(taskId, 100);
     if (!historyWarning) await logLine(taskId, 'INFO', 'Export history updated; cleaning temporary segments');
     if (!terminalEvent && markTaskTerminal(taskId)) {
@@ -1084,7 +1085,7 @@ async function executeExport(
             outputColor: outputColor(recoveredMetadata),
             warning: { code, message },
           };
-          send(window, { type: 'progress', data: { taskId, kind: 'export', stage: 'complete', percent: 100 } });
+          send(target, { type: 'progress', data: { taskId, kind: 'export', stage: 'complete', percent: 100 } });
           lastExportProgress.set(taskId, 100);
           if (!terminalEvent && markTaskTerminal(taskId)) {
             terminalEvent = { type: 'export-result', taskId, data: result };
@@ -1121,7 +1122,7 @@ async function executeExport(
     endTrackedTask(taskId);
     if (terminalEvent) {
       await logLine(taskId, 'INFO', `Export terminal event: ${terminalEvent.type}`).catch(() => undefined);
-      send(window, terminalEvent);
+      send(target, terminalEvent);
     }
   }
 }
@@ -1147,7 +1148,7 @@ function artifactFailure(
 }
 
 async function executeCustomArtifactExport(
-  window: BrowserWindow,
+  target: TaskTarget,
   taskId: string,
   record: Awaited<ReturnType<ReturnType<typeof getHistoryStore>['open']>>,
   outputs: { rallyVideos: boolean; premiereXml: boolean },
@@ -1176,7 +1177,7 @@ async function executeCustomArtifactExport(
   try {
     const signal = getTaskController(taskId)?.signal;
     const cfr = createExportCfrResolver(analysis, signal);
-    send(window, { type: 'progress', data: { taskId, kind: 'export', stage: 'preparing-artifacts', percent: 0, current: 0, total: segments.length } });
+    send(target, { type: 'progress', data: { taskId, kind: 'export', stage: 'preparing-artifacts', percent: 0, current: 0, total: segments.length } });
 
     if (outputs.premiereXml) {
       let partialPath: string | null = null;
@@ -1184,7 +1185,7 @@ async function executeCustomArtifactExport(
       let cfrFinalPath: string | null = null;
       try {
         assertExportNotCancelled(taskId);
-        send(window, { type: 'progress', data: { taskId, kind: 'export', stage: 'writing-xml', percent: 2, current: 0, total: segments.length } });
+        send(target, { type: 'progress', data: { taskId, kind: 'export', stage: 'writing-xml', percent: 2, current: 0, total: segments.length } });
         const base = path.basename(sourceVideoPath, path.extname(sourceVideoPath));
         const finalPath = path.join(outputDirectory, `${base}_TTcut_自定义.xml`);
         partialPath = path.join(outputDirectory, `.${base}_TTcut_自定义.${taskId}.partial.xml`);
@@ -1295,7 +1296,7 @@ async function executeCustomArtifactExport(
           endPercent: 5 + (completedDuration + segmentDuration) / totalDuration * 90,
         };
         const percent = Math.round(progressRange.startPercent);
-        send(window, { type: 'progress', data: { taskId, kind: 'export', stage: 'exporting-rallies', percent, current: position, total: segments.length } });
+        send(target, { type: 'progress', data: { taskId, kind: 'export', stage: 'exporting-rallies', percent, current: position, total: segments.length } });
         try {
           const usesCfr = analysis.processing?.mode === 'normalized_cfr' && video.path === analysis.video.path;
           if (usesCfr && !await cfr.isCurrent()) throw new Error('HISTORY_PROCESSING_MEDIA_CORRUPT');
@@ -1307,7 +1308,7 @@ async function executeCustomArtifactExport(
             });
           } else {
           const seekStart = selectSeekStart(segment.start, keyframes);
-          const validation = await encodeExportSegment(window, taskId, components, {
+          const validation = await encodeExportSegment(target, taskId, components, {
             video, group: segment, output: partialPath, seekStart, stage: 'exporting-rallies',
             index: position, progressRange, scoreboard: scoreboardAssets?.[offset],
           }, signal);
@@ -1357,7 +1358,7 @@ async function executeCustomArtifactExport(
       premiereXml,
       xmlFailure,
     };
-    send(window, { type: 'progress', data: { taskId, kind: 'export', stage: 'complete', percent: 100, current: segments.length, total: segments.length } });
+    send(target, { type: 'progress', data: { taskId, kind: 'export', stage: 'complete', percent: 100, current: segments.length, total: segments.length } });
     if (markTaskTerminal(taskId)) terminalEvent = { type: 'export-result', taskId, data: result };
   } catch (error) {
     const controller = getTaskController(taskId);
@@ -1386,11 +1387,11 @@ async function executeCustomArtifactExport(
     if (scoreboards) await rm(scoreboardDirectory, { recursive: true, force: true }).catch(() => undefined);
     lastExportProgress.delete(taskId);
     endTrackedTask(taskId);
-    if (terminalEvent) send(window, terminalEvent);
+    if (terminalEvent) send(target, terminalEvent);
   }
 }
 
-export async function startExport(window: BrowserWindow, rawRequest: ExportRequest): Promise<string> {
+export async function startExport(target: TaskTarget, rawRequest: ExportRequest): Promise<string> {
   const parsedRequest = exportRequestSchema.safeParse(rawRequest);
   if (!parsedRequest.success) {
     const candidate = rawRequest as { selection?: { mode?: unknown }; outputs?: unknown; scoreboard?: unknown };
@@ -1457,7 +1458,7 @@ export async function startExport(window: BrowserWindow, rawRequest: ExportReque
       beginTrackedTask(taskId);
       taskTracked = true;
       void executeCustomArtifactExport(
-        window,
+        target,
         taskId,
         record,
         { rallyVideos: outputs.rallyVideos, premiereXml: outputs.premiereXml },
@@ -1485,10 +1486,10 @@ export async function startExport(window: BrowserWindow, rawRequest: ExportReque
     ffprobe: components.ffprobe,
     mediaEncoder: components.mediaEncoder,
   };
-  const output = await chooseOutput(window, sourceVideoPath, request);
+  const output = await chooseOutput(target, sourceVideoPath, request);
   const partial = path.join(path.dirname(output), `.${path.basename(output, '.mp4')}.${taskId}.partial.mp4`);
   const duration = expectedOutputDuration(groups);
   beginTrackedTask(taskId);
-  void executeExport(window, taskId, request, record, mediaComponents, groups, output, partial, duration, hardwareEncode, scoreboards);
+  void executeExport(target, taskId, request, record, mediaComponents, groups, output, partial, duration, hardwareEncode, scoreboards);
   return taskId;
 }

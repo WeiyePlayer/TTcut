@@ -5,7 +5,7 @@ import { app, type BrowserWindow } from 'electron';
 import { analysisResultSchema, calibrationSchema, tableAnalysisSchema, MOBILENET_SMALL, SOURCE_TIME_RALLY_TIMEBASE, type Calibration, type TableAnalysis, type AnalysisResultV1 } from '../../shared/contracts';
 import type { NativeEvent } from '../../shared/native-contracts';
 import type { AppEvent } from '../../shared/api';
-import { IPC } from '../../shared/ipc';
+import { sendTaskEvent as send, type TaskTarget } from '../task-events';
 import { overallAnalysisProgress } from '../../domain/analysis-progress';
 import { beginTrackedTask, endTrackedTask } from '../processes';
 import { getHistoryStore } from '../history';
@@ -78,7 +78,6 @@ function isEndOnTableView(calibration: Calibration): boolean {
     && (top + bottom) / (left + right) >= 2.0;
 }
 const corners = ['top_left', 'top_right', 'bottom_right', 'bottom_left'] as const;
-function send(window: BrowserWindow, event: AppEvent) { if (!window.isDestroyed()) window.webContents.send(IPC.taskEvent, event); }
 function readCalibration(event: NativeEvent): { calibration: Calibration; table: TableAnalysis } {
   if (!event.calibration || !event.tableSamples) throw new Error('NATIVE_CALIBRATION_RESULT_MISSING');
   return {
@@ -133,7 +132,7 @@ function fastResult(result: NativeEvent, video: AnalysisResultV1['video'], sourc
     },
   });
 }
-export async function startMacAnalysis(window: BrowserWindow, value: AnalysisOptions): Promise<string> {
+export async function startMacAnalysis(target: TaskTarget, value: AnalysisOptions): Promise<string> {
   if (value.device === 'cuda') throw new Error('UNSUPPORTED_ANALYSIS_DEVICE');
   const fast = value.analysisMode === 'fast';
   if (fast !== (value.calibrationChoice.method === 'none')) throw new Error('INVALID_REQUEST');
@@ -155,7 +154,7 @@ export async function startMacAnalysis(window: BrowserWindow, value: AnalysisOpt
         normalizeVariableFrameRate: value.normalizeVariableFrameRate,
       })}`).catch(() => undefined);
       let calibration: Calibration | undefined; let table: TableAnalysis | undefined;
-      const progress = (event: NativeEvent) => send(window, { type: 'progress', data: {
+      const progress = (event: NativeEvent) => send(target, { type: 'progress', data: {
         taskId, kind: 'analysis', stage: event.stage!, percent: overallAnalysisProgress(event.stage!, event.total ? event.current! / event.total * 100 : 0, value.calibrationChoice.method, 'full',
           value.normalizeVariableFrameRate && source.variable_frame_rate ? 'normalized' : 'source'),
       } });
@@ -269,7 +268,7 @@ export async function startMacAnalysis(window: BrowserWindow, value: AnalysisOpt
       }
       } catch (error) { await logLine(taskId, 'WARN', `Cache cleanup failed: ${String(error)}`).catch(() => undefined); }
     }
-    endTrackedTask(taskId); send(window, terminal);
+    endTrackedTask(taskId); send(target, terminal);
   })();
   return taskId;
 }

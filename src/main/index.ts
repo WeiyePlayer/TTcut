@@ -26,6 +26,7 @@ import {
 } from '../shared/contracts';
 import { IPC } from '../shared/ipc';
 import { startAnalysis } from './analysis';
+import { runCli } from './cli';
 import { startAutoCalibration } from './calibration';
 import { inspectInstalledComponents, startupComponentStatus } from './component-status';
 import { managedComponentsRoot } from './components';
@@ -68,6 +69,8 @@ protocol.registerSchemesAsPrivileged([{
 let mainWindow: BrowserWindow | null = null;
 let exitApproved = false;
 const isMac = process.platform === 'darwin';
+const cliIndex = process.argv.indexOf('--cli');
+if (isMac && cliIndex !== -1) app.dock?.hide();
 const previewFrameUrls = new Map<string, string>();
 const distribution = distributionIdentity();
 if (distribution.independentBeta) {
@@ -420,6 +423,18 @@ async function createWindow(): Promise<void> {
 
 app.whenReady().then(async () => {
   configureTaskSuspensionBlocker(powerSaveBlocker);
+  if (cliIndex !== -1) {
+    const controller = new AbortController();
+    const cancel = () => controller.abort(new Error('PROCESS_CANCELLED'));
+    process.on('SIGINT', cancel);
+    process.on('SIGTERM', cancel);
+    const result = await runCli(process.argv.slice(cliIndex + 1), (progress) => {
+      process.stderr.write(JSON.stringify(progress) + '\n');
+    }, controller.signal);
+    const status = result.ok ? 0 : result.error?.code === 'INVALID_ARGUMENTS' ? 2 : 1;
+    process.stdout.write(JSON.stringify(result) + '\n', () => app.exit(status));
+    return;
+  }
   const compatibility = await getPlatformCompatibility();
   await logLine('app', 'INFO', `Platform compatibility gate disabled: ${JSON.stringify(compatibility)}`)
     .catch(() => undefined);
@@ -437,6 +452,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('activate', () => {
+  if (cliIndex !== -1) return;
   if (isMac && mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); mainWindow.focus(); }
   if (BrowserWindow.getAllWindows().length === 0) void createWindow();
 });

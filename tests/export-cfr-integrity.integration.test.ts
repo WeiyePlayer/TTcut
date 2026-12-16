@@ -88,6 +88,7 @@ import { HistoryStore } from '../src/main/history';
 import { hasCompleteCfrContent, hasHdrFrameSideData, probeVideo } from '../src/main/probe';
 import { activeTaskIds, runProcess, cancelTask } from '../src/main/processes';
 import { startExport } from '../src/main/export';
+import { runCli } from '../src/main/cli';
 
 const ffmpeg = process.env.TTCUT_FFMPEG_INTEGRATION;
 const ffprobe = process.env.TTCUT_FFPROBE_INTEGRATION;
@@ -217,6 +218,20 @@ describe.skipIf(!ffmpeg || !ffprobe)('CFR content integrity through HistoryStore
       rallies: [{ id: 'rally_001', index: 1, bounce_count: 5, start_time_seconds: 1, end_time_seconds: 2 }] }, calibration);
     return record;
   }
+
+  it.skipIf(actualPlatform !== 'win32' && !(actualPlatform === 'darwin' && process.env.TTCUT_MAC_MEDIA_RUNTIME))(
+    'probes and exports a stored selection through the CLI without opening a window', async () => {
+      const record = await makeHistory(actualPlatform === 'darwin' ? 'darwin' : 'win32', 'valid');
+      const progress = vi.fn();
+      const { signal } = new AbortController();
+      expect(await runCli(['probe', source], progress, signal)).toMatchObject({ ok: true, video: { path: source, width: 160 } });
+      const result = await runCli(['export', record.id, '--segments', '[[0.5,1.5],[2,3]]'], progress, signal);
+      if (!result.ok || !result.outputPath) throw new Error(JSON.stringify(result));
+      expect(progress).toHaveBeenCalledWith(expect.objectContaining({ kind: 'export', percent: 100 }));
+      expect((await probeVideo(result.outputPath)).duration_seconds).toBeCloseTo(2, 0);
+      expect((await state.store!.open(record.id)).output_path).toBe(result.outputPath);
+    }, 30_000,
+  );
 
   it.each([
     ...(['valid', 'all-video', 'partial-video', 'audio', 'audio-lost', 'audio-timing', 'unavailable'] as const).map((scenario) => ['win32', scenario] as const),
