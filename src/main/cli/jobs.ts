@@ -12,7 +12,7 @@ import {
 } from '../../domain/cli-jobs';
 import type { ResolvedJobSettings } from '../../domain/job-settings';
 import type { AppEvent } from '../../shared/api';
-import type { AnalysisMode, AnalysisResultV1, CalibrationChoice, CutSelectionV1, ExportRequest } from '../../shared/contracts';
+import type { AnalysisMode, AnalysisResultV1, Calibration, CalibrationChoice, CutSelectionV1, ExportRequest } from '../../shared/contracts';
 import type { ExportPlan, PlanExportRequest } from '../../shared/export-plan';
 import { taskEventListener, type TaskEventSink } from '../task-events';
 import type { JobInputFile, RejectedInput } from './job-inputs';
@@ -28,6 +28,8 @@ export type CliJobItem = JobInputFile & {
   unknown_bounce_rallies: number | null;
   /** Kept between retries so a failed export reuses its analysis. */
   selection: { value: CutSelectionV1; mode_label: string } | null;
+  /** Table corners the agent or user gave; analysis then uses them instead of finding the table. */
+  calibration?: Calibration | null;
   /** For an export-plan job: the output this item renders. */
   output_id?: string;
   output_path: string | null;
@@ -222,7 +224,7 @@ export class CliJobManager {
     if (!job) return null;
     if (isTerminalJobStatus(job.status) && job.status !== 'interrupted') return job;
     job.cancel_requested = true;
-    if (job.status === 'queued' || job.status === 'interrupted') {
+    if (job.status === 'queued' || job.status === 'interrupted' || job.status === 'waiting_user') {
       const queued = this.queue.indexOf(id);
       if (queued >= 0) this.queue.splice(queued, 1);
       this.finishCancelled(job);
@@ -236,7 +238,7 @@ export class CliJobManager {
 
   private finishCancelled(job: CliJob): void {
     for (const item of job.items) {
-      if (item.status === 'pending' || item.status === 'interrupted' || item.status === 'analyzing' || item.status === 'exporting') {
+      if (item.status === 'pending' || item.status === 'needs_calibration' || item.status === 'interrupted' || item.status === 'analyzing' || item.status === 'exporting') {
         item.status = 'cancelled';
         item.stage = null;
         item.percent = null;
@@ -276,6 +278,34 @@ export class CliJobManager {
     job.finished_at = null;
     await this.touch(job);
     this.enqueue(job.id);
+    return job;
+  }
+
+  /**
+   * Gives an item the table corners it waits for, and analyzes it again with
+   * them. Other items keep their results. Works while the job runs, too.
+   */
+  async calibrate(id: string, itemIndex: number, calibration: Calibration): Promise<CliJob | null> {
+    const job = this.jobs.get(id);
+    const item = job?.items.find((candidate) => candidate.index === itemIndex);
+    if (!job || !item) return null;
+    item.calibration = calibration;
+    item.status = 'pending';
+    item.analysis_id = null;
+    item.selection = null;
+    item.rally_count = null;
+    item.matched_rallies = null;
+    item.unknown_bounce_rallies = null;
+    item.output_path = null;
+    item.error = null;
+    if (job.status !== 'running') {
+      if (job.merged && job.merged.status !== 'done') job.merged = { status: 'pending', output_path: null, error: null };
+      job.status = 'queued';
+      job.cancel_requested = false;
+      job.finished_at = null;
+      await this.touch(job);
+      this.enqueue(job.id);
+    } else await this.touch(job);
     return job;
   }
 
@@ -339,8 +369,9 @@ export class CliJobManager {
     const fast = settings.analysis_mode === 'fast';
     return {
       videoPath: item.path,
-      // Batch work calibrates automatically, as on the desktop batch page.
-      calibrationChoice: fast ? { method: 'none' } : { method: 'automatic' },
+      // Batch work calibrates automatically, as on the desktop batch page,
+      // unless corners were given for this video.
+      calibrationChoice: fast ? { method: 'none' } : item.calibration ? { method: 'manual', calibration: item.calibration } : { method: 'automatic' },
       device: 'auto',
       historyVisibility: 'visible',
       normalizeVariableFrameRate: settings.normalize_variable_frame_rate,
@@ -384,6 +415,12 @@ export class CliJobManager {
       return terminal.data;
     }
     if (terminal.type === 'error' && /CANCELLED$/.test(terminal.code)) throw job.cancel_requested ? new JobCancelled() : new JobStopped();
+    // As on the desktop batch page: the table must be marked by hand, the rest carries on.
+    if (terminal.type === 'error' && !item.calibration && (terminal.code === 'AUTO_CALIBRATION_FAILED' || terminal.code === 'TABLE_MODEL_RESOURCE_ERROR')) {
+      item.status = 'needs_calibration';
+      item.error = { phase: 'analysis', code: terminal.code, message: terminal.message };
+      return null;
+    }
     item.status = 'failed';
     item.error = terminal.type === 'error'
       ? { phase: 'analysis', code: terminal.code, message: terminal.message }
@@ -420,6 +457,12 @@ export class CliJobManager {
 
   private async processItem(job: CliJob, item: CliJobItem): Promise<void> {
     if (job.export_plan) return this.renderPlanOutput(job, item);
+    // Manual calibration was asked for: wait for corners rather than finding the table automatically.
+    if (job.request!.settings.calibration_method === 'manual' && job.settings!.effective_settings.analysis_mode !== 'fast' && !item.calibration && !item.analysis_id) {
+      item.status = 'needs_calibration';
+      item.error = { phase: 'analysis', code: 'MANUAL_CALIBRATION_REQUESTED', message: 'Manual calibration was requested: give the table corners for this video.' };
+      return;
+    }
     const result = await this.analyzeItem(job, item);
     if (!result) return;
     item.rally_count = result.rallies.length;
@@ -529,15 +572,16 @@ export class CliJobManager {
     await this.touch(job);
     let mergedFailed = false;
     try {
-      for (const item of job.items) {
-        if (item.status !== 'pending') continue;
+      // Corners given while the job runs put an earlier item back to pending: go round again.
+      for (let next = job.items.find((item) => item.status === 'pending'); next; next = job.items.find((item) => item.status === 'pending')) {
         // Each item fails on its own; the rest of the job continues.
-        await this.processItem(job, item);
-        item.stage = null;
-        item.percent = null;
+        await this.processItem(job, next);
+        next.stage = null;
+        next.percent = null;
         await this.touch(job);
       }
-      if (job.merged) mergedFailed = await this.mergeOutputs(job);
+      // A merged video waits for every video, including those waiting for corners.
+      if (job.merged && !job.items.some((item) => item.status === 'needs_calibration')) mergedFailed = await this.mergeOutputs(job);
       job.status = finalJobStatus(job.items, mergedFailed, false);
       job.finished_at = this.now();
     } catch (error) {
@@ -572,6 +616,7 @@ export function jobView(job: CliJob) {
   const analyzed = job.items.filter((item) => item.analysis_id !== null).length;
   const failed = count('failed');
   const nextAction = job.waiting_for === 'desktop_task' ? 'wait_for_desktop_task'
+    : job.status === 'waiting_user' ? 'provide_calibration'
     : job.status === 'interrupted' ? 'retry_job'
     : (job.status === 'partial_failure' || job.status === 'failed') && failed + (job.merged?.status === 'failed' ? 1 : 0) > 0 ? 'retry_failed_items'
     : null;
@@ -595,6 +640,7 @@ export function jobView(job: CliJob) {
       done: count('done'),
       skipped: count('skipped'),
       failed,
+      needs_calibration: count('needs_calibration'),
       cancelled: count('cancelled'),
       interrupted: count('interrupted'),
       pending: count('pending'),
@@ -610,6 +656,7 @@ export function jobView(job: CliJob) {
       stage: item.stage,
       percent: item.percent,
       analysis_id: item.analysis_id,
+      calibration: item.calibration ? 'given' : null,
       rally_count: item.rally_count,
       matched_rallies: item.matched_rallies,
       unknown_bounce_rallies: item.unknown_bounce_rallies,

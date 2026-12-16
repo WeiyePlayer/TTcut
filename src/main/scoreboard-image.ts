@@ -3,7 +3,7 @@ import type { ScoreboardScore, ScoreboardStyle } from '../shared/contracts';
 import { scoreboardGamesColor } from '../domain/scoreboard';
 export { scoreboardDimensions, scoreboardDisplayDimensions } from '../domain/scoreboard';
 
-const GLYPHS: Readonly<Record<string, readonly string[]>> = {
+export const GLYPHS: Readonly<Record<string, readonly string[]>> = {
   A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
   B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
   '0': ['01110', '10001', '10011', '10101', '11001', '10001', '01110'],
@@ -77,6 +77,11 @@ export function createScoreboardPng(width: number, height: number, score: Scoreb
       for (let index = 0; index < digits.length; index += 1) glyph(digits[index]!, startX + index * 6 * unit, y);
     }
   }
+  return encodeRgbaPng(width, height, pixels);
+}
+
+/** An 8-bit RGBA PNG from `width * height * 4` bytes, top row first. */
+export function encodeRgbaPng(width: number, height: number, pixels: Buffer): Buffer {
   const raw = Buffer.alloc((width * 4 + 1) * height);
   for (let row = 0; row < height; row += 1) pixels.copy(raw, row * (width * 4 + 1) + 1, row * width * 4, (row + 1) * width * 4);
   const header = Buffer.alloc(13);

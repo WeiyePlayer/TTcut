@@ -159,14 +159,40 @@ describe('CLI jobs', () => {
     expect(manager.list()).toEqual([]);
   });
 
-  it('refuses explicit manual calibration, and accepts any bounce count for a merged video', async () => {
+  it('waits for corners when manual calibration is asked for, and accepts any bounce count for a merged video', async () => {
     const plan = await handlers()['jobs.plan']!({ inputs: [video('a.mp4')], output: 'merged', settings: { calibration_method: 'manual', highlight: { kind: 'bounces', op: 'gte', value: 8 } } }) as Record<string, any>;
-    expect(plan.ready).toBe(false);
-    expect(plan.problems.map((problem: { code: string }) => problem.code)).toEqual(['manual_calibration_unavailable']);
-    await expect(handlers()['jobs.submit']!({ inputs: [video('a.mp4')], output: 'merged', settings: { calibration_method: 'manual' } }))
-      .rejects.toMatchObject({ code: 'capability_missing' });
-    const merged = await handlers()['jobs.plan']!({ inputs: [video('a.mp4')], output: 'merged', settings: { highlight: { kind: 'bounces', op: 'gte', value: 8 } } }) as Record<string, any>;
-    expect(merged).toMatchObject({ ready: true, problems: [] });
+    expect(plan).toMatchObject({ ready: true, problems: [], notes: ['manual_calibration_waits_for_corners'] });
+    await handlers()['jobs.submit']!({ inputs: [video('a.mp4'), video('b.mp4')], output: 'merged', settings: { calibration_method: 'manual' } });
+    await manager.whenIdle();
+    const view = jobView(manager.get('job_1')!);
+    // Nothing is analyzed with an automatically found table; the merged video waits too.
+    expect(view).toMatchObject({ status: 'waiting_user', next_action: 'provide_calibration', progress: { needs_calibration: 2 }, merged: { status: 'pending' } });
+    expect(view.items.map((item) => item.error?.code)).toEqual(['MANUAL_CALIBRATION_REQUESTED', 'MANUAL_CALIBRATION_REQUESTED']);
+    expect(tasks.started).toEqual([]);
+  });
+
+  it('carries on past a table it cannot find, then analyzes that video with the corners given', async () => {
+    tasks.behaviour.set('b.mp4', { analysis: { error: 'AUTO_CALIBRATION_FAILED' } });
+    await handlers()['jobs.submit']!({ inputs: [video('a.mp4'), video('b.mp4'), video('c.mp4')], output: 'merged' });
+    await manager.whenIdle();
+    let view = jobView(manager.get('job_1')!);
+    expect(view.items.map((item) => item.status)).toEqual(['done', 'needs_calibration', 'done']);
+    expect(view).toMatchObject({ status: 'waiting_user', next_action: 'provide_calibration', merged: { status: 'pending' } });
+    expect(tasks.started.filter((task) => task.kind === 'plan')).toEqual([]);
+
+    tasks.behaviour.delete('b.mp4');
+    tasks.started = [];
+    const calibration = { video_width: 1280, video_height: 720, points: { top_left: [400, 200], top_right: [880, 200], bottom_right: [1050, 620], bottom_left: [230, 620] } } as const;
+    await manager.calibrate('job_1', 2, structuredClone(calibration) as never);
+    await manager.whenIdle();
+    view = jobView(manager.get('job_1')!);
+    expect(view).toMatchObject({ status: 'completed', merged: { status: 'done' } });
+    expect(view.items[1]).toMatchObject({ status: 'done', calibration: 'given' });
+    // Only b was analyzed again, with the corners; the merged video then took all three.
+    expect(tasks.started.filter((task) => task.kind === 'analysis').map((task) => task.options)).toEqual([
+      expect.objectContaining({ videoPath: video('b.mp4'), calibrationChoice: { method: 'manual', calibration } }),
+    ]);
+    expect(tasks.started.filter((task) => task.kind === 'plan')).toHaveLength(1);
   });
 
   it('analyzes and exports each video, continuing past a failure and a video without matches', async () => {

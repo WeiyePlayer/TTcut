@@ -43,8 +43,8 @@ async function planJob(rawArgs: Record<string, unknown>, deps: JobCommandDepende
   const select = effectiveSelect(request);
   const problems: Problem[] = [];
   const notes: string[] = [];
-  if (request.settings.calibration_method === 'manual') {
-    problems.push({ code: 'manual_calibration_unavailable', message: 'Manual table corners cannot be given through the CLI yet. Calibrate in TTcut, or allow automatic calibration.' });
+  if (request.settings.calibration_method === 'manual' && settings.effective_settings.analysis_mode !== 'fast') {
+    notes.push('manual_calibration_waits_for_corners');
   } else if (settings.effective_settings.calibration_method === 'manual') {
     notes.push('batch_calibrates_automatically');
   }

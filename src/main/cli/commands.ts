@@ -67,6 +67,10 @@ export function createCliCommandHandlers(deps: CliCommandDependencies): CliHandl
         export_plans: cli(media),
         // The desktop's custom-edit draft: read it, or replace it when the window is not editing it.
         drafts: cli({ status: 'available' }),
+        // Frames for marking the table, a drawn check, and corners for job items that wait for them.
+        calibration: cli(media),
+        // Frames, contact sheets and short clips of a rally, for an agent that can see.
+        rally_evidence: cli(media),
         analysis: desktop(analysis),
         export: desktop(media),
         android_transfer: desktop(androidTransferFeature(deps.platform)),

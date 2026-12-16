@@ -27,6 +27,11 @@ export const CLI_COMMANDS = [
   'exports.render',
   'drafts.show',
   'drafts.save',
+  'frames.calibration',
+  'calibration.check',
+  'jobs.calibrate',
+  'rallies.inspect',
+  'evidence.clear',
 ] as const;
 export type CliCommand = typeof CLI_COMMANDS[number];
 

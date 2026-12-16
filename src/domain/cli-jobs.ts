@@ -162,9 +162,10 @@ export function selectionForAnalysis(
   };
 }
 
-export const CLI_JOB_STATUSES = ['queued', 'running', 'completed', 'partial_failure', 'failed', 'cancelled', 'interrupted'] as const;
+export const CLI_JOB_STATUSES = ['queued', 'running', 'waiting_user', 'completed', 'partial_failure', 'failed', 'cancelled', 'interrupted'] as const;
 export type CliJobStatus = typeof CLI_JOB_STATUSES[number];
-export const CLI_ITEM_STATUSES = ['pending', 'analyzing', 'exporting', 'done', 'skipped', 'failed', 'cancelled', 'interrupted'] as const;
+/** needs_calibration: the table corners must come from the agent or the user before this video is analyzed. */
+export const CLI_ITEM_STATUSES = ['pending', 'analyzing', 'exporting', 'needs_calibration', 'done', 'skipped', 'failed', 'cancelled', 'interrupted'] as const;
 export type CliItemStatus = typeof CLI_ITEM_STATUSES[number];
 
 export function isTerminalJobStatus(status: CliJobStatus): boolean {
@@ -177,6 +178,8 @@ export function isTerminalJobStatus(status: CliJobStatus): boolean {
  */
 export function finalJobStatus(items: ReadonlyArray<{ status: CliItemStatus }>, mergedFailed: boolean, cancelled: boolean): CliJobStatus {
   if (cancelled) return 'cancelled';
+  // The rest is done; the job resumes when the corners arrive.
+  if (items.some((item) => item.status === 'needs_calibration')) return 'waiting_user';
   if (mergedFailed) return 'failed';
   const handled = items.filter((item) => item.status === 'done' || item.status === 'skipped').length;
   if (handled === items.length) return 'completed';

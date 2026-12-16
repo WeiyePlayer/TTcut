@@ -18,7 +18,7 @@ export const CLI_LAUNCHED_SWITCH = '--ttcut-launched-by-cli';
 
 export type ParsedCli =
   | { kind: 'help'; json: boolean }
-  | { kind: 'command'; command: CliCommand; args: Record<string, unknown>; inputFile: string | null; inputKey?: 'plan' | 'draft'; json: boolean; launch: boolean; timeoutSeconds: number }
+  | { kind: 'command'; command: CliCommand; args: Record<string, unknown>; inputFile: string | null; inputKey?: 'plan' | 'draft' | 'corners'; json: boolean; launch: boolean; timeoutSeconds: number }
   | { kind: 'watch'; jobId: string; intervalSeconds: number; maxWaitSeconds: number | null; jsonl: boolean; json: boolean; launch: boolean; timeoutSeconds: number }
   | { kind: 'error'; json: boolean; message: string };
 
@@ -53,10 +53,19 @@ ${SETTINGS_HELP}
   jobs cancel <job-id>    Stop this job; sources and finished videos stay
   jobs retry <job-id>     Run failed, cancelled or interrupted items again
       --item <n>                    Only this item
+  jobs calibrate <job-id> --item <n> --input <corners.json>
+                          Table corners for an item waiting for them; it is analyzed again
+  frames calibration <video>  Frames to mark the table corners on
+      --count <1-6> | --at <seconds> (repeatable)
+  calibration check <video> --input <corners.json> [--frame <frame.jpg>]
+                          Check corners and draw them on the frame; changes nothing
   analyses list           Analyses in TTcut's history, with their IDs
   rallies list <analysis-id>  Rallies with times, bounce counts and cut times
       --bounces-gt <n> | --bounces-gte <n>
       --pre-roll <seconds> --post-roll <seconds>  (cut times; default: settings)
+  rallies inspect <analysis-id> <rally-id>  Frames of one rally, to judge it
+      --window end|start|full  --frames <1-12>  --sheet  --clip (at most 4 s)
+  evidence clear          Delete every frame, sheet and clip TTcut gave out
   drafts show <analysis-id>   The custom-edit draft (or the one TTcut would start from)
   drafts save <analysis-id> --input <draft.json> --base-revision <n|none>
                           Replace the draft, if nobody saved it since that revision
@@ -95,6 +104,19 @@ export const CLI_HELP_JSON = {
     'exports render': { args: ['--input', '--request-id'] },
     'drafts show': { positional: '<analysis-id>', args: [] },
     'drafts save': { positional: '<analysis-id>', args: ['--input', '--base-revision'] },
+    'jobs calibrate': { positional: '<job-id>', args: ['--item', '--input'] },
+    'frames calibration': { positional: '<video>', args: ['--count', '--at'] },
+    'calibration check': { positional: '<video>', args: ['--input', '--frame'] },
+    'rallies inspect': { positional: '<analysis-id> <rally-id>', args: ['--window', '--frames', '--sheet', '--clip'] },
+    'evidence clear': { args: [] },
+  },
+  table_corners: {
+    schema_version: 1,
+    shape: '{schema_version: 1, frame_width, frame_height, points: [[x, y], [x, y], [x, y], [x, y]]}',
+    rules: [
+      'Points are the four outer corners of the table top, in pixels of the frame TTcut gave out, in any order.',
+      'frame_width and frame_height are that frame\'s size as TTcut reported it.',
+    ],
   },
   export_plan: {
     schema_version: 1,
@@ -106,7 +128,7 @@ export const CLI_HELP_JSON = {
       'label becomes part of the file name, saved next to the source of the first segment.',
     ],
   },
-  job_exit_codes: { completed: 0, partial_failure: 5, failed: 1, cancelled: 6, interrupted: 1 },
+  job_exit_codes: { completed: 0, waiting_user: 4, partial_failure: 5, failed: 1, cancelled: 6, interrupted: 1 },
   exit_codes: CLI_EXIT_CODES,
 } as const;
 
@@ -168,6 +190,11 @@ const COMMAND_WORDS: Record<string, CliCommand | 'jobs.watch'> = {
   'exports render': 'exports.render',
   'drafts show': 'drafts.show',
   'drafts save': 'drafts.save',
+  'jobs calibrate': 'jobs.calibrate',
+  'frames calibration': 'frames.calibration',
+  'calibration check': 'calibration.check',
+  'rallies inspect': 'rallies.inspect',
+  'evidence clear': 'evidence.clear',
 };
 
 export function parseCliArguments(input: readonly string[]): ParsedCli {
@@ -228,7 +255,19 @@ export function parseCliArguments(input: readonly string[]): ParsedCli {
         if (token === '--output') { setter(args)('output', next()); continue; }
         if (token === '--request-id' && command === 'jobs.submit') { setter(args)('request_id', next()); continue; }
       }
-      if (command === 'jobs.retry' && token === '--item') { setter(args)('item', numberValue(token, next())); continue; }
+      if ((command === 'jobs.retry' || command === 'jobs.calibrate') && token === '--item') { setter(args)('item', numberValue(token, next())); continue; }
+      if ((command === 'jobs.calibrate' || command === 'calibration.check') && token === '--input') { inputFile = next(); continue; }
+      if (command === 'calibration.check' && token === '--frame') { setter(args)('frame_path', next()); continue; }
+      if (command === 'frames.calibration') {
+        if (token === '--count') { setter(args)('count', numberValue(token, next())); continue; }
+        if (token === '--at') { args.at = [...(args.at as number[] | undefined ?? []), numberValue(token, next())]; continue; }
+      }
+      if (command === 'rallies.inspect') {
+        if (token === '--window') { setter(args)('window', next()); continue; }
+        if (token === '--frames') { setter(args)('frames', numberValue(token, next())); continue; }
+        if (token === '--sheet') { setter(args)('sheet', true); continue; }
+        if (token === '--clip') { setter(args)('clip', true); continue; }
+      }
       if (command === 'rallies.list') {
         if (token === '--bounces-gt' || token === '--bounces-gte') { setter(args)('bounces', { op: token === '--bounces-gt' ? 'gt' : 'gte', value: numberValue(token, next()) }); continue; }
         if (token === '--pre-roll') { setter(args)('pre_roll_seconds', numberValue(token, next())); continue; }
@@ -254,7 +293,7 @@ export function parseCliArguments(input: readonly string[]): ParsedCli {
       throw new Error(`Unknown option for ${name}: ${token}`);
     }
 
-    const needsJobId = command === 'jobs.status' || command === 'jobs.watch' || command === 'jobs.cancel' || command === 'jobs.retry';
+    const needsJobId = command === 'jobs.status' || command === 'jobs.watch' || command === 'jobs.cancel' || command === 'jobs.retry' || command === 'jobs.calibrate';
     if (needsJobId) {
       if (positionals.length !== 1) throw new Error(`${name} needs exactly one job ID.`);
       args.job_id = positionals[0];
@@ -268,6 +307,12 @@ export function parseCliArguments(input: readonly string[]): ParsedCli {
     } else if (command === 'rallies.list' || command === 'drafts.show' || command === 'drafts.save') {
       if (positionals.length !== 1) throw new Error(`${name} needs exactly one analysis ID.`);
       args.analysis_id = positionals[0];
+    } else if (command === 'rallies.inspect') {
+      if (positionals.length !== 2) throw new Error('rallies inspect needs an analysis ID and a rally ID.');
+      [args.analysis_id, args.rally_id] = positionals;
+    } else if (command === 'frames.calibration' || command === 'calibration.check') {
+      if (positionals.length !== 1) throw new Error(`${name} needs exactly one video path.`);
+      args.path = positionals[0];
     } else if (positionals.length) {
       throw new Error(`${name} takes no paths.`);
     }
@@ -276,6 +321,11 @@ export function parseCliArguments(input: readonly string[]): ParsedCli {
       if (!inputFile) throw new Error('drafts save needs --input <draft.json>.');
       if (!Object.hasOwn(args, 'base_revision')) throw new Error('drafts save needs --base-revision (the revision from drafts show, or none).');
       return { kind: 'command', command, args, inputFile, inputKey: 'draft', json, launch, timeoutSeconds };
+    }
+    if (command === 'jobs.calibrate' || command === 'calibration.check') {
+      if (!inputFile) throw new Error(`${name} needs --input <corners.json>.`);
+      if (command === 'jobs.calibrate' && !Object.hasOwn(args, 'item')) throw new Error('jobs calibrate needs --item <n>.');
+      return { kind: 'command', command, args, inputFile, inputKey: 'corners', json, launch, timeoutSeconds };
     }
     if (command === 'settings.resolve' && inputFile && Object.keys(args).length) throw new Error('Use either --input or individual options, not both.');
     if (command === 'jobs.watch') {
@@ -359,6 +409,7 @@ const JOB_EXIT_CODES: Record<string, number> = {
   failed: CLI_EXIT_CODES.failure,
   cancelled: CLI_EXIT_CODES.cancelled,
   interrupted: CLI_EXIT_CODES.failure,
+  waiting_user: CLI_EXIT_CODES.waiting_user,
 };
 
 type JobStatusView = {

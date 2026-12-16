@@ -163,8 +163,8 @@ ${run} <command> --json
 
 Reference: \`${paths.reference}\` (or \`help --json\`). Each \`--json\` call prints one JSON
 object; read \`ok\`, then \`result\` or \`error.code\`, and the exit code (0 ok, 1 failed,
-2 invalid arguments or conflict, 3 missing capability, 5 partial failure, 6 cancelled,
-7 TTcut unavailable).
+2 invalid arguments or conflict, 3 missing capability, 4 waiting for corners or the user,
+5 partial failure, 6 cancelled, 7 TTcut unavailable).
 
 ## Before a job
 
@@ -198,6 +198,23 @@ object; read \`ok\`, then \`result\` or \`error.code\`, and the exit code (0 ok,
    TTcut window.
 6. To stop: \`jobs cancel <job_id>\`. Failed, cancelled or interrupted items:
    \`jobs retry <job_id>\` (or \`--item <n>\`); finished analyses are reused.
+7. Status \`waiting_user\` with \`next_action: "provide_calibration"\`: some videos need the
+   table marked (TTcut could not find it, or the user asked for manual calibration). The
+   other videos are done. For each item with status \`needs_calibration\`, see below.
+
+## Mark the table (calibration)
+
+If you can see images:
+1. \`frames calibration <item path> --json\` gives a few frames (JPEG, at most 1280×720)
+   with their \`width\` and \`height\`. Pick one where the whole table top is visible.
+2. Write \`{"schema_version": 1, "frame_width": W, "frame_height": H, "points": [[x, y], ×4]}\`
+   with the four outer corners of the table top in that frame's pixels, any order.
+3. \`calibration check <item path> --input <corners.json> --frame <frame path> --json\` and
+   look at \`overlay_path\`: the green outline must lie on the table edges. Fix and check
+   again if it does not, or if \`valid\` is false (\`message\` says why).
+4. \`jobs calibrate <job_id> --item <n> --input <corners.json> --json\`, then watch the job.
+If you cannot see images, ask the user to calibrate that video in TTcut instead. Never
+guess corners.
 
 ## Your own cut list (export plan)
 
@@ -230,6 +247,15 @@ To prepare a cut the user will finish in TTcut's custom editor, change its draft
    reapply the change; never save over it blindly.
 To export that draft, build an export plan from \`selected_segments\` and set the source's
 \`draft_revision\` to the saved revision.
+
+## Look at a rally (evidence)
+
+\`rallies inspect <analysis_id> <rally_id> --json\` gives frames around the end of the rally
+(\`--window start\` for the serve, \`full\` for all of it; \`--frames <1-12>\`); \`--sheet\` also
+puts them in one image; \`--clip\` adds an MP4 of at most 4 s, limited per video per day.
+Ask only for the rallies the task needs, never a whole video. Files are deleted after a
+day; \`evidence clear\` deletes them now. They may be sent to your model provider:
+tell the user if they have not asked you to look at their video.
 
 ## Report
 

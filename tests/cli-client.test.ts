@@ -60,7 +60,21 @@ describe('CLI arguments', () => {
     });
     expect(parseCliArguments(['drafts', 'save', 'id', '--input', 'd.json', '--base-revision', '3'])).toMatchObject({ args: { base_revision: 3 } });
     expect(parseCliArguments(['drafts', 'show', 'id'])).toMatchObject({ command: 'drafts.show', args: { analysis_id: 'id' } });
+    expect(parseCliArguments(['jobs', 'calibrate', 'job_1', '--item', '2', '--input', 'c.json'])).toMatchObject({
+      command: 'jobs.calibrate', inputKey: 'corners', inputFile: 'c.json', args: { job_id: 'job_1', item: 2 },
+    });
+    expect(parseCliArguments(['frames', 'calibration', '/v/a.mp4', '--at', '3', '--at', '9.5'])).toMatchObject({ command: 'frames.calibration', args: { path: '/v/a.mp4', at: [3, 9.5] } });
+    expect(parseCliArguments(['calibration', 'check', '/v/a.mp4', '--input', 'c.json', '--frame', '/f.jpg'])).toMatchObject({
+      command: 'calibration.check', inputKey: 'corners', args: { path: '/v/a.mp4', frame_path: '/f.jpg' },
+    });
+    expect(parseCliArguments(['rallies', 'inspect', 'id', 'rally_003', '--window', 'start', '--frames', '4', '--sheet', '--clip'])).toMatchObject({
+      command: 'rallies.inspect', args: { analysis_id: 'id', rally_id: 'rally_003', window: 'start', frames: 4, sheet: true, clip: true },
+    });
     for (const argv of [
+      ['jobs', 'calibrate', 'job_1', '--input', 'c.json'],
+      ['jobs', 'calibrate', 'job_1', '--item', '1'],
+      ['calibration', 'check', '/v/a.mp4'],
+      ['rallies', 'inspect', 'id'],
       ['drafts', 'save', 'id', '--input', 'd.json'],
       ['drafts', 'save', 'id', '--base-revision', '2'],
       ['drafts', 'show'],

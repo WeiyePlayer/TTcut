@@ -17,6 +17,11 @@ import { writeAgentKit } from './agent-kit';
 import { createCliCommandHandlers } from './commands';
 import { createJobCommandHandlers } from './job-commands';
 import { createLibraryCommandHandlers } from './library-commands';
+import { createEvidenceCommandHandlers } from './evidence-commands';
+import { EvidenceStore } from './evidence';
+import { resolveUsableMediaComponents } from '../components';
+import { probeVideo } from '../probe';
+import { runProcess } from '../processes';
 import { CliJobManager } from './jobs';
 import { cliEndpointAddress, createCliToken, removeCliDescriptorSync, writeCliDescriptor } from './endpoint';
 import { CliServer } from './server';
@@ -138,6 +143,19 @@ export async function startCliHost(productName: string): Promise<void> {
         inspectComponents: inspectInstalledComponents,
         saveDraft: (analysisId, draft, expectedRevision) => getHistoryStore().saveCustomEditorDraft(analysisId, draft, { expectedRevision }),
         desktopEditingAnalysis,
+      }),
+      ...createEvidenceCommandHandlers({
+        manager,
+        store: new EvidenceStore({
+          root: path.join(userData, 'cli', 'evidence'),
+          media: async () => {
+            const components = await resolveUsableMediaComponents();
+            return components.ffmpeg && components.mediaEncoder !== 'unavailable' ? { ffmpeg: components.ffmpeg, encoder: components.mediaEncoder } : null;
+          },
+          run: (executable, args, options) => runProcess(executable, args, options),
+        }),
+        probe: (videoPath) => probeVideo(videoPath, undefined, 'interactive'),
+        openAnalysis: (analysisId) => getHistoryStore().open(analysisId),
       }),
       ...createJobCommandHandlers({
         manager,
