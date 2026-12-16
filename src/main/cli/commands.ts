@@ -19,12 +19,12 @@ type FeatureState = 'available' | 'unavailable' | 'not_implemented';
 type Feature = { status: FeatureState; reason?: string };
 
 /** Commands this protocol version serves. Later commands are listed as not implemented, never as available. */
-const PLANNED_FEATURES = ['phone_transfer_jobs', 'custom_scoreboards'] as const;
+const PLANNED_FEATURES = ['custom_scoreboards'] as const;
 
+/** Android phones over USB: Windows (WPD) and macOS (MTP). */
 function androidTransferFeature(platform: NodeJS.Platform): Feature {
-  // The desktop page supports phones on these platforms; CLI jobs that use it are not available yet.
   return platform === 'win32' || platform === 'darwin'
-    ? { status: 'available', reason: 'desktop_only' }
+    ? { status: 'available' }
     : { status: 'unavailable', reason: 'unsupported_platform' };
 }
 
@@ -77,6 +77,8 @@ export function createCliCommandHandlers(deps: CliCommandDependencies): CliHandl
         scoreboard_export: cli(media),
         analysis: desktop(analysis),
         export: desktop(media),
+        // Find the day's videos on an Android phone, copy them, cut them, and send the videos back.
+        phone_transfer_jobs: cli(androidTransferFeature(deps.platform)),
         android_transfer: desktop(androidTransferFeature(deps.platform)),
       };
       for (const name of PLANNED_FEATURES) features[name] = cli({ status: 'not_implemented' });

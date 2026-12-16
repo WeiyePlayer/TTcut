@@ -19,7 +19,7 @@ export const CLI_LAUNCHED_SWITCH = '--ttcut-launched-by-cli';
 export type ParsedCli =
   | { kind: 'help'; json: boolean }
   | { kind: 'command'; command: CliCommand; args: Record<string, unknown>; inputFile: string | null; inputKey?: 'plan' | 'draft' | 'corners' | 'labels'; json: boolean; launch: boolean; timeoutSeconds: number }
-  | { kind: 'watch'; jobId: string; intervalSeconds: number; maxWaitSeconds: number | null; jsonl: boolean; json: boolean; launch: boolean; timeoutSeconds: number }
+  | { kind: 'watch'; jobId: string; target?: 'import'; intervalSeconds: number; maxWaitSeconds: number | null; jsonl: boolean; json: boolean; launch: boolean; timeoutSeconds: number }
   | { kind: 'error'; json: boolean; message: string };
 
 const SETTINGS_HELP = `      --analysis-mode standard|fast
@@ -45,6 +45,9 @@ ${SETTINGS_HELP}
       --select all|highlights|analyze-only
       --output separate|merged      One video per source, or one for the job
       --request-id <id>             (submit) Repeating it returns the same job
+      --phone-import <import-id>    Instead of paths: the videos a phone import copied;
+                                    the finished videos go back to that phone
+      --computer-only               (with --phone-import) Keep them on the computer only
       (and the settings options above; --input <file.json> takes the whole request)
   jobs list               Recent jobs
   jobs status <job-id>    Progress, outputs and the next action
@@ -84,6 +87,18 @@ ${SETTINGS_HELP}
   exports check --input <plan.json>   Check an export plan without rendering it
   exports render --input <plan.json>  Render every output of an export plan as a job
       --request-id <id>             Repeating it returns the same job
+  phone devices           Connected Android phones and what to do if none is ready
+  phone scan              Videos shot on a day on the phone (default: today, local time)
+      --day today|yesterday|YYYY-MM-DD  --device <device-id>
+  phone covers <scan-id> --refs v1,v2   The phone's own covers of some videos (at most 12)
+  phone import <scan-id>  Copy the day's videos (or --refs v1,v3) to the computer
+      --request-id <id>             Repeating it returns the same import
+  phone status <import-id>  Copy progress and the computer paths
+  phone watch <import-id>   Wait until the copy finishes  --interval  --max-wait
+  phone retry <import-id>   Copy the failed files again
+  phone cancel <import-id>  Stop copying; files already copied stay
+  phone send <job-id>     Send the job's videos to a phone (now, or when it finishes)
+      --device <device-id>  --confirm (recovered videos, after the user agreed)  --retry
   help                    This help (with --json: machine-readable)
 
 Paths must be absolute. --json prints exactly one JSON object on stdout.
@@ -103,8 +118,8 @@ export const CLI_HELP_JSON = {
     doctor: { args: [] },
     'settings show': { args: [] },
     'settings resolve': { args: [...SETTINGS_FLAGS, '--input'] },
-    'jobs plan': { positional: '<path>...', args: ['--recursive', '--select', '--output', ...SETTINGS_FLAGS, '--input'] },
-    'jobs submit': { positional: '<path>...', args: ['--recursive', '--select', '--output', '--request-id', ...SETTINGS_FLAGS, '--input'] },
+    'jobs plan': { positional: '<path>...', args: ['--recursive', '--select', '--output', '--phone-import', '--computer-only', ...SETTINGS_FLAGS, '--input'] },
+    'jobs submit': { positional: '<path>...', args: ['--recursive', '--select', '--output', '--request-id', '--phone-import', '--computer-only', ...SETTINGS_FLAGS, '--input'] },
     'jobs list': { args: [] },
     'jobs status': { positional: '<job-id>', args: [] },
     'jobs watch': { positional: '<job-id>', args: ['--interval', '--max-wait', '--jsonl'] },
@@ -129,6 +144,15 @@ export const CLI_HELP_JSON = {
     'matches evaluate': { positional: '<match-id>', args: ['--input'] },
     'matches plan': { positional: '<match-id>', args: ['--winner', '--bounces-gt', '--bounces-gte', '--scoreboard', '--label', '--pre-roll', '--post-roll'] },
     'matches export': { positional: '<match-id>', args: ['--winner', '--bounces-gt', '--bounces-gte', '--scoreboard', '--label', '--pre-roll', '--post-roll', '--request-id'] },
+    'phone devices': { args: [] },
+    'phone scan': { args: ['--day', '--device'] },
+    'phone covers': { positional: '<scan-id>', args: ['--refs'] },
+    'phone import': { positional: '<scan-id>', args: ['--refs', '--request-id'] },
+    'phone status': { positional: '<import-id>', args: [] },
+    'phone watch': { positional: '<import-id>', args: ['--interval', '--max-wait', '--jsonl'] },
+    'phone retry': { positional: '<import-id>', args: [] },
+    'phone cancel': { positional: '<import-id>', args: [] },
+    'phone send': { positional: '<job-id>', args: ['--device', '--confirm', '--retry'] },
   },
   match: {
     create: '{title?, players: {left: {name, appearance?}, right: {name, appearance?}}, format?: {games_to_win: 3, points_per_game: 11, win_by: 2}, start?: {left, right, left_games, right_games}, analysis_ids: [...]}',
@@ -201,7 +225,7 @@ function setter(target: Record<string, unknown>) {
   };
 }
 
-const COMMAND_WORDS: Record<string, CliCommand | 'jobs.watch'> = {
+const COMMAND_WORDS: Record<string, CliCommand | 'jobs.watch' | 'phone.watch'> = {
   version: 'version',
   capabilities: 'capabilities',
   doctor: 'doctor',
@@ -233,6 +257,15 @@ const COMMAND_WORDS: Record<string, CliCommand | 'jobs.watch'> = {
   'matches plan': 'matches.plan',
   'matches export': 'matches.export',
   'matches evaluate': 'matches.evaluate',
+  'phone devices': 'phone.devices',
+  'phone scan': 'phone.scan',
+  'phone covers': 'phone.covers',
+  'phone import': 'phone.import',
+  'phone status': 'phone.status',
+  'phone watch': 'phone.watch',
+  'phone retry': 'phone.retry',
+  'phone cancel': 'phone.cancel',
+  'phone send': 'phone.send',
 };
 
 export function parseCliArguments(input: readonly string[]): ParsedCli {
@@ -292,6 +325,19 @@ export function parseCliArguments(input: readonly string[]): ParsedCli {
         if (token === '--select') { setter(args)('select', next().replace('-', '_')); continue; }
         if (token === '--output') { setter(args)('output', next()); continue; }
         if (token === '--request-id' && command === 'jobs.submit') { setter(args)('request_id', next()); continue; }
+        if (token === '--phone-import') { setter(args)('phone_import', next()); continue; }
+        if (token === '--computer-only') { setter(args)('send_to_phone', false); continue; }
+      }
+      if (command === 'phone.scan') {
+        if (token === '--day') { setter(args)('day', next()); continue; }
+        if (token === '--device') { setter(args)('device_id', next()); continue; }
+      }
+      if ((command === 'phone.covers' || command === 'phone.import') && token === '--refs') { setter(args)('refs', next().split(',').map((ref) => ref.trim()).filter(Boolean)); continue; }
+      if (command === 'phone.import' && token === '--request-id') { setter(args)('request_id', next()); continue; }
+      if (command === 'phone.send') {
+        if (token === '--device') { setter(args)('device_id', next()); continue; }
+        if (token === '--confirm') { setter(args)('confirm', true); continue; }
+        if (token === '--retry') { setter(args)('retry', true); continue; }
       }
       if ((command === 'jobs.retry' || command === 'jobs.calibrate') && token === '--item') { setter(args)('item', numberValue(token, next())); continue; }
       if ((command === 'jobs.calibrate' || command === 'calibration.check') && token === '--input') { inputFile = next(); continue; }
@@ -335,7 +381,7 @@ export function parseCliArguments(input: readonly string[]): ParsedCli {
         if (token === '--input') { inputFile = next(); continue; }
         if (token === '--request-id' && command === 'exports.render') { setter(args)('request_id', next()); continue; }
       }
-      if (command === 'jobs.watch') {
+      if (command === 'jobs.watch' || command === 'phone.watch') {
         if (token === '--interval') { intervalSeconds = numberValue(token, next()); continue; }
         if (token === '--max-wait') { maxWaitSeconds = numberValue(token, next()); continue; }
         if (token === '--jsonl') { jsonl = true; continue; }
@@ -353,13 +399,24 @@ export function parseCliArguments(input: readonly string[]): ParsedCli {
       if (inputFile && (positionals.length || Object.keys(settings).length || Object.keys(args).some((key) => key !== 'request_id'))) {
         throw new Error('Use either --input or paths and options, not both.');
       }
-      if (!inputFile && positionals.length === 0) throw new Error(`${name} needs at least one video or folder path.`);
+      if (!inputFile && positionals.length === 0 && !args.phone_import) throw new Error(`${name} needs at least one video or folder path, or --phone-import.`);
+      if (args.phone_import && positionals.length) throw new Error('Use either paths or --phone-import, not both.');
+      if (args.send_to_phone === false && !args.phone_import) throw new Error('--computer-only goes with --phone-import.');
     } else if (command === 'rallies.list' || command === 'drafts.show' || command === 'drafts.save') {
       if (positionals.length !== 1) throw new Error(`${name} needs exactly one analysis ID.`);
       args.analysis_id = positionals[0];
     } else if (command === 'matches.show' || command === 'matches.update' || command === 'matches.evaluate' || command === 'matches.review' || command === 'matches.plan' || command === 'matches.export') {
       if (positionals.length !== 1) throw new Error(`${name} needs exactly one match ID.`);
       args.match_id = positionals[0];
+    } else if (command === 'phone.covers' || command === 'phone.import') {
+      if (positionals.length !== 1) throw new Error(`${name} needs exactly one scan ID.`);
+      args.scan_id = positionals[0];
+    } else if (command === 'phone.status' || command === 'phone.watch' || command === 'phone.retry' || command === 'phone.cancel') {
+      if (positionals.length !== 1) throw new Error(`${name} needs exactly one import ID.`);
+      args.import_id = positionals[0];
+    } else if (command === 'phone.send') {
+      if (positionals.length !== 1) throw new Error('phone send needs exactly one job ID.');
+      args.job_id = positionals[0];
     } else if (command === 'rallies.inspect') {
       if (positionals.length !== 2) throw new Error('rallies inspect needs an analysis ID and a rally ID.');
       [args.analysis_id, args.rally_id] = positionals;
@@ -383,9 +440,11 @@ export function parseCliArguments(input: readonly string[]): ParsedCli {
       return { kind: 'command', command, args, inputFile, inputKey: 'corners', json, launch, timeoutSeconds };
     }
     if (command === 'settings.resolve' && inputFile && Object.keys(args).length) throw new Error('Use either --input or individual options, not both.');
-    if (command === 'jobs.watch') {
+    if (command === 'phone.covers' && !args.refs) throw new Error('phone covers needs --refs v1,v2.');
+    if (command === 'jobs.watch' || command === 'phone.watch') {
       if (intervalSeconds < 0.2 || intervalSeconds > 60) throw new Error('--interval must be between 0.2 and 60 seconds.');
       if (maxWaitSeconds !== null && maxWaitSeconds <= 0) throw new Error('--max-wait must be positive.');
+      if (command === 'phone.watch') return { kind: 'watch', jobId: String(args.import_id), target: 'import', intervalSeconds, maxWaitSeconds, jsonl, json, launch, timeoutSeconds };
       return { kind: 'watch', jobId: String(args.job_id), intervalSeconds, maxWaitSeconds, jsonl, json, launch, timeoutSeconds };
     }
     if (isExport) return { kind: 'command', command, args, inputFile, inputKey: 'plan', json, launch, timeoutSeconds };
@@ -470,6 +529,7 @@ const JOB_EXIT_CODES: Record<string, number> = {
 type JobStatusView = {
   status: string;
   waiting_for: string | null;
+  phone?: { status: string } | null;
   progress: Record<string, unknown>;
   items: Array<{ index: number; status: string; stage: string | null; percent: number | null }>;
 };
@@ -558,6 +618,7 @@ async function watchJob(
   const machine = parsed.json || parsed.jsonl;
   const started = Date.now();
   let last = '';
+  if (parsed.target === 'import') return watchImport(parsed, call, deps, sleep);
   while (true) {
     const response = await call('jobs.status', { job_id: parsed.jobId });
     if (!response.ok) return emit(deps, machine, response);
@@ -573,12 +634,64 @@ async function watchJob(
         await deps.write('stderr', `ttcut: ${view.status}${view.waiting_for ? ` (waiting for ${view.waiting_for})` : ''}${where}\n`);
       }
     }
-    const finished = Object.hasOwn(JOB_EXIT_CODES, view.status);
+    // A job whose videos go to a phone is done when they are saved there, or wait for the user.
+    const phoneStatus = view.phone?.status ?? null;
+    const phoneBusy = phoneStatus === 'waiting_for_export' || phoneStatus === 'sending';
+    const finished = Object.hasOwn(JOB_EXIT_CODES, view.status) && !(phoneBusy && (view.status === 'completed' || view.status === 'partial_failure'));
     const timedOut = parsed.maxWaitSeconds !== null && Date.now() - started >= parsed.maxWaitSeconds * 1000;
     if (finished || timedOut) {
       await emit(deps, machine, response);
       // Still running after --max-wait: success, and result.status says so.
-      return finished ? JOB_EXIT_CODES[view.status]! : CLI_EXIT_CODES.success;
+      if (!finished) return CLI_EXIT_CODES.success;
+      const code = JOB_EXIT_CODES[view.status]!;
+      if (code !== CLI_EXIT_CODES.success) return code;
+      return phoneStatus ? PHONE_EXIT_CODES[phoneStatus] ?? code : code;
+    }
+    await sleep(parsed.intervalSeconds * 1000);
+  }
+}
+
+const PHONE_EXIT_CODES: Record<string, number> = {
+  waiting_for_device: CLI_EXIT_CODES.waiting_user,
+  awaiting_confirmation: CLI_EXIT_CODES.waiting_user,
+  partial: CLI_EXIT_CODES.partial_failure,
+  failed: CLI_EXIT_CODES.partial_failure,
+};
+
+const IMPORT_EXIT_CODES: Record<string, number> = {
+  finished: CLI_EXIT_CODES.success,
+  partial: CLI_EXIT_CODES.partial_failure,
+  failed: CLI_EXIT_CODES.failure,
+  cancelled: CLI_EXIT_CODES.cancelled,
+  waiting_for_device: CLI_EXIT_CODES.waiting_user,
+};
+
+/** Polls a phone import until the copy stops: finished, failed, cancelled or waiting for the phone. */
+async function watchImport(
+  parsed: Extract<ParsedCli, { kind: 'watch' }>,
+  call: (command: CliCommand, args: Record<string, unknown>) => Promise<CliResponse>,
+  deps: CliClientDependencies,
+  sleep: (milliseconds: number) => Promise<void>,
+): Promise<number> {
+  const machine = parsed.json || parsed.jsonl;
+  const started = Date.now();
+  let last = '';
+  while (true) {
+    const response = await call('phone.status', { import_id: parsed.jobId });
+    if (!response.ok) return emit(deps, machine, response);
+    const view = response.result as { status: string; ready: number; failed: number; total: number };
+    const snapshot = { status: view.status, ready: view.ready, failed: view.failed, total: view.total };
+    const key = JSON.stringify(snapshot);
+    if (key !== last) {
+      last = key;
+      if (parsed.jsonl) await deps.write('stdout', `${JSON.stringify({ schema_version: CLI_PROTOCOL_VERSION, type: 'progress', import_id: parsed.jobId, ...snapshot })}\n`);
+      else if (!parsed.json) await deps.write('stderr', `ttcut: ${view.status} ${view.ready}/${view.total}\n`);
+    }
+    const finished = Object.hasOwn(IMPORT_EXIT_CODES, view.status);
+    const timedOut = parsed.maxWaitSeconds !== null && Date.now() - started >= parsed.maxWaitSeconds * 1000;
+    if (finished || timedOut) {
+      await emit(deps, machine, response);
+      return finished ? IMPORT_EXIT_CODES[view.status]! : CLI_EXIT_CODES.success;
     }
     await sleep(parsed.intervalSeconds * 1000);
   }

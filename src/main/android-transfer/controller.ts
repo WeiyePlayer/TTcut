@@ -48,6 +48,9 @@ export class AndroidTransferController {
   private secret: Promise<Buffer> | null = null;
   private loaded: Promise<void> | null = null;
   private readonly importOrigins = new Map<string, { origin: ObjectOrigin; deviceId: string }>();
+  private readonly listeners = new Set<(event: AndroidTransferEvent) => void>();
+  /** Set while a CLI phone task needs the connection: devices stay open and are watched. */
+  private cliHold = false;
 
   constructor(private readonly dependencies: ControllerDependencies) {
     this.devices = new AndroidDeviceManager({
@@ -59,19 +62,44 @@ export class AndroidTransferController {
       importRoot: dependencies.importRoot,
       sessionFor: (deviceId) => this.devices.sessionFor(deviceId),
       verifyReadable: dependencies.verifyReadable,
-      onUpdate: (job) => dependencies.emit({ type: 'import', job }),
+      onUpdate: (job) => this.emit({ type: 'import', job }),
       onDisconnected: (session) => this.deviceLost(session),
     });
     this.sends = new AndroidSendService({
       manifestPath: path.join(dependencies.stateDirectory, 'android-send-manifest.json'),
       targetFor: (digest) => this.devices.targetFor(digest),
       onUpdate: (job) => {
-        dependencies.emit({ type: 'send', job });
+        this.emit({ type: 'send', job });
         this.updateWatching();
       },
       onDisconnected: (session) => this.deviceLost(session),
       log: dependencies.log,
     });
+  }
+
+  /** Events also reach Main-side observers such as the CLI, besides the window. */
+  onEvent(listener: (event: AndroidTransferEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private emit(event: AndroidTransferEvent): void {
+    this.dependencies.emit(event);
+    for (const listener of this.listeners) {
+      try { listener(event); } catch { /* an observer must never break a transfer */ }
+    }
+  }
+
+  /**
+   * Keeps phone sessions (and the ids a scan issued) while a CLI phone task
+   * needs them, and watches for the phone to come back. Released like the
+   * panel: idle sessions close once nothing needs them.
+   */
+  async holdForCli(hold: boolean): Promise<void> {
+    if (this.cliHold === hold) return;
+    this.cliHold = hold;
+    this.updateWatching();
+    if (!hold && !this.panelOpen && !this.imports.hasRunningJobs() && !this.sends.hasPendingWork()) await this.devices.release();
   }
 
   /** Restores pending sends from the last run; they wait for the user's confirmation. */
@@ -89,12 +117,12 @@ export class AndroidTransferController {
   async closePanel(): Promise<void> {
     this.panelOpen = false;
     this.updateWatching();
-    if (!this.imports.hasRunningJobs() && !this.sends.hasPendingWork()) await this.devices.release();
+    if (!this.cliHold && !this.imports.hasRunningJobs() && !this.sends.hasPendingWork()) await this.devices.release();
   }
 
   refresh(): Promise<AndroidConnectionState> {
     this.refreshing ??= this.devices.refresh().then((state) => {
-      this.dependencies.emit({ type: 'connection', state });
+      this.emit({ type: 'connection', state });
       this.sends.pump();
       return state;
     }).finally(() => { this.refreshing = null; });
@@ -112,7 +140,7 @@ export class AndroidTransferController {
   }
 
   recentVideos(deviceId: string, storageId: string, scanId?: string): Promise<AndroidRecentVideos> {
-    const onBatch = scanId ? (videos: AndroidVideoSummary[]) => this.dependencies.emit({ type: 'recent-batch', scanId, videos }) : undefined;
+    const onBatch = scanId ? (videos: AndroidVideoSummary[]) => this.emit({ type: 'recent-batch', scanId, videos }) : undefined;
     return this.devices.recentVideos(deviceId, storageId, onBatch);
   }
 
@@ -205,7 +233,7 @@ export class AndroidTransferController {
     }
     this.exportOutputs.markSent(taskId, target.digest, 'pending');
     const emit = (status: 'armed' | 'queued' | 'nothing_to_send' | 'failed', jobId: string | null, errorCode: ReturnType<typeof transferErrorCode> | null) => {
-      this.dependencies.emit({ type: 'export-send', taskId, status, jobId, errorCode });
+      this.emit({ type: 'export-send', taskId, status, jobId, errorCode });
     };
     const queue = async () => {
       const outputs = await this.exportOutputs.outputs(taskId);
@@ -261,7 +289,7 @@ export class AndroidTransferController {
 
   private updateWatching(): void {
     const waiting = this.sends.jobsSnapshot().some((job) => job.status === 'waiting_for_device');
-    if (this.panelOpen || waiting) this.startWatching();
+    if (this.panelOpen || this.cliHold || waiting) this.startWatching();
     else this.stopWatching();
   }
 

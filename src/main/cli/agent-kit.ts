@@ -283,12 +283,43 @@ Report how many points were judged by you and not confirmed by the user
 (\`match_report.unconfirmed\`), and any \`undecided_candidates\`: the result is not
 complete while there are some.
 
+## Videos on an Android phone (phone)
+
+For "剪出手机里今天拍的乒乓球视频的精彩回合" (\`phone_transfer_jobs\`):
+1. \`phone scan --json\` (\`--day yesterday|YYYY-MM-DD\` if they named a day; today is
+   the computer's local day). It returns only that day's videos (\`videos\`, in shooting
+   order) and \`uncertain\` files with no capture time; TTcut's own outputs are left out.
+   Exit 4 means the user must act: tell them \`message\` (plug in a data cable, unlock,
+   choose "文件传输", tap "允许") and run the scan again; with \`choose_device\` ask which
+   phone and pass \`--device\`. Report \`unscanned\` folders if any.
+2. Uncertain files, or videos that may not be table tennis: ask the user, or if you can
+   see images, \`phone covers <scan_id> --refs v3,v4 --json\` and look at those covers
+   only. Never ask for the whole gallery.
+3. \`phone import <scan_id> --request-id <id> --json\` copies every video of that day
+   (\`--refs v1,v3\` for some; uncertain ones only when named), then
+   \`phone watch <import_id> --max-wait 600 --json\`. Exit 4 (\`waiting_for_device\`):
+   the phone went away; ask the user to reconnect and unlock it - the failed files are
+   copied again by themselves - then watch again.
+4. \`jobs submit --phone-import <import_id> <options> --request-id <id> --json\` with the
+   options as in "Before a job". The finished videos go back to the same phone's
+   \`Movies/TTcut\`; add \`--computer-only\` only if the user said to keep them on the
+   computer. Then \`jobs watch\`: it waits until the phone copies are saved.
+5. \`phone.status\` in the job: \`saved\` means written to the phone and read back. Say
+   "已保存到手机的 Movies/TTcut", never that it is in the gallery: the phone may take a
+   while to show it. \`waiting_for_device\` → ask them to reconnect (it continues by
+   itself); \`awaiting_confirmation\` → a video was recovered after a problem: ask the
+   user, then \`phone send <job_id> --confirm\`; \`partial\`/\`failed\` →
+   \`phone send <job_id> --retry\`.
+To send a computer job's videos to a phone: \`phone send <job_id> --json\`.
+
 ## Report
 
 From the final job, tell the user: how many videos were taken and why any were rejected;
 for each video its rally count, matched rallies and output path; skipped videos and why
 (\`no_rallies\`, \`no_matches\`); failed items with their error code; and the
-\`next_action\` if there is one. Videos are saved next to their sources. Do not call a
+\`next_action\` if there is one. Videos are saved next to their sources. For phone jobs
+also: videos copied from the phone, and how many were saved back (\`phone.saved\`),
+failed or wait; computer export and phone saving are separate results. Do not call a
 job finished unless its status is \`completed\`.
 
 ## Examples
@@ -298,6 +329,9 @@ ${run} jobs plan "/videos/match day" --select highlights --bounces-gt 8 --json
 ${run} jobs submit "/videos/match day" --select highlights --bounces-gt 8 --request-id cut-0412-1 --json
 ${run} jobs watch job_… --max-wait 300 --json
 ${run} jobs submit "/videos/a.mp4" "/videos/b.mp4" --select all --output merged --request-id merge-1 --json
+${run} phone scan --json
+${run} phone import pscan_… --request-id phone-0412-1 --json
+${run} jobs submit --phone-import pimp_… --select highlights --bounces-gt 8 --request-id cut-0412-2 --json
 \`\`\`
 `;
 }

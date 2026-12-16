@@ -21,6 +21,8 @@ import { createEvidenceCommandHandlers } from './evidence-commands';
 import { createMatchCommandHandlers, matchPlanBuilder, type MatchCommandDependencies } from './match-commands';
 import { getMatchStore } from '../match-registry';
 import { EvidenceStore } from './evidence';
+import { CliPhone } from './phone-commands';
+import { androidTransfer } from '../android-transfer/ipc';
 import { resolveUsableMediaComponents } from '../components';
 import { probeVideo } from '../probe';
 import { runProcess } from '../processes';
@@ -114,6 +116,12 @@ export async function startCliHost(productName: string): Promise<void> {
       return { analysis: record.analysis, analyzed_at: record.analyzed_at };
     },
     buildMatchPlan: (matchId, query) => matchPlanBuilder(matchDeps!)(matchId, query),
+    sendToPhone: async (target, files) => {
+      const controller = androidTransfer();
+      if (!controller) throw new Error('ANDROID_HELPER_UNAVAILABLE');
+      await controller.load();
+      return controller.sends.enqueue({ targetDigest: target.digest, targetLabel: target.label, storageLabel: target.storage_label, files });
+    },
     log,
   });
   try {
@@ -132,6 +140,17 @@ export async function startCliHost(productName: string): Promise<void> {
     defaultSettings: DEFAULT_SETTINGS,
     inspectComponents: inspectInstalledComponents,
   };
+  const evidence = new EvidenceStore({
+    root: path.join(userData, 'cli', 'evidence'),
+    media: async () => {
+      const components = await resolveUsableMediaComponents();
+      return components.ffmpeg && components.mediaEncoder !== 'unavailable' ? { ffmpeg: components.ffmpeg, encoder: components.mediaEncoder } : null;
+    },
+    run: (executable, args, options) => runProcess(executable, args, options),
+  });
+  const phone = new CliPhone({ controller: androidTransfer, manager, evidence });
+  // Send progress reaches jobs even when no phone command ran in this session.
+  phone.attach();
   await loadLastCall();
   const baseHandlers = createCliCommandHandlers({
     appVersion: app.getVersion(),
@@ -162,14 +181,7 @@ export async function startCliHost(productName: string): Promise<void> {
       ...createMatchCommandHandlers(matchDeps),
       ...createEvidenceCommandHandlers({
         manager,
-        store: new EvidenceStore({
-          root: path.join(userData, 'cli', 'evidence'),
-          media: async () => {
-            const components = await resolveUsableMediaComponents();
-            return components.ffmpeg && components.mediaEncoder !== 'unavailable' ? { ffmpeg: components.ffmpeg, encoder: components.mediaEncoder } : null;
-          },
-          run: (executable, args, options) => runProcess(executable, args, options),
-        }),
+        store: evidence,
         probe: (videoPath) => probeVideo(videoPath, undefined, 'interactive'),
         openAnalysis: (analysisId) => getHistoryStore().open(analysisId),
       }),
@@ -178,7 +190,9 @@ export async function startCliHost(productName: string): Promise<void> {
         loadConfiguredSettings,
         defaultSettings: DEFAULT_SETTINGS,
         inspectComponents: inspectInstalledComponents,
+        phoneImport: (importId) => phone.importForJob(importId),
       }),
+      ...phone.handlers(),
       ...baseHandlers,
     },
     onRequest: ({ command, code, error }) => {

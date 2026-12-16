@@ -40,6 +40,14 @@ export const CLI_COMMANDS = [
   'matches.plan',
   'matches.export',
   'matches.evaluate',
+  'phone.devices',
+  'phone.scan',
+  'phone.covers',
+  'phone.import',
+  'phone.status',
+  'phone.retry',
+  'phone.cancel',
+  'phone.send',
 ] as const;
 export type CliCommand = typeof CLI_COMMANDS[number];
 

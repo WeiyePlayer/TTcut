@@ -117,6 +117,19 @@ describe('CLI arguments', () => {
   });
 });
 
+describe('phone arguments', () => {
+  it('parses the phone commands and a job made from a phone import', () => {
+    expect(parseCliArguments(['phone', 'scan', '--day', 'yesterday', '--device', 'd1'])).toMatchObject({ kind: 'command', command: 'phone.scan', args: { day: 'yesterday', device_id: 'd1' } });
+    expect(parseCliArguments(['phone', 'import', 'pscan_1', '--refs', 'v1, v3', '--request-id', 'r'])).toMatchObject({ command: 'phone.import', args: { scan_id: 'pscan_1', refs: ['v1', 'v3'], request_id: 'r' } });
+    expect(parseCliArguments(['phone', 'send', 'job_1', '--confirm'])).toMatchObject({ command: 'phone.send', args: { job_id: 'job_1', confirm: true } });
+    expect(parseCliArguments(['phone', 'watch', 'pimp_1', '--max-wait', '60'])).toMatchObject({ kind: 'watch', jobId: 'pimp_1', target: 'import', maxWaitSeconds: 60 });
+    expect(parseCliArguments(['jobs', 'submit', '--phone-import', 'pimp_1', '--computer-only', '--output', 'merged'])).toMatchObject({ command: 'jobs.submit', args: { phone_import: 'pimp_1', send_to_phone: false, output: 'merged' } });
+    expect(parseCliArguments(['jobs', 'submit', '/a.mp4', '--phone-import', 'pimp_1'])).toMatchObject({ kind: 'error' });
+    expect(parseCliArguments(['jobs', 'submit', '/a.mp4', '--computer-only'])).toMatchObject({ kind: 'error' });
+    expect(parseCliArguments(['phone', 'covers', 'pscan_1'])).toMatchObject({ kind: 'error' });
+  });
+});
+
 describe('CLI endpoint descriptor', () => {
   let directory = '';
   beforeEach(async () => { directory = await mkdtemp(path.join(tmpdir(), 'ttcut-endpoint-')); });
@@ -290,6 +303,32 @@ describe('CLI client', () => {
     calls = 0;
     await expect(runCli(['jobs', 'watch', 'job_1', '--json'], dependencies())).resolves.toBe(CLI_EXIT_CODES.partial_failure);
     expect(output.stdout.trim().split('\n')).toHaveLength(1);
+  });
+
+  it('keeps watching until the videos reach the phone, and stops when the phone needs the user', async () => {
+    const phones = ['waiting_for_export', 'sending', 'waiting_for_device'];
+    let calls = 0;
+    const token = createCliToken();
+    const endpoint = cliEndpointAddress(directory, process.platform, directory);
+    server = new CliServer({ token, handlers: {
+      'jobs.status': () => {
+        const phone = phones[Math.min(calls, phones.length - 1)]!;
+        calls += 1;
+        return { job_id: 'job_1', status: calls === 1 ? 'running' : 'completed', waiting_for: null, progress: {}, items: [], phone: { status: phone } };
+      },
+      'phone.status': () => {
+        calls += 1;
+        return { import_id: 'pimp_1', status: calls < 3 ? 'importing' : 'waiting_for_device', ready: 1, failed: 1, total: 2 };
+      },
+    } });
+    await server.listen(endpoint);
+    await writeCliDescriptor(directory, { schema_version: 1, protocol_version: 1, ...endpoint, token, pid: process.pid, app_version: '1' });
+    await expect(runCli(['jobs', 'watch', 'job_1', '--json'], dependencies())).resolves.toBe(CLI_EXIT_CODES.waiting_user);
+    expect(calls).toBe(3);
+    calls = 0;
+    output = { stdout: '', stderr: '' };
+    await expect(runCli(['phone', 'watch', 'pimp_1', '--json'], dependencies())).resolves.toBe(CLI_EXIT_CODES.waiting_user);
+    expect(JSON.parse(output.stdout)).toMatchObject({ result: { status: 'waiting_for_device' } });
   });
 
   it('stops watching after --max-wait and reports the job still running', async () => {

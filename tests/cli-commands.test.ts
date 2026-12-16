@@ -33,10 +33,15 @@ describe('CLI commands', () => {
       'jobs.plan', 'jobs.submit', 'jobs.list', 'jobs.status', 'jobs.cancel', 'jobs.retry',
       'analyses.list', 'rallies.list', 'exports.check', 'exports.render', 'drafts.show', 'drafts.save',
       'frames.calibration', 'calibration.check', 'jobs.calibrate', 'rallies.inspect', 'evidence.clear',
-      'matches.create', 'matches.list', 'matches.show', 'matches.update', 'matches.review', 'matches.plan', 'matches.export', 'matches.evaluate']);
+      'matches.create', 'matches.list', 'matches.show', 'matches.update', 'matches.review', 'matches.plan', 'matches.export', 'matches.evaluate',
+      'phone.devices', 'phone.scan', 'phone.covers', 'phone.import', 'phone.status', 'phone.retry', 'phone.cancel', 'phone.send']);
     expect(result.features.analysis?.status).toBe('available');
     expect(result.features.jobs?.status).toBe('available');
-    for (const name of ['phone_transfer_jobs', 'custom_scoreboards']) expect(result.features[name]?.status).toBe('not_implemented');
+    expect(result.features.custom_scoreboards?.status).toBe('not_implemented');
+    // Phones over USB on Windows and macOS only.
+    expect(result.features.phone_transfer_jobs).toEqual({ status: 'available', scope: 'cli' });
+    const linux = await handlers({ platform: 'linux' }).capabilities!({}) as { features: Record<string, unknown> };
+    expect(linux.features.phone_transfer_jobs).toEqual({ status: 'unavailable', reason: 'unsupported_platform', scope: 'cli' });
     expect(result.features.player_scoring?.status).toBe('available');
   });
 

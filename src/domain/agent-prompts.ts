@@ -2,7 +2,7 @@
  * "Try saying" examples on the Agent page. Each one only appears when TTcut can
  * actually do it through the CLI, named by the capability feature it needs.
  */
-export type AgentPromptCategory = 'merge' | 'bounces' | 'all_rallies' | 'analyze' | 'settings' | 'folders' | 'jobs' | 'custom_reel' | 'players' | 'scores' | 'setup';
+export type AgentPromptCategory = 'merge' | 'bounces' | 'all_rallies' | 'analyze' | 'settings' | 'folders' | 'jobs' | 'custom_reel' | 'players' | 'scores' | 'phone' | 'setup';
 
 export type AgentPrompt = {
   id: string;
@@ -62,6 +62,12 @@ export const AGENT_PROMPTS: readonly AgentPrompt[] = [
   { id: 'calibrate-failed', category: 'jobs', requires: 'calibration',
     zh: '刚才有视频没识别到球桌，你看一下画面帮我标出四个角，再继续剪。',
     en: 'Some videos could not find the table. Look at the frames, mark the four corners for me and carry on cutting.' },
+  { id: 'phone-today', category: 'phone', requires: 'phone_transfer_jobs',
+    zh: '把手机里今天拍摄的乒乓球视频剪辑出精彩回合。',
+    en: 'Cut the highlights from the table tennis videos I shot on my phone today.' },
+  { id: 'phone-merge', category: 'phone', requires: 'phone_transfer_jobs',
+    zh: '把手机里昨天拍的比赛视频导到电脑，所有回合合成一个视频，只存电脑就行。',
+    en: "Copy yesterday's match videos from my phone, merge all the rallies into one video, and keep it on the computer only." },
   { id: 'setup-check', category: 'setup', requires: null,
     zh: 'TTcut 现在能帮我做什么？检查一下是否都准备好了。',
     en: 'What can TTcut do for me right now? Check that everything is ready.' },

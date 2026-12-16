@@ -17,6 +17,28 @@ import type { ExportPlan, PlanExportRequest } from '../../shared/export-plan';
 import type { MatchQuery, MatchSelection } from '../../domain/match-update';
 import { taskEventListener, type TaskEventSink } from '../task-events';
 import type { JobInputFile, RejectedInput } from './job-inputs';
+import type { AndroidSendJob } from '../../shared/android-transfer';
+
+/** A phone the job's videos go to, fixed when it was chosen so a reconnect still finds it. */
+export type PhoneTarget = { digest: string; label: string; storage_label: string; persistent: boolean };
+
+/** One batch of files handed to the phone send queue, as the queue last reported it. */
+export type PhoneSendRecord = {
+  send_job_id: string;
+  files: string[];
+  status: AndroidSendJob['status'];
+  confirmation: AndroidSendJob['confirmation'];
+  folder: string;
+  items: Array<{ name: string; status: string; remote_path: string | null; error: string | null }>;
+};
+
+export type CliJobPhone = {
+  /** The phone import the videos came from, if any. */
+  import_id: string | null;
+  target: PhoneTarget;
+  sends: PhoneSendRecord[];
+  error: string | null;
+};
 
 export type CliJobItem = JobInputFile & {
   index: number;
@@ -36,6 +58,8 @@ export type CliJobItem = JobInputFile & {
   /** For a match export: what the query selected when it last ran. */
   match_report?: Omit<MatchSelection, 'plan'> | null;
   output_path: string | null;
+  /** The output was recovered after a problem: sending it to a phone needs the user's confirmation. */
+  output_warning?: boolean;
   skip_reason: 'no_rallies' | 'no_matches' | null;
   warning: string | null;
   error: { phase: 'analysis' | 'export'; code: string; message: string } | null;
@@ -69,6 +93,8 @@ export type CliJob = {
   };
   waiting_for: 'desktop_task' | null;
   cancel_requested: boolean;
+  /** Set when the outputs also go to a phone; null keeps them on the computer only. */
+  phone?: CliJobPhone | null;
 };
 
 export type AnalysisStartOptions = {
@@ -91,6 +117,8 @@ export type CliJobManagerDependencies = {
   loadAnalysis(analysisId: string): Promise<{ analysis: AnalysisResultV1; analyzed_at: string }>;
   /** Selects a match's points for a query, from the match as it is now. */
   buildMatchPlan?(matchId: string, query: MatchQuery): Promise<MatchSelection>;
+  /** Queues finished outputs for a phone. */
+  sendToPhone?(target: PhoneTarget, files: Array<{ localPath: string; warning: boolean }>): Promise<AndroidSendJob>;
   now?(): Date;
   sleep?(milliseconds: number): Promise<void>;
   busyPollMs?: number;
@@ -578,7 +606,10 @@ export class CliJobManager {
     if (terminal.type === 'export-result' && terminal.data.kind !== 'custom-artifacts') {
       item.status = 'done';
       item.output_path = terminal.data.outputPath;
-      if (terminal.data.warning) item.warning = terminal.data.warning.code;
+      if (terminal.data.warning) {
+        item.warning = terminal.data.warning.code;
+        item.output_warning = true;
+      }
       return;
     }
     if (terminal.type === 'error' && /CANCELLED$/.test(terminal.code)) throw job.cancel_requested ? new JobCancelled() : new JobStopped();
@@ -658,6 +689,59 @@ export class CliJobManager {
     job.waiting_for = null;
     await this.touch(job);
     this.deps.log?.('INFO', `Job ${job.id} ${job.status}.`);
+    await this.deliverToPhone(job);
+  }
+
+  /**
+   * Sends outputs made since the last send to the job's phone, once the job
+   * has finished making them. A job waiting for review or corners sends
+   * nothing yet, so each video goes once.
+   */
+  private async deliverToPhone(job: CliJob): Promise<void> {
+    const phone = job.phone;
+    if (!phone || !this.deps.sendToPhone || (job.status !== 'completed' && job.status !== 'partial_failure')) return;
+    const sent = new Set(phone.sends.flatMap((record) => record.files));
+    const files = [
+      ...job.items.filter((item) => item.status === 'done' && item.output_path).map((item) => ({ localPath: item.output_path!, warning: item.output_warning === true })),
+      ...(job.merged?.status === 'done' && job.merged.output_path ? [{ localPath: job.merged.output_path, warning: false }] : []),
+    ].filter((file) => !sent.has(file.localPath));
+    if (files.length === 0) return;
+    try {
+      const send = await this.deps.sendToPhone(phone.target, files);
+      phone.sends.push({ send_job_id: send.jobId, files: files.map((file) => file.localPath), ...sendState(send) });
+      phone.error = null;
+    } catch (error) {
+      phone.error = errorCode(error);
+      this.deps.log?.('WARN', `Job ${job.id} could not queue its phone send: ${phone.error}.`);
+    }
+    await this.touch(job);
+  }
+
+  /** The phone send queue reported progress: keep the job's record of it current. */
+  async phoneSendUpdated(send: AndroidSendJob): Promise<void> {
+    for (const job of this.jobs.values()) {
+      const record = job.phone?.sends.find((candidate) => candidate.send_job_id === send.jobId);
+      if (!record) continue;
+      const next = sendState(send);
+      if (JSON.stringify(next) === JSON.stringify({ status: record.status, confirmation: record.confirmation, folder: record.folder, items: record.items })) return;
+      Object.assign(record, next);
+      await this.touch(job);
+      return;
+    }
+  }
+
+  /**
+   * Sends a job's outputs to a phone: now if it has finished, otherwise when
+   * it does. Files already sent to the job's phone are not sent again.
+   */
+  async armPhone(id: string, target: PhoneTarget, importId: string | null = null): Promise<CliJob | null> {
+    const job = this.jobs.get(id);
+    if (!job) return null;
+    const keep = job.phone && job.phone.target.digest === target.digest ? job.phone.sends : [];
+    job.phone = { import_id: importId ?? job.phone?.import_id ?? null, target, sends: keep, error: null };
+    await this.touch(job);
+    if (!this.running || !this.queue.includes(id)) await this.deliverToPhone(job);
+    return job;
   }
 
   private async prune(): Promise<void> {
@@ -670,6 +754,65 @@ export class CliJobManager {
   }
 }
 
+function sendState(send: AndroidSendJob): Omit<PhoneSendRecord, 'send_job_id' | 'files'> {
+  return {
+    status: send.status,
+    confirmation: send.confirmation,
+    folder: send.folder,
+    items: send.items.map((item) => ({ name: item.name, status: item.status, remote_path: item.remotePath, error: item.errorCode })),
+  };
+}
+
+export type PhoneDeliveryStatus =
+  | 'waiting_for_export' | 'nothing_to_send' | 'not_sent' | 'sending' | 'waiting_for_device'
+  | 'awaiting_confirmation' | 'saved' | 'partial' | 'failed' | 'cancelled';
+
+/** Where the phone copies stand. "saved" means written and read back, not that the gallery shows them yet. */
+export function phoneView(job: CliJob) {
+  const phone = job.phone;
+  if (!phone) return null;
+  const items = phone.sends.flatMap((record) => record.items);
+  const settled = job.status === 'completed' || job.status === 'partial_failure';
+  const count = (status: string) => items.filter((item) => item.status === status).length;
+  let status: PhoneDeliveryStatus;
+  if (phone.error) status = 'failed';
+  else if (phone.sends.length === 0) status = settled ? 'nothing_to_send' : isTerminalJobStatus(job.status) && job.status !== 'waiting_user' ? 'not_sent' : 'waiting_for_export';
+  else if (phone.sends.some((record) => record.status === 'awaiting_confirmation')) status = 'awaiting_confirmation';
+  else if (phone.sends.some((record) => record.status === 'waiting_for_device')) status = 'waiting_for_device';
+  else if (phone.sends.some((record) => record.status === 'queued' || record.status === 'running')) status = 'sending';
+  else if (items.length > 0 && count('saved') === items.length) status = 'saved';
+  else if (count('saved') > 0) status = 'partial';
+  else if (items.length > 0 && count('cancelled') === items.length) status = 'cancelled';
+  else status = 'failed';
+  // A job made new outputs (a retry, a review) that are not sent yet.
+  if ((status === 'saved' || status === 'partial') && !isTerminalJobStatus(job.status)) status = 'waiting_for_export';
+  return {
+    target: phone.target.label,
+    storage: phone.target.storage_label,
+    folder: phone.sends[0]?.folder ?? 'Movies/TTcut',
+    import_id: phone.import_id,
+    status,
+    saved: count('saved'),
+    needs_check: count('needs_check'),
+    failed: count('failed'),
+    pending: items.filter((item) => item.status === 'waiting' || item.status === 'sending' || item.status === 'verifying').length,
+    error: phone.error,
+    files: phone.sends.flatMap((record) => record.items.map((item, index) => ({
+      computer: record.files[index] ?? null,
+      phone_path: item.remote_path,
+      status: item.status,
+      error: item.error,
+    }))),
+  };
+}
+
+const PHONE_NEXT_ACTIONS: Partial<Record<PhoneDeliveryStatus, string>> = {
+  waiting_for_device: 'connect_phone',
+  awaiting_confirmation: 'confirm_phone_send',
+  partial: 'retry_phone_send',
+  failed: 'retry_phone_send',
+};
+
 /** What `jobs status` returns: counts, outputs and the next thing to do. */
 export function jobView(job: CliJob) {
   const count = (status: CliItemStatus) => job.items.filter((item) => item.status === status).length;
@@ -681,9 +824,14 @@ export function jobView(job: CliJob) {
     : job.status === 'interrupted' ? 'retry_job'
     : (job.status === 'partial_failure' || job.status === 'failed') && failed + (job.merged?.status === 'failed' ? 1 : 0) > 0 ? 'retry_failed_items'
     : null;
+  const phone = phoneView(job);
+  const phoneFor = (computer: string) => {
+    const file = phone?.files.find((candidate) => candidate.computer === computer);
+    return file ? { path: file.phone_path, status: file.status, error: file.error } : null;
+  };
   const outputs = [
-    ...job.items.filter((item) => item.output_path).map((item) => ({ item: item.index, computer: item.output_path!, phone: null })),
-    ...(job.merged?.output_path ? [{ item: null, computer: job.merged.output_path, phone: null }] : []),
+    ...job.items.filter((item) => item.output_path).map((item) => ({ item: item.index, computer: item.output_path!, phone: phoneFor(item.output_path!) })),
+    ...(job.merged?.output_path ? [{ item: null, computer: job.merged.output_path, phone: phoneFor(job.merged.output_path) }] : []),
   ];
   return {
     job_id: job.id,
@@ -732,6 +880,7 @@ export function jobView(job: CliJob) {
     merged: job.merged,
     rejected_inputs: job.rejected_inputs,
     outputs,
-    next_action: nextAction,
+    phone,
+    next_action: nextAction ?? (phone ? PHONE_NEXT_ACTIONS[phone.status] ?? null : null),
   };
 }
