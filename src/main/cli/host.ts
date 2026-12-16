@@ -1,3 +1,4 @@
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
 import { startAnalysis } from '../analysis';
@@ -5,11 +6,13 @@ import { startBatchExport } from '../batch-export';
 import { startExport } from '../export';
 import { getHistoryStore } from '../history';
 import { cancelTask, hasActiveTasks } from '../processes';
+import type { AgentStatus } from '../../shared/agent';
 import { CLI_PROTOCOL_VERSION } from '../../shared/cli-protocol';
 import { inspectInstalledComponents } from '../component-status';
 import { logLine } from '../logger';
 import { getPlatformCompatibility } from '../platform-compatibility';
 import { DEFAULT_SETTINGS, loadConfiguredSettings, loadSettings } from '../settings';
+import { writeAgentKit } from './agent-kit';
 import { createCliCommandHandlers } from './commands';
 import { createJobCommandHandlers } from './job-commands';
 import { CliJobManager } from './jobs';
@@ -18,6 +21,51 @@ import { CliServer } from './server';
 
 let server: CliServer | null = null;
 let jobs: CliJobManager | null = null;
+let setupPath: string | null = null;
+let lastCall: AgentStatus['last_call'] = null;
+let lastCallSavedAt = 0;
+let readCapabilities: (() => Promise<unknown>) | null = null;
+const LAST_CALL_SAVE_INTERVAL_MS = 10_000;
+
+function lastCallFile(): string {
+  return path.join(app.getPath('userData'), 'cli', 'last-call.json');
+}
+
+async function loadLastCall(): Promise<void> {
+  try {
+    const value = JSON.parse(await readFile(lastCallFile(), 'utf8')) as { at?: unknown; command?: unknown };
+    if (typeof value.at === 'string' && typeof value.command === 'string') lastCall = { at: value.at, command: value.command };
+  } catch {
+    lastCall = null;
+  }
+}
+
+/** Evidence for "callable": command name and time only. Watch polls often, so saves are spaced out. */
+function recordCall(command: string): void {
+  lastCall = { at: new Date().toISOString(), command };
+  const now = Date.now();
+  if (now - lastCallSavedAt < LAST_CALL_SAVE_INTERVAL_MS) return;
+  lastCallSavedAt = now;
+  const file = lastCallFile();
+  const temporary = `${file}.${process.pid}.tmp`;
+  void mkdir(path.dirname(file), { recursive: true })
+    .then(() => writeFile(temporary, `${JSON.stringify(lastCall)}\n`, { mode: 0o600 }))
+    .then(() => rename(temporary, file))
+    .catch(() => undefined);
+}
+
+/** For the Agent page. */
+export async function agentStatus(): Promise<AgentStatus> {
+  let available: string[] = [];
+  try {
+    const result = await readCapabilities?.() as { features?: Record<string, { status?: string; scope?: string }> } | undefined;
+    available = Object.entries(result?.features ?? {})
+      .filter(([, feature]) => feature.status === 'available' && feature.scope === 'cli').map(([name]) => name);
+  } catch {
+    available = [];
+  }
+  return { endpoint: server ? 'ready' : 'unavailable', setup_path: setupPath, last_call: lastCall, available_features: available };
+}
 
 /** A CLI job owns the one task slot right now; desktop pages must not start another. */
 export function cliTaskRunning(): boolean {
@@ -60,6 +108,19 @@ export async function startCliHost(productName: string): Promise<void> {
     log('ERROR', `CLI jobs could not be loaded: ${error instanceof Error ? error.message : String(error)}`);
   }
   jobs = manager;
+  await loadLastCall();
+  const baseHandlers = createCliCommandHandlers({
+    appVersion: app.getVersion(),
+    productName,
+    platform: process.platform,
+    arch: process.arch,
+    loadSettings,
+    loadConfiguredSettings,
+    defaultSettings: DEFAULT_SETTINGS,
+    inspectComponents: inspectInstalledComponents,
+    platformCompatibility: getPlatformCompatibility,
+  });
+  readCapabilities = async () => baseHandlers.capabilities?.({});
   const candidate = new CliServer({
     token,
     handlers: {
@@ -69,19 +130,10 @@ export async function startCliHost(productName: string): Promise<void> {
         defaultSettings: DEFAULT_SETTINGS,
         inspectComponents: inspectInstalledComponents,
       }),
-      ...createCliCommandHandlers({
-        appVersion: app.getVersion(),
-        productName,
-        platform: process.platform,
-        arch: process.arch,
-        loadSettings,
-        loadConfiguredSettings,
-        defaultSettings: DEFAULT_SETTINGS,
-        inspectComponents: inspectInstalledComponents,
-        platformCompatibility: getPlatformCompatibility,
-      }),
+      ...baseHandlers,
     },
     onRequest: ({ command, code, error }) => {
+      if (code === 'ok' && command) recordCall(command);
       // Command names and outcomes only: arguments may hold private paths or names.
       const detail = code === 'internal_error' && error instanceof Error ? ` ${error.stack ?? error.message}` : '';
       log(code === 'ok' ? 'INFO' : 'WARN', `request command=${command ?? '-'} result=${code}${detail}`);
@@ -105,6 +157,21 @@ export async function startCliHost(productName: string): Promise<void> {
   } catch (error) {
     await candidate.close().catch(() => undefined);
     log('ERROR', `CLI endpoint unavailable: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+  }
+  try {
+    // Rewritten each start, so upgrades and a moved install are picked up without the user doing anything.
+    const userDataDir = app.commandLine.getSwitchValue('user-data-dir');
+    const paths = await writeAgentKit({
+      directory: path.join(userData, 'agent'),
+      platform: process.platform,
+      appVersion: app.getVersion(),
+      executable: process.execPath,
+      appPath: app.isPackaged ? null : app.getAppPath(),
+      userDataDir: userDataDir || null,
+    });
+    setupPath = paths.setup;
+  } catch (error) {
+    log('ERROR', `Agent setup files unavailable: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 

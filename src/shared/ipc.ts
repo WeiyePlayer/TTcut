@@ -37,6 +37,7 @@ export const IPC = {
   windowCloseRequested: 'window:close-requested',
   systemShutdown: 'system:shutdown',
   logsReveal: 'logs:reveal',
+  agentStatus: 'agent:status',
   licensesOpen: 'licenses:open',
   externalOpen: 'external:open',
   updateGetState: 'update:get-state',

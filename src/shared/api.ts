@@ -20,6 +20,7 @@ import type {
   VideoMetadata,
   UpdateState,
 } from './contracts';
+import type { AgentStatus } from './agent';
 import type { NativePreviewCommand, NativePreviewEvent, NativePreviewOpen } from './native-preview';
 import type {
   AndroidConnectionState,
@@ -124,6 +125,8 @@ export interface TTcutApi {
   copyText(text: string): Promise<void>;
   openOutputDirectory(path: string): Promise<void>;
   revealLogs(): Promise<void>;
+  /** Where an agent reads its TTcut setup, and whether one has called the `ttcut` command. */
+  getAgentStatus(): Promise<AgentStatus>;
   openLicenses(): Promise<void>;
   openExternalUrl(url: string): Promise<void>;
   getUpdateState(): Promise<UpdateState>;

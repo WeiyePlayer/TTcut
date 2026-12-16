@@ -54,15 +54,19 @@ export function createCliCommandHandlers(deps: CliCommandDependencies): CliHandl
       const [components, compatibility] = await Promise.all([deps.inspectComponents(), deps.platformCompatibility()]);
       const analysis: Feature = components.analysis.available ? { status: 'available' } : { status: 'unavailable', reason: 'analysis_component_missing' };
       const media: Feature = components.media.available ? { status: 'available' } : { status: 'unavailable', reason: 'media_component_missing' };
-      const features: Record<string, Feature> = {
-        settings_resolve: { status: 'available' },
+      // `cli`: an agent can use it through this command. `desktop`: only in the TTcut window, reported so
+      // an agent can explain what the user can do there instead.
+      const cli = (feature: Feature) => ({ ...feature, scope: 'cli' as const });
+      const desktop = (feature: Feature) => ({ ...feature, scope: 'desktop' as const });
+      const features: Record<string, Feature & { scope: 'cli' | 'desktop' }> = {
+        settings_resolve: cli({ status: 'available' }),
         // Computer videos: analyze, then export separately or merged next to the sources.
-        jobs: analysis.status === 'available' ? { status: 'available' } : analysis,
-        analysis,
-        export: media,
-        android_transfer: androidTransferFeature(deps.platform),
+        jobs: cli(analysis.status !== 'available' ? analysis : media.status !== 'available' ? media : { status: 'available' }),
+        analysis: desktop(analysis),
+        export: desktop(media),
+        android_transfer: desktop(androidTransferFeature(deps.platform)),
       };
-      for (const name of PLANNED_FEATURES) features[name] = { status: 'not_implemented' };
+      for (const name of PLANNED_FEATURES) features[name] = cli({ status: 'not_implemented' });
       return {
         ...version(),
         platform_supported: compatibility.status === 'supported',

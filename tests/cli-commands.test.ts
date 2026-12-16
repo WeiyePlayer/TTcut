@@ -36,9 +36,20 @@ describe('CLI commands', () => {
     for (const name of ['phone_transfer_jobs', 'player_scoring', 'scoreboard_export']) expect(result.features[name]?.status).toBe('not_implemented');
   });
 
-  it('reports jobs as unavailable when analysis is missing', async () => {
-    const result = await handlers({ inspectComponents: async () => components(false) }).capabilities!({}) as { features: Record<string, { status: string; reason?: string }> };
-    expect(result.features.jobs).toEqual({ status: 'unavailable', reason: 'analysis_component_missing' });
+  it('reports jobs as unavailable when analysis or media is missing', async () => {
+    type Features = { features: Record<string, { status: string; reason?: string; scope: string }> };
+    const noAnalysis = await handlers({ inspectComponents: async () => components(false) }).capabilities!({}) as Features;
+    expect(noAnalysis.features.jobs).toEqual({ status: 'unavailable', reason: 'analysis_component_missing', scope: 'cli' });
+    const noMedia = await handlers({ inspectComponents: async () => ({ ...components(true), media: { ...components(true).media, available: false } }) }).capabilities!({}) as Features;
+    expect(noMedia.features.jobs).toEqual({ status: 'unavailable', reason: 'media_component_missing', scope: 'cli' });
+  });
+
+  it('tells desktop-only features apart from what an agent can call', async () => {
+    const result = await handlers().capabilities!({}) as { features: Record<string, { scope: string }> };
+    expect(Object.fromEntries(Object.entries(result.features).map(([name, feature]) => [name, feature.scope]))).toEqual({
+      settings_resolve: 'cli', jobs: 'cli', analysis: 'desktop', export: 'desktop', android_transfer: 'desktop',
+      phone_transfer_jobs: 'cli', player_scoring: 'cli', scoreboard_export: 'cli', custom_scoreboards: 'cli',
+    });
   });
 
   it('reports missing components in doctor without exposing install paths', async () => {

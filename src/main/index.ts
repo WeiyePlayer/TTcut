@@ -61,7 +61,7 @@ import { distributionIdentity } from './distribution';
 import { androidTransfer, registerAndroidTransferIpc } from './android-transfer/ipc';
 import { CLI_LAUNCHED_SWITCH, cliArguments } from './cli/client';
 import { runCliEntry } from './cli/entry';
-import { cliJobsUnfinished, cliTaskRunning, startCliHost, stopCliHost, stopCliJobs } from './cli/host';
+import { agentStatus, cliJobsUnfinished, cliTaskRunning, startCliHost, stopCliHost, stopCliJobs } from './cli/host';
 
 protocol.registerSchemesAsPrivileged([{
   scheme: 'ttcut-media',
@@ -350,6 +350,7 @@ function registerIpc(): void {
     if (result) throw new Error('OUTPUT_DIRECTORY_OPEN_FAILED');
   });
   ipcMain.handle(IPC.logsReveal, () => shell.openPath(getLogDirectory()));
+  ipcMain.handle(IPC.agentStatus, () => agentStatus());
   ipcMain.handle(IPC.licensesOpen, () => {
     const license = app.isPackaged
       ? path.join(process.resourcesPath, 'release-metadata', 'THIRD_PARTY_NOTICES.html')

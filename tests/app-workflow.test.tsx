@@ -176,6 +176,18 @@ describe('App workflow notices and multi-task entry', () => {
     expect(window.ttcut.revealLogs).toHaveBeenCalledTimes(1);
   });
 
+  it('opens the Agent page from the sidebar and returns to the video selection', async () => {
+    Object.assign(window.ttcut, {
+      getAgentStatus: vi.fn().mockResolvedValue({ endpoint: 'ready', setup_path: '/kit/SETUP.md', last_call: null, available_features: ['jobs'] }),
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Agent' }));
+    expect(await screen.findByRole('heading', { name: 'TTcut CLI' })).toBeVisible();
+    expect(await screen.findByText(/请读取「\/kit\/SETUP\.md」/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '自动剪辑' }));
+    expect(screen.queryByRole('heading', { name: 'TTcut CLI' })).not.toBeInTheDocument();
+  });
+
   it('offers update, later and skip choices without starting a download', async () => {
     render(<App />);
     await screen.findByRole('heading', { name: '选择比赛视频' });
