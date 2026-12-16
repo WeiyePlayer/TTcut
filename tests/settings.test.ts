@@ -9,7 +9,7 @@ vi.mock('electron', () => ({
   app: { getPath: () => state.userData },
 }));
 
-import { loadSettings, saveSettings } from '../src/main/settings';
+import { loadConfiguredSettings, loadSettings, saveSettings } from '../src/main/settings';
 import { appSettingsSchema } from '../src/shared/contracts';
 
 describe('settings migration', () => {
@@ -138,5 +138,15 @@ describe('settings migration', () => {
     expect(appSettingsSchema.safeParse({ ...settings, scoreboard_style: 'unknown' }).success).toBe(false);
     await writeFile(path.join(state.userData, 'settings.json'), JSON.stringify({ ...settings, scoreboard_style: 'unknown' }));
     expect((await loadSettings()).scoreboard_style).toBe('classic');
+  });
+
+  it('separates configured settings from product defaults', async () => {
+    await expect(loadConfiguredSettings()).resolves.toEqual({});
+    await writeFile(path.join(state.userData, 'settings.json'), JSON.stringify({
+      language: 'en', analysis_mode: 'fast', pre_roll_seconds: 5, post_roll_seconds: 3, scoreboard_style: 'unknown',
+    }), 'utf8');
+    await expect(loadConfiguredSettings()).resolves.toEqual({ language: 'en', analysis_mode: 'fast', pre_roll_seconds: 5 });
+    await writeFile(path.join(state.userData, 'settings.json'), '[]', 'utf8');
+    await expect(loadConfiguredSettings()).resolves.toEqual({});
   });
 });

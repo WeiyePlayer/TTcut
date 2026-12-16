@@ -59,6 +59,9 @@ import { getUpdater } from './updater';
 import { requestSystemShutdown } from './system-power';
 import { distributionIdentity } from './distribution';
 import { androidTransfer, registerAndroidTransferIpc } from './android-transfer/ipc';
+import { CLI_LAUNCHED_SWITCH, cliArguments } from './cli/client';
+import { runCliEntry } from './cli/entry';
+import { startCliHost, stopCliHost } from './cli/host';
 
 protocol.registerSchemesAsPrivileged([{
   scheme: 'ttcut-media',
@@ -93,7 +96,10 @@ if (e2eHarnessEnabled() && process.env.TTCUT_E2E_USER_DATA) {
   app.setPath('userData', path.resolve(process.env.TTCUT_E2E_USER_DATA));
 }
 if (e2eHarnessEnabled()) app.disableHardwareAcceleration();
-installRuntimeDiagnostics();
+// `TTcut --ttcut-cli <command>` runs as the local command instead of the desktop app.
+const cliArgv = cliArguments(process.argv);
+// A desktop instance started by the command opens without taking focus from the agent's terminal.
+const launchedByCli = process.argv.includes(CLI_LAUNCHED_SWITCH);
 
 function currentWindow(): BrowserWindow {
   if (!mainWindow || mainWindow.isDestroyed()) throw new Error('WINDOW_UNAVAILABLE');
@@ -413,74 +419,94 @@ async function createWindow(): Promise<void> {
     }
   });
   mainWindow.on('closed', () => { mainWindow = null; });
-  mainWindow.once('ready-to-show', () => mainWindow?.show());
+  mainWindow.once('ready-to-show', () => {
+    if (launchedByCli) mainWindow?.showInactive();
+    else mainWindow?.show();
+  });
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) await mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
   else await mainWindow.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`));
 }
-
-app.whenReady().then(async () => {
-  configureTaskSuspensionBlocker(powerSaveBlocker);
-  const compatibility = await getPlatformCompatibility();
-  await logLine('app', 'INFO', `Platform compatibility gate disabled: ${JSON.stringify(compatibility)}`)
-    .catch(() => undefined);
-  try {
-    if (!isMac) await purgeRemovedModelAssets(managedComponentsRoot());
-  } catch (error) {
-    await logLine('app', 'WARN', `Removed model asset cleanup could not finish: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
-      .catch(() => undefined);
-  }
-  if (isMac) Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]));
-  installMediaProtocol();
-  registerIpc();
-  await createWindow();
-  getUpdater().start(mainWindow);
-});
-
-app.on('activate', () => {
-  if (isMac && mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); mainWindow.focus(); }
-  if (BrowserWindow.getAllWindows().length === 0) void createWindow();
-});
 
 /** Running tasks, plus phone transfers that exit would cut off mid-file. */
 function exitInterruptsWork(): boolean {
   return hasActiveTasks() || Boolean(androidTransfer()?.isTransferring());
 }
 
-app.on('before-quit', async (event) => {
-  if (getHistoryStore().hasPendingWrites() && !hasActiveTasks()) {
-    event.preventDefault();
-    await getHistoryStore().flush();
-    app.quit();
-    return;
-  }
-  if (hasPreviewMedia() || hasPreviewFrames()) {
-    event.preventDefault();
-    await Promise.all([disposePreviewMedia(), disposePreviewFrames()]);
-    for (const url of previewFrameUrls.values()) unregisterMediaPath(url);
-    previewFrameUrls.clear();
-    app.quit();
-    return;
-  }
-  if (!exitInterruptsWork()) {
-    exitApproved = true;
-    if (isMac && (hasBackgroundProcesses() || hasPreemptibleTasks())) { event.preventDefault(); await cancelAllTasksAndWait('app-exit'); app.quit(); return; }
-  }
-  if (!exitApproved && exitInterruptsWork()) {
-    event.preventDefault();
-    if (isMac) { mainWindow?.show(); mainWindow?.webContents.send(IPC.windowCloseRequested); return; }
-    exitApproved = true;
-    await cancelAllTasksAndWait('app-exit');
-    app.quit();
-  }
-});
+function startDesktop(): void {
+  installRuntimeDiagnostics();
+  // One desktop instance per profile: it owns history, devices, tasks and the CLI endpoint.
+  app.on('second-instance', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
 
-app.on('will-quit', () => {
-  // Unfinished sends stay in the manifest; the next run asks before resuming them.
-  void androidTransfer()?.shutdown();
-});
+  app.whenReady().then(async () => {
+    configureTaskSuspensionBlocker(powerSaveBlocker);
+    const compatibility = await getPlatformCompatibility();
+    await logLine('app', 'INFO', `Platform compatibility gate disabled: ${JSON.stringify(compatibility)}`)
+      .catch(() => undefined);
+    try {
+      if (!isMac) await purgeRemovedModelAssets(managedComponentsRoot());
+    } catch (error) {
+      await logLine('app', 'WARN', `Removed model asset cleanup could not finish: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
+        .catch(() => undefined);
+    }
+    if (isMac) Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]));
+    installMediaProtocol();
+    registerIpc();
+    void startCliHost(distribution.productName);
+    await createWindow();
+    getUpdater().start(mainWindow);
+  });
 
-app.on('window-all-closed', () => {
-  void closeNativePreviews();
-  clearMediaPaths();
-  if (process.platform !== 'darwin') app.quit();
-});
+  app.on('activate', () => {
+    if (isMac && mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); mainWindow.focus(); }
+    if (BrowserWindow.getAllWindows().length === 0) void createWindow();
+  });
+
+  app.on('before-quit', async (event) => {
+    if (getHistoryStore().hasPendingWrites() && !hasActiveTasks()) {
+      event.preventDefault();
+      await getHistoryStore().flush();
+      app.quit();
+      return;
+    }
+    if (hasPreviewMedia() || hasPreviewFrames()) {
+      event.preventDefault();
+      await Promise.all([disposePreviewMedia(), disposePreviewFrames()]);
+      for (const url of previewFrameUrls.values()) unregisterMediaPath(url);
+      previewFrameUrls.clear();
+      app.quit();
+      return;
+    }
+    if (!exitInterruptsWork()) {
+      exitApproved = true;
+      if (isMac && (hasBackgroundProcesses() || hasPreemptibleTasks())) { event.preventDefault(); await cancelAllTasksAndWait('app-exit'); app.quit(); return; }
+    }
+    if (!exitApproved && exitInterruptsWork()) {
+      event.preventDefault();
+      if (isMac) { mainWindow?.show(); mainWindow?.webContents.send(IPC.windowCloseRequested); return; }
+      exitApproved = true;
+      await cancelAllTasksAndWait('app-exit');
+      app.quit();
+    }
+  });
+
+  app.on('will-quit', () => {
+    // Unfinished sends stay in the manifest; the next run asks before resuming them.
+    void androidTransfer()?.shutdown();
+    stopCliHost();
+  });
+
+  app.on('window-all-closed', () => {
+    void closeNativePreviews();
+    clearMediaPaths();
+    if (process.platform !== 'darwin') app.quit();
+  });
+}
+
+if (cliArgv) runCliEntry(cliArgv);
+else if (!app.requestSingleInstanceLock()) app.quit();
+else startDesktop();

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { app } from 'electron';
 import { ANALYSIS_MODE_DEFAULT, appSettingsSchema, scoreboardStyleSchema, type AppSettings } from '../shared/contracts';
 
-const defaults: AppSettings = {
+export const DEFAULT_SETTINGS: Readonly<AppSettings> = Object.freeze({
   language: 'zh-CN',
   calibration_method: 'automatic',
   pre_roll_seconds: 2.5,
@@ -11,7 +11,9 @@ const defaults: AppSettings = {
   normalize_variable_frame_rate: false,
   scoreboard_style: 'classic',
   analysis_mode: ANALYSIS_MODE_DEFAULT,
-};
+});
+
+const defaults = DEFAULT_SETTINGS;
 
 function settingsPath(): string {
   return path.join(app.getPath('userData'), 'settings.json');
@@ -52,6 +54,28 @@ export async function loadSettings(): Promise<AppSettings> {
   } catch {
     return { ...defaults };
   }
+}
+
+/**
+ * Only the settings the user actually configured, as loadSettings would read
+ * them. Missing or invalid entries are left out so callers can tell a saved
+ * preference from a product default.
+ */
+export async function loadConfiguredSettings(): Promise<Partial<AppSettings>> {
+  let raw: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(await readFile(settingsPath(), 'utf8')) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    raw = parsed as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+  const settings = await loadSettings();
+  const configured: Partial<AppSettings> = {};
+  for (const key of Object.keys(settings) as Array<keyof AppSettings>) {
+    if (Object.hasOwn(raw, key) && raw[key] === settings[key]) Object.assign(configured, { [key]: settings[key] });
+  }
+  return configured;
 }
 
 export async function saveSettings(value: unknown): Promise<AppSettings> {
