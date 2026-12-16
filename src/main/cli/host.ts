@@ -15,6 +15,7 @@ import { DEFAULT_SETTINGS, loadConfiguredSettings, loadSettings } from '../setti
 import { writeAgentKit } from './agent-kit';
 import { createCliCommandHandlers } from './commands';
 import { createJobCommandHandlers } from './job-commands';
+import { createLibraryCommandHandlers } from './library-commands';
 import { CliJobManager } from './jobs';
 import { cliEndpointAddress, createCliToken, removeCliDescriptorSync, writeCliDescriptor } from './endpoint';
 import { CliServer } from './server';
@@ -127,6 +128,14 @@ export async function startCliHost(productName: string): Promise<void> {
   const candidate = new CliServer({
     token,
     handlers: {
+      ...createLibraryCommandHandlers({
+        manager,
+        listAnalyses: async () => (await getHistoryStore().list(false)).map(({ record, sourceStatus }) => ({ record, sourceStatus })),
+        openAnalysis: (analysisId) => getHistoryStore().open(analysisId),
+        loadConfiguredSettings,
+        defaultSettings: DEFAULT_SETTINGS,
+        inspectComponents: inspectInstalledComponents,
+      }),
       ...createJobCommandHandlers({
         manager,
         loadConfiguredSettings,

@@ -21,6 +21,10 @@ export const CLI_COMMANDS = [
   'jobs.status',
   'jobs.cancel',
   'jobs.retry',
+  'analyses.list',
+  'rallies.list',
+  'exports.check',
+  'exports.render',
 ] as const;
 export type CliCommand = typeof CLI_COMMANDS[number];
 

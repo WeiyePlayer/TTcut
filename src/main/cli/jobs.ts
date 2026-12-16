@@ -28,6 +28,8 @@ export type CliJobItem = JobInputFile & {
   unknown_bounce_rallies: number | null;
   /** Kept between retries so a failed export reuses its analysis. */
   selection: { value: CutSelectionV1; mode_label: string } | null;
+  /** For an export-plan job: the output this item renders. */
+  output_id?: string;
   output_path: string | null;
   skip_reason: 'no_rallies' | 'no_matches' | null;
   warning: string | null;
@@ -43,9 +45,12 @@ export type CliJob = {
   updated_at: string;
   finished_at: string | null;
   status: CliJobStatus;
-  request: CliJobRequest;
-  select: CliJobSelect;
-  settings: ResolvedJobSettings;
+  /** Null for an export-plan job, whose times are already in the plan. */
+  request: CliJobRequest | null;
+  select: CliJobSelect | null;
+  settings: ResolvedJobSettings | null;
+  /** Set for `exports render`: one item per plan output, rendered exactly as planned. */
+  export_plan?: ExportPlan | null;
   rejected_inputs: RejectedInput[];
   items: CliJobItem[];
   merged: null | {
@@ -330,7 +335,7 @@ export class CliJobManager {
   }
 
   private analysisOptions(job: CliJob, item: CliJobItem): AnalysisStartOptions {
-    const settings = job.settings.effective_settings;
+    const settings = job.settings!.effective_settings;
     const fast = settings.analysis_mode === 'fast';
     return {
       videoPath: item.path,
@@ -386,16 +391,44 @@ export class CliJobManager {
     return null;
   }
 
+  /** One output of an export plan; the plan was checked on submit and is checked again by the render. */
+  private async renderPlanOutput(job: CliJob, item: CliJobItem): Promise<void> {
+    item.status = 'exporting';
+    item.stage = null;
+    item.percent = 0;
+    await this.touch(job);
+    let terminal: Terminal;
+    try {
+      terminal = await this.runTask(job, (sink) => this.deps.startPlanExport(sink, { plan: job.export_plan!, output_id: item.output_id! }), this.progressUpdater(item));
+    } catch (error) {
+      if (error instanceof JobCancelled || error instanceof JobStopped) throw error;
+      item.status = 'failed';
+      item.error = { phase: 'export', code: errorCode(error), message: error instanceof Error ? error.message : String(error) };
+      return;
+    }
+    if (terminal.type === 'batch-export-result') {
+      item.status = 'done';
+      item.output_path = terminal.data.outputPath;
+      return;
+    }
+    if (terminal.type === 'error' && /CANCELLED$/.test(terminal.code)) throw job.cancel_requested ? new JobCancelled() : new JobStopped();
+    item.status = 'failed';
+    item.error = terminal.type === 'error'
+      ? { phase: 'export', code: terminal.code, message: terminal.message }
+      : { phase: 'export', code: 'UNEXPECTED_RESULT', message: `Unexpected ${terminal.type}.` };
+  }
+
   private async processItem(job: CliJob, item: CliJobItem): Promise<void> {
+    if (job.export_plan) return this.renderPlanOutput(job, item);
     const result = await this.analyzeItem(job, item);
     if (!result) return;
     item.rally_count = result.rallies.length;
-    if (job.select === 'analyze_only') {
+    if (job.select! === 'analyze_only') {
       item.status = 'done';
       return;
     }
     if (!item.selection) {
-      const choice = selectionForAnalysis(result, job.select, job.settings.effective_settings);
+      const choice = selectionForAnalysis(result, job.select!, job.settings!.effective_settings);
       if (choice.kind === 'unsupported') {
         item.status = 'failed';
         item.error = {
@@ -417,7 +450,7 @@ export class CliJobManager {
       }
       item.selection = { value: choice.selection, mode_label: choice.modeLabel };
     }
-    if (job.request.output === 'merged') {
+    if (job.request!.output === 'merged') {
       item.status = 'done';
       return;
     }
@@ -551,10 +584,11 @@ export function jobView(job: CliJob) {
     status: job.status,
     created_at: job.created_at,
     finished_at: job.finished_at,
+    kind: job.export_plan ? 'export_plan' : 'videos',
     select: job.select,
-    output: job.request.output,
-    effective_settings: job.settings.effective_settings,
-    overrides: job.settings.overrides,
+    output: job.export_plan ? 'plan' : job.request!.output,
+    effective_settings: job.settings?.effective_settings ?? null,
+    overrides: job.settings?.overrides ?? [],
     progress: {
       total: job.items.length,
       analyzed,
@@ -569,6 +603,7 @@ export function jobView(job: CliJob) {
     waiting_for: job.waiting_for,
     items: job.items.map((item) => ({
       index: item.index,
+      ...(item.output_id ? { output_id: item.output_id } : {}),
       name: item.name,
       path: item.path,
       status: item.status,

@@ -30,7 +30,8 @@ describe('CLI commands', () => {
   it('lists implemented commands and never reports planned features as available', async () => {
     const result = await handlers().capabilities!({}) as { commands: string[]; features: Record<string, { status: string }> };
     expect(result.commands).toEqual(['version', 'capabilities', 'doctor', 'settings.show', 'settings.resolve',
-      'jobs.plan', 'jobs.submit', 'jobs.list', 'jobs.status', 'jobs.cancel', 'jobs.retry']);
+      'jobs.plan', 'jobs.submit', 'jobs.list', 'jobs.status', 'jobs.cancel', 'jobs.retry',
+      'analyses.list', 'rallies.list', 'exports.check', 'exports.render']);
     expect(result.features.analysis?.status).toBe('available');
     expect(result.features.jobs?.status).toBe('available');
     for (const name of ['phone_transfer_jobs', 'player_scoring', 'scoreboard_export']) expect(result.features[name]?.status).toBe('not_implemented');
@@ -47,7 +48,7 @@ describe('CLI commands', () => {
   it('tells desktop-only features apart from what an agent can call', async () => {
     const result = await handlers().capabilities!({}) as { features: Record<string, { scope: string }> };
     expect(Object.fromEntries(Object.entries(result.features).map(([name, feature]) => [name, feature.scope]))).toEqual({
-      settings_resolve: 'cli', jobs: 'cli', analysis: 'desktop', export: 'desktop', android_transfer: 'desktop',
+      settings_resolve: 'cli', jobs: 'cli', rallies: 'cli', export_plans: 'cli', analysis: 'desktop', export: 'desktop', android_transfer: 'desktop',
       phone_transfer_jobs: 'cli', player_scoring: 'cli', scoreboard_export: 'cli', custom_scoreboards: 'cli',
     });
   });

@@ -20,10 +20,10 @@ export type JobCommandDependencies = {
 
 type Problem = { code: string; message: string };
 
-const requestIdSchema = z.string().min(1).max(128).regex(/^[\w.:-]+$/);
+export const requestIdSchema = z.string().min(1).max(128).regex(/^[\w.:-]+$/);
 const jobIdSchema = z.object({ job_id: z.string().regex(/^job_[a-z0-9-]+$/) }).strict();
 
-function stableJson(value: unknown): string {
+export function stableJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
   if (value && typeof value === 'object') {
     return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableJson((value as Record<string, unknown>)[key])}`).join(',')}}`;

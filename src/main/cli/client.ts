@@ -18,7 +18,7 @@ export const CLI_LAUNCHED_SWITCH = '--ttcut-launched-by-cli';
 
 export type ParsedCli =
   | { kind: 'help'; json: boolean }
-  | { kind: 'command'; command: CliCommand; args: Record<string, unknown>; inputFile: string | null; json: boolean; launch: boolean; timeoutSeconds: number }
+  | { kind: 'command'; command: CliCommand; args: Record<string, unknown>; inputFile: string | null; inputKey?: 'plan'; json: boolean; launch: boolean; timeoutSeconds: number }
   | { kind: 'watch'; jobId: string; intervalSeconds: number; maxWaitSeconds: number | null; jsonl: boolean; json: boolean; launch: boolean; timeoutSeconds: number }
   | { kind: 'error'; json: boolean; message: string };
 
@@ -53,6 +53,13 @@ ${SETTINGS_HELP}
   jobs cancel <job-id>    Stop this job; sources and finished videos stay
   jobs retry <job-id>     Run failed, cancelled or interrupted items again
       --item <n>                    Only this item
+  analyses list           Analyses in TTcut's history, with their IDs
+  rallies list <analysis-id>  Rallies with times, bounce counts and cut times
+      --bounces-gt <n> | --bounces-gte <n>
+      --pre-roll <seconds> --post-roll <seconds>  (cut times; default: settings)
+  exports check --input <plan.json>   Check an export plan without rendering it
+  exports render --input <plan.json>  Render every output of an export plan as a job
+      --request-id <id>             Repeating it returns the same job
   help                    This help (with --json: machine-readable)
 
 Paths must be absolute. --json prints exactly one JSON object on stdout.
@@ -79,6 +86,20 @@ export const CLI_HELP_JSON = {
     'jobs watch': { positional: '<job-id>', args: ['--interval', '--max-wait', '--jsonl'] },
     'jobs cancel': { positional: '<job-id>', args: [] },
     'jobs retry': { positional: '<job-id>', args: ['--item'] },
+    'analyses list': { args: [] },
+    'rallies list': { positional: '<analysis-id>', args: ['--bounces-gt', '--bounces-gte', '--pre-roll', '--post-roll'] },
+    'exports check': { args: ['--input'] },
+    'exports render': { args: ['--input', '--request-id'] },
+  },
+  export_plan: {
+    schema_version: 1,
+    shape: '{schema_version: 1, sources: [{source_key, analysis_id, analyzed_at, draft_revision?}], segments: [{segment_id, source_key, rally_id?, start_seconds, end_seconds}], outputs: [{output_id, segment_ids, label}]}',
+    rules: [
+      'Each analysis is listed once as a source; segments refer to it by source_key.',
+      'Segments are rendered exactly as given, in the order an output lists them; a rally may appear in several segments.',
+      'analyzed_at (and draft_revision, when set) must match the analysis now, or the output is refused as stale.',
+      'label becomes part of the file name, saved next to the source of the first segment.',
+    ],
   },
   job_exit_codes: { completed: 0, partial_failure: 5, failed: 1, cancelled: 6, interrupted: 1 },
   exit_codes: CLI_EXIT_CODES,
@@ -136,6 +157,10 @@ const COMMAND_WORDS: Record<string, CliCommand | 'jobs.watch'> = {
   'jobs watch': 'jobs.watch',
   'jobs cancel': 'jobs.cancel',
   'jobs retry': 'jobs.retry',
+  'analyses list': 'analyses.list',
+  'rallies list': 'rallies.list',
+  'exports check': 'exports.check',
+  'exports render': 'exports.render',
 };
 
 export function parseCliArguments(input: readonly string[]): ParsedCli {
@@ -173,6 +198,7 @@ export function parseCliArguments(input: readonly string[]): ParsedCli {
     let maxWaitSeconds: number | null = null;
     let jsonl = false;
     const isJobRequest = command === 'jobs.plan' || command === 'jobs.submit';
+    const isExport = command === 'exports.check' || command === 'exports.render';
     for (let index = 0; index < tokens.length; index += 1) {
       const token = tokens[index]!;
       const next = () => {
@@ -196,6 +222,15 @@ export function parseCliArguments(input: readonly string[]): ParsedCli {
         if (token === '--request-id' && command === 'jobs.submit') { setter(args)('request_id', next()); continue; }
       }
       if (command === 'jobs.retry' && token === '--item') { setter(args)('item', numberValue(token, next())); continue; }
+      if (command === 'rallies.list') {
+        if (token === '--bounces-gt' || token === '--bounces-gte') { setter(args)('bounces', { op: token === '--bounces-gt' ? 'gt' : 'gte', value: numberValue(token, next()) }); continue; }
+        if (token === '--pre-roll') { setter(args)('pre_roll_seconds', numberValue(token, next())); continue; }
+        if (token === '--post-roll') { setter(args)('post_roll_seconds', numberValue(token, next())); continue; }
+      }
+      if (isExport) {
+        if (token === '--input') { inputFile = next(); continue; }
+        if (token === '--request-id' && command === 'exports.render') { setter(args)('request_id', next()); continue; }
+      }
       if (command === 'jobs.watch') {
         if (token === '--interval') { intervalSeconds = numberValue(token, next()); continue; }
         if (token === '--max-wait') { maxWaitSeconds = numberValue(token, next()); continue; }
@@ -215,15 +250,20 @@ export function parseCliArguments(input: readonly string[]): ParsedCli {
         throw new Error('Use either --input or paths and options, not both.');
       }
       if (!inputFile && positionals.length === 0) throw new Error(`${name} needs at least one video or folder path.`);
+    } else if (command === 'rallies.list') {
+      if (positionals.length !== 1) throw new Error('rallies list needs exactly one analysis ID.');
+      args.analysis_id = positionals[0];
     } else if (positionals.length) {
       throw new Error(`${name} takes no paths.`);
     }
+    if (isExport && !inputFile) throw new Error(`${name} needs --input <plan.json>.`);
     if (command === 'settings.resolve' && inputFile && Object.keys(args).length) throw new Error('Use either --input or individual options, not both.');
     if (command === 'jobs.watch') {
       if (intervalSeconds < 0.2 || intervalSeconds > 60) throw new Error('--interval must be between 0.2 and 60 seconds.');
       if (maxWaitSeconds !== null && maxWaitSeconds <= 0) throw new Error('--max-wait must be positive.');
       return { kind: 'watch', jobId: String(args.job_id), intervalSeconds, maxWaitSeconds, jsonl, json, launch, timeoutSeconds };
     }
+    if (isExport) return { kind: 'command', command, args, inputFile, inputKey: 'plan', json, launch, timeoutSeconds };
     return { kind: 'command', command, args, inputFile, json, launch, timeoutSeconds };
   } catch (error) {
     return { kind: 'error', json, message: error instanceof Error ? error.message : String(error) };
@@ -368,8 +408,9 @@ export async function runCli(argv: readonly string[], deps: CliClientDependencie
     try {
       const value = JSON.parse(await deps.readTextFile(parsed.inputFile)) as unknown;
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('not an object');
-      // --request-id may accompany a request file.
-      args = { ...(value as Record<string, unknown>), ...(parsed.args.request_id === undefined ? {} : { request_id: parsed.args.request_id }) };
+      // --request-id may accompany a request file; a plan file is the plan itself.
+      const body = parsed.inputKey ? { [parsed.inputKey]: value } : value as Record<string, unknown>;
+      args = { ...body, ...(parsed.args.request_id === undefined ? {} : { request_id: parsed.args.request_id }) };
     } catch {
       return emit(deps, parsed.json, localFailure('invalid_arguments', 'The --input file must contain one JSON object.'));
     }

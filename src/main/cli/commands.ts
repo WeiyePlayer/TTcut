@@ -62,6 +62,9 @@ export function createCliCommandHandlers(deps: CliCommandDependencies): CliHandl
         settings_resolve: cli({ status: 'available' }),
         // Computer videos: analyze, then export separately or merged next to the sources.
         jobs: cli(analysis.status !== 'available' ? analysis : media.status !== 'available' ? media : { status: 'available' }),
+        // Finished analyses: list rallies, then render an export plan built from them.
+        rallies: cli({ status: 'available' }),
+        export_plans: cli(media),
         analysis: desktop(analysis),
         export: desktop(media),
         android_transfer: desktop(androidTransferFeature(deps.platform)),

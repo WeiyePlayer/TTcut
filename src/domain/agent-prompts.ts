@@ -2,7 +2,7 @@
  * "Try saying" examples on the Agent page. Each one only appears when TTcut can
  * actually do it through the CLI, named by the capability feature it needs.
  */
-export type AgentPromptCategory = 'merge' | 'bounces' | 'all_rallies' | 'analyze' | 'settings' | 'folders' | 'jobs' | 'setup';
+export type AgentPromptCategory = 'merge' | 'bounces' | 'all_rallies' | 'analyze' | 'settings' | 'folders' | 'jobs' | 'custom_reel' | 'setup';
 
 export type AgentPrompt = {
   id: string;
@@ -44,6 +44,12 @@ export const AGENT_PROMPTS: readonly AgentPrompt[] = [
   { id: 'jobs-retry', category: 'jobs', requires: 'jobs',
     zh: '看看刚才的剪辑任务进行到哪了，失败的帮我重试。',
     en: 'Check how the last cutting job is going and retry anything that failed.' },
+  { id: 'reel-longest', category: 'custom_reel', requires: 'export_plans',
+    zh: '把这几个视频里最长的 5 个回合挑出来，从长到短排成一个集锦。',
+    en: 'Pick the 5 longest rallies from these videos and put them in one reel, longest first.' },
+  { id: 'reel-best', category: 'custom_reel', requires: 'export_plans',
+    zh: '从刚才分析的视频里，每个挑板数最多的一个回合，合成一个视频。',
+    en: 'From the videos just analysed, take the rally with the most bounces from each and merge them into one video.' },
   { id: 'setup-check', category: 'setup', requires: null,
     zh: 'TTcut 现在能帮我做什么？检查一下是否都准备好了。',
     en: 'What can TTcut do for me right now? Check that everything is ready.' },

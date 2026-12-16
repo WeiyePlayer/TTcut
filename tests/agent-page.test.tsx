@@ -72,7 +72,7 @@ describe('AgentPage', () => {
     expect(await screen.findByText(/TTcut CLI 暂时无法连接/)).toBeInTheDocument();
     expect(screen.getByText(/配置文件暂时无法生成/)).toBeInTheDocument();
     expect(screen.getByText(/当前只能检查状态/)).toBeInTheDocument();
-    expect(promptTexts()).toEqual(['TTcut 现在能帮我做什么？检查一下是否都准备好了。']);
+    await waitFor(() => expect(promptTexts()).toEqual(['TTcut 现在能帮我做什么？检查一下是否都准备好了。']));
   });
 
   it('keeps the group across page switches, changes it on demand and on a cold start', async () => {

@@ -199,6 +199,24 @@ object; read \`ok\`, then \`result\` or \`error.code\`, and the exit code (0 ok,
 6. To stop: \`jobs cancel <job_id>\`. Failed, cancelled or interrupted items:
    \`jobs retry <job_id>\` (or \`--item <n>\`); finished analyses are reused.
 
+## Your own cut list (export plan)
+
+When the job options cannot say it - the longest rallies first, a few chosen rallies, one
+rally twice, videos mixed in a custom order - build an export plan (\`export_plans\` must be
+available):
+
+1. Analysis IDs: \`analysis_id\` of each item in \`jobs status\` (submit
+   \`--select analyze-only\` first if the videos are new), or \`analyses list --json\`.
+2. \`rallies list <analysis_id> --json\` (optionally \`--bounces-gte <n>\`): each rally's
+   \`rally_id\`, times, \`bounce_count\` and \`cut\` (its times with the user's rolls).
+3. Write the plan as a JSON file in a temporary folder, never next to the user's videos.
+   Shape and rules: \`export_plan\` in \`help --json\`. Copy \`analyzed_at\` from
+   \`rallies list\`; use \`cut\` times for segments; list segment IDs in playing order;
+   keep \`label\` short, e.g. "最长5回合".
+4. \`exports check --input <plan.json> --json\`, then
+   \`exports render --input <plan.json> --request-id <id> --json\` and watch the job as above.
+   \`plan_stale\` means an analysis changed: list its rallies again and rebuild the plan.
+
 ## Report
 
 From the final job, tell the user: how many videos were taken and why any were rejected;
