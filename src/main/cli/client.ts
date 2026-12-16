@@ -18,7 +18,7 @@ export const CLI_LAUNCHED_SWITCH = '--ttcut-launched-by-cli';
 
 export type ParsedCli =
   | { kind: 'help'; json: boolean }
-  | { kind: 'command'; command: CliCommand; args: Record<string, unknown>; inputFile: string | null; inputKey?: 'plan' | 'draft' | 'corners'; json: boolean; launch: boolean; timeoutSeconds: number }
+  | { kind: 'command'; command: CliCommand; args: Record<string, unknown>; inputFile: string | null; inputKey?: 'plan' | 'draft' | 'corners' | 'labels'; json: boolean; launch: boolean; timeoutSeconds: number }
   | { kind: 'watch'; jobId: string; intervalSeconds: number; maxWaitSeconds: number | null; jsonl: boolean; json: boolean; launch: boolean; timeoutSeconds: number }
   | { kind: 'error'; json: boolean; message: string };
 
@@ -66,6 +66,18 @@ ${SETTINGS_HELP}
   rallies inspect <analysis-id> <rally-id>  Frames of one rally, to judge it
       --window end|start|full  --frames <1-12>  --sheet  --clip (at most 4 s)
   evidence clear          Delete every frame, sheet and clip TTcut gave out
+  matches create --input <match.json>   A match from analyses: players, format, start score
+  matches list            Scored matches
+  matches show <match-id> Points with winners, the score before each, and what needs review
+  matches update <match-id> --input <update.json>
+                          Winners, lets, known scores, missed points (needs base_revision)
+  matches review <match-id>  Points waiting for a decision, with their times
+  matches evaluate <match-id> --input <labels.json>
+                          Winners compared with human labels, per model
+  matches plan <match-id>    The export plan a query gives, without rendering
+  matches export <match-id>  Render it; a scoreboard output waits for review, then continues
+      --winner left|right  --bounces-gt <n> | --bounces-gte <n>  --scoreboard <style>
+      --label <name>  --pre-roll <s> --post-roll <s>  --request-id <id> (export)
   drafts show <analysis-id>   The custom-edit draft (or the one TTcut would start from)
   drafts save <analysis-id> --input <draft.json> --base-revision <n|none>
                           Replace the draft, if nobody saved it since that revision
@@ -109,6 +121,24 @@ export const CLI_HELP_JSON = {
     'calibration check': { positional: '<video>', args: ['--input', '--frame'] },
     'rallies inspect': { positional: '<analysis-id> <rally-id>', args: ['--window', '--frames', '--sheet', '--clip'] },
     'evidence clear': { args: [] },
+    'matches create': { args: ['--input'] },
+    'matches list': { args: [] },
+    'matches show': { positional: '<match-id>', args: [] },
+    'matches update': { positional: '<match-id>', args: ['--input'] },
+    'matches review': { positional: '<match-id>', args: [] },
+    'matches evaluate': { positional: '<match-id>', args: ['--input'] },
+    'matches plan': { positional: '<match-id>', args: ['--winner', '--bounces-gt', '--bounces-gte', '--scoreboard', '--label', '--pre-roll', '--post-roll'] },
+    'matches export': { positional: '<match-id>', args: ['--winner', '--bounces-gt', '--bounces-gte', '--scoreboard', '--label', '--pre-roll', '--post-roll', '--request-id'] },
+  },
+  match: {
+    create: '{title?, players: {left: {name, appearance?}, right: {name, appearance?}}, format?: {games_to_win: 3, points_per_game: 11, win_by: 2}, start?: {left, right, left_games, right_games}, analysis_ids: [...]}',
+    update: '{base_revision, judgments?: [{point_id, winner: "left"|"right"|null, status?: "counted"|"let"|"not_a_point", by: "agent"|"user", judged_by?, note?}], anchors?: {set?: [{point_id, score: {left, right, left_games, right_games}, source: "user"|"screen"}], remove?: [point_id]}, add_points?: [{after_point_id, source_key, start_seconds, end_seconds, winner?, by?}], players?, format?, start?, title?}',
+    rules: [
+      'left and right are the scoreboard rows, fixed to the players; changing ends never swaps them.',
+      'An agent judgment never replaces a winner the user decided (by: "user").',
+      'An unknown winner leaves later scores unknown until a known score (anchor); nothing is guessed.',
+      'A known score that disagrees with the winners before it puts those points up for review.',
+    ],
   },
   table_corners: {
     schema_version: 1,
@@ -195,6 +225,14 @@ const COMMAND_WORDS: Record<string, CliCommand | 'jobs.watch'> = {
   'calibration check': 'calibration.check',
   'rallies inspect': 'rallies.inspect',
   'evidence clear': 'evidence.clear',
+  'matches create': 'matches.create',
+  'matches list': 'matches.list',
+  'matches show': 'matches.show',
+  'matches update': 'matches.update',
+  'matches review': 'matches.review',
+  'matches plan': 'matches.plan',
+  'matches export': 'matches.export',
+  'matches evaluate': 'matches.evaluate',
 };
 
 export function parseCliArguments(input: readonly string[]): ParsedCli {
@@ -262,6 +300,18 @@ export function parseCliArguments(input: readonly string[]): ParsedCli {
         if (token === '--count') { setter(args)('count', numberValue(token, next())); continue; }
         if (token === '--at') { args.at = [...(args.at as number[] | undefined ?? []), numberValue(token, next())]; continue; }
       }
+      if (command === 'matches.create' || command === 'matches.update' || command === 'matches.evaluate') {
+        if (token === '--input') { inputFile = next(); continue; }
+      }
+      if (command === 'matches.plan' || command === 'matches.export') {
+        if (token === '--winner') { setter(args)('winner', next()); continue; }
+        if (token === '--bounces-gt' || token === '--bounces-gte') { setter(args)('bounces', { op: token === '--bounces-gt' ? 'gt' : 'gte', value: numberValue(token, next()) }); continue; }
+        if (token === '--scoreboard') { setter(args)('scoreboard', { style: next() }); continue; }
+        if (token === '--label') { setter(args)('label', next()); continue; }
+        if (token === '--pre-roll') { setter(args)('pre_roll_seconds', numberValue(token, next())); continue; }
+        if (token === '--post-roll') { setter(args)('post_roll_seconds', numberValue(token, next())); continue; }
+        if (token === '--request-id' && command === 'matches.export') { setter(args)('request_id', next()); continue; }
+      }
       if (command === 'rallies.inspect') {
         if (token === '--window') { setter(args)('window', next()); continue; }
         if (token === '--frames') { setter(args)('frames', numberValue(token, next())); continue; }
@@ -307,6 +357,9 @@ export function parseCliArguments(input: readonly string[]): ParsedCli {
     } else if (command === 'rallies.list' || command === 'drafts.show' || command === 'drafts.save') {
       if (positionals.length !== 1) throw new Error(`${name} needs exactly one analysis ID.`);
       args.analysis_id = positionals[0];
+    } else if (command === 'matches.show' || command === 'matches.update' || command === 'matches.evaluate' || command === 'matches.review' || command === 'matches.plan' || command === 'matches.export') {
+      if (positionals.length !== 1) throw new Error(`${name} needs exactly one match ID.`);
+      args.match_id = positionals[0];
     } else if (command === 'rallies.inspect') {
       if (positionals.length !== 2) throw new Error('rallies inspect needs an analysis ID and a rally ID.');
       [args.analysis_id, args.rally_id] = positionals;
@@ -322,6 +375,8 @@ export function parseCliArguments(input: readonly string[]): ParsedCli {
       if (!Object.hasOwn(args, 'base_revision')) throw new Error('drafts save needs --base-revision (the revision from drafts show, or none).');
       return { kind: 'command', command, args, inputFile, inputKey: 'draft', json, launch, timeoutSeconds };
     }
+    if ((command === 'matches.create' || command === 'matches.update' || command === 'matches.evaluate') && !inputFile) throw new Error(`${name} needs --input <file.json>.`);
+    if (command === 'matches.evaluate') return { kind: 'command', command, args, inputFile, inputKey: 'labels', json, launch, timeoutSeconds };
     if (command === 'jobs.calibrate' || command === 'calibration.check') {
       if (!inputFile) throw new Error(`${name} needs --input <corners.json>.`);
       if (command === 'jobs.calibrate' && !Object.hasOwn(args, 'item')) throw new Error('jobs calibrate needs --item <n>.');

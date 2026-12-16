@@ -14,6 +14,7 @@ import type { ResolvedJobSettings } from '../../domain/job-settings';
 import type { AppEvent } from '../../shared/api';
 import type { AnalysisMode, AnalysisResultV1, Calibration, CalibrationChoice, CutSelectionV1, ExportRequest } from '../../shared/contracts';
 import type { ExportPlan, PlanExportRequest } from '../../shared/export-plan';
+import type { MatchQuery, MatchSelection } from '../../domain/match-update';
 import { taskEventListener, type TaskEventSink } from '../task-events';
 import type { JobInputFile, RejectedInput } from './job-inputs';
 
@@ -32,6 +33,8 @@ export type CliJobItem = JobInputFile & {
   calibration?: Calibration | null;
   /** For an export-plan job: the output this item renders. */
   output_id?: string;
+  /** For a match export: what the query selected when it last ran. */
+  match_report?: Omit<MatchSelection, 'plan'> | null;
   output_path: string | null;
   skip_reason: 'no_rallies' | 'no_matches' | null;
   warning: string | null;
@@ -53,6 +56,8 @@ export type CliJob = {
   settings: ResolvedJobSettings | null;
   /** Set for `exports render`: one item per plan output, rendered exactly as planned. */
   export_plan?: ExportPlan | null;
+  /** Set for `matches export`: the plan is built from the match each time the item runs, so a review is picked up. */
+  match_export?: { match_id: string; query: MatchQuery } | null;
   rejected_inputs: RejectedInput[];
   items: CliJobItem[];
   merged: null | {
@@ -84,6 +89,8 @@ export type CliJobManagerDependencies = {
   hasActiveTasks(): boolean;
   /** A finished analysis and when it was made, which identifies it in an export plan. */
   loadAnalysis(analysisId: string): Promise<{ analysis: AnalysisResultV1; analyzed_at: string }>;
+  /** Selects a match's points for a query, from the match as it is now. */
+  buildMatchPlan?(matchId: string, query: MatchQuery): Promise<MatchSelection>;
   now?(): Date;
   sleep?(milliseconds: number): Promise<void>;
   busyPollMs?: number;
@@ -238,7 +245,7 @@ export class CliJobManager {
 
   private finishCancelled(job: CliJob): void {
     for (const item of job.items) {
-      if (item.status === 'pending' || item.status === 'needs_calibration' || item.status === 'interrupted' || item.status === 'analyzing' || item.status === 'exporting') {
+      if (item.status === 'pending' || item.status === 'needs_calibration' || item.status === 'blocked_by_review' || item.status === 'interrupted' || item.status === 'analyzing' || item.status === 'exporting') {
         item.status = 'cancelled';
         item.stage = null;
         item.percent = null;
@@ -307,6 +314,26 @@ export class CliJobManager {
       this.enqueue(job.id);
     } else await this.touch(job);
     return job;
+  }
+
+  /**
+   * A match changed: outputs that waited for its review run again, from the
+   * match as it is now. Outputs already made are not made again.
+   */
+  async matchChanged(matchId: string): Promise<void> {
+    for (const job of this.jobs.values()) {
+      if (job.match_export?.match_id !== matchId || job.status !== 'waiting_user') continue;
+      const blocked = job.items.filter((item) => item.status === 'blocked_by_review');
+      if (blocked.length === 0) continue;
+      for (const item of blocked) {
+        item.status = 'pending';
+        item.error = null;
+      }
+      job.status = 'queued';
+      job.finished_at = null;
+      await this.touch(job);
+      this.enqueue(job.id);
+    }
   }
 
   private async drain(): Promise<void> {
@@ -428,15 +455,42 @@ export class CliJobManager {
     return null;
   }
 
+  /** Builds the plan from the match now, then renders it; waits for review instead of guessing a score. */
+  private async renderMatchOutput(job: CliJob, item: CliJobItem): Promise<void> {
+    const { match_id: matchId, query } = job.match_export!;
+    let selection: MatchSelection;
+    try {
+      selection = await this.deps.buildMatchPlan!(matchId, query);
+    } catch (error) {
+      item.status = 'failed';
+      item.error = { phase: 'export', code: errorCode(error), message: error instanceof Error ? error.message : String(error) };
+      return;
+    }
+    const { plan, ...report } = selection;
+    item.match_report = report;
+    item.matched_rallies = report.selected.length;
+    if (!plan) {
+      if (report.selected.length === 0) {
+        item.status = 'skipped';
+        item.skip_reason = 'no_matches';
+      } else {
+        item.status = 'blocked_by_review';
+        item.error = { phase: 'export', code: 'SCORES_NEED_REVIEW', message: 'Some winners are undecided; the scoreboard output waits for the review.' };
+      }
+      return;
+    }
+    await this.renderPlanOutput(job, item, plan, 'match');
+  }
+
   /** One output of an export plan; the plan was checked on submit and is checked again by the render. */
-  private async renderPlanOutput(job: CliJob, item: CliJobItem): Promise<void> {
+  private async renderPlanOutput(job: CliJob, item: CliJobItem, plan: ExportPlan = job.export_plan!, outputId: string = item.output_id!): Promise<void> {
     item.status = 'exporting';
     item.stage = null;
     item.percent = 0;
     await this.touch(job);
     let terminal: Terminal;
     try {
-      terminal = await this.runTask(job, (sink) => this.deps.startPlanExport(sink, { plan: job.export_plan!, output_id: item.output_id! }), this.progressUpdater(item));
+      terminal = await this.runTask(job, (sink) => this.deps.startPlanExport(sink, { plan, output_id: outputId }), this.progressUpdater(item));
     } catch (error) {
       if (error instanceof JobCancelled || error instanceof JobStopped) throw error;
       item.status = 'failed';
@@ -449,6 +503,11 @@ export class CliJobManager {
       return;
     }
     if (terminal.type === 'error' && /CANCELLED$/.test(terminal.code)) throw job.cancel_requested ? new JobCancelled() : new JobStopped();
+    if (terminal.type === 'error' && terminal.code === 'EXPORT_PLAN_BLOCKED') {
+      item.status = 'blocked_by_review';
+      item.error = { phase: 'export', code: terminal.code, message: 'A score in this output waits for a winner to be decided.' };
+      return;
+    }
     item.status = 'failed';
     item.error = terminal.type === 'error'
       ? { phase: 'export', code: terminal.code, message: terminal.message }
@@ -457,6 +516,7 @@ export class CliJobManager {
 
   private async processItem(job: CliJob, item: CliJobItem): Promise<void> {
     if (job.export_plan) return this.renderPlanOutput(job, item);
+    if (job.match_export) return this.renderMatchOutput(job, item);
     // Manual calibration was asked for: wait for corners rather than finding the table automatically.
     if (job.request!.settings.calibration_method === 'manual' && job.settings!.effective_settings.analysis_mode !== 'fast' && !item.calibration && !item.analysis_id) {
       item.status = 'needs_calibration';
@@ -616,7 +676,8 @@ export function jobView(job: CliJob) {
   const analyzed = job.items.filter((item) => item.analysis_id !== null).length;
   const failed = count('failed');
   const nextAction = job.waiting_for === 'desktop_task' ? 'wait_for_desktop_task'
-    : job.status === 'waiting_user' ? 'provide_calibration'
+    : job.status === 'waiting_user' && job.items.some((item) => item.status === 'needs_calibration') ? 'provide_calibration'
+    : job.status === 'waiting_user' ? 'review_scores'
     : job.status === 'interrupted' ? 'retry_job'
     : (job.status === 'partial_failure' || job.status === 'failed') && failed + (job.merged?.status === 'failed' ? 1 : 0) > 0 ? 'retry_failed_items'
     : null;
@@ -629,9 +690,10 @@ export function jobView(job: CliJob) {
     status: job.status,
     created_at: job.created_at,
     finished_at: job.finished_at,
-    kind: job.export_plan ? 'export_plan' : 'videos',
+    kind: job.export_plan ? 'export_plan' : job.match_export ? 'match_export' : 'videos',
     select: job.select,
-    output: job.export_plan ? 'plan' : job.request!.output,
+    output: job.export_plan ? 'plan' : job.match_export ? 'match' : job.request!.output,
+    ...(job.match_export ? { match_id: job.match_export.match_id, query: job.match_export.query } : {}),
     effective_settings: job.settings?.effective_settings ?? null,
     overrides: job.settings?.overrides ?? [],
     progress: {
@@ -641,6 +703,7 @@ export function jobView(job: CliJob) {
       skipped: count('skipped'),
       failed,
       needs_calibration: count('needs_calibration'),
+      blocked_by_review: count('blocked_by_review'),
       cancelled: count('cancelled'),
       interrupted: count('interrupted'),
       pending: count('pending'),
@@ -664,6 +727,7 @@ export function jobView(job: CliJob) {
       skip_reason: item.skip_reason,
       warning: item.warning,
       error: item.error,
+      ...(item.match_report ? { match_report: item.match_report } : {}),
     })),
     merged: job.merged,
     rejected_inputs: job.rejected_inputs,

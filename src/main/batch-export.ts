@@ -12,7 +12,7 @@ import { resolveUsableMediaComponents } from './components';
 import { assertBatchFidelity, batchOutputProfile, batchSegmentDuration, buildBatchSegmentArgs, supportsBatchVideoToolbox } from './batch-media-plan';
 import { exportSourceVideo } from './export-source';
 import { outputVideoCodec } from '../domain/media-fidelity';
-import { buildConcatArgs, buildConcatManifest } from './media-plan';
+import { buildConcatArgs, buildConcatManifest, type ScoreboardAsset } from './media-plan';
 import { assertExportPreconditions, clearExportProgress, runFfmpeg, uniqueOutput, validateExportOutput } from './export';
 import { beginTrackedTask, endTrackedTask, markTaskTerminal } from './processes';
 import { registerMediaPath } from './media-protocol';
@@ -25,7 +25,7 @@ function send(window: TaskEventSink, event: AppEvent): void {
   sendTaskEvent(window, event);
 }
 
-export type MergedSegment = { video: VideoMetadata; group: CutGroup };
+export type MergedSegment = { video: VideoMetadata; group: CutGroup; scoreboard?: ScoreboardAsset | undefined };
 
 /**
  * Renders segments, in order, into one video next to `source`: the output
@@ -73,7 +73,7 @@ export async function renderMergedVideo(
         const name = `segment-${String(index).padStart(6, '0')}.mp4`;
         const segmentPath = path.join(directory, name);
         await runFfmpeg(window, taskId, ffmpeg,
-          buildBatchSegmentArgs(segment.video, profile, segment.group, segmentPath, mediaEncoder, videoToolbox, disableBFrames),
+          buildBatchSegmentArgs(segment.video, profile, segment.group, segmentPath, mediaEncoder, videoToolbox, disableBFrames, segment.scoreboard),
           durations[index]!, 'cutting-and-exporting', { segmentIndex: index + 1 }, {
             startPercent: elapsed / duration * 85,
             endPercent: (elapsed + durations[index]!) / duration * 85,

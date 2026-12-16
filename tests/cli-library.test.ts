@@ -77,6 +77,7 @@ describe('CLI library and export plans', () => {
     inspectComponents: async () => ({ analysis: { available: true }, media: { available: media } }) as ComponentStatus,
     createJobId: () => `job_${++jobs}`,
     desktopEditingAnalysis: () => editing,
+    planMatchStates: async () => new Map(),
     // Mirrors the history store: refuse unless the stored revision matches.
     saveDraft: async (id, draft, expected) => {
       const current = records.get(id)!;
@@ -200,7 +201,7 @@ describe('CLI library and export plans', () => {
   it('checks a plan: outputs, rallies counted once, and what blocks it', async () => {
     const ready = await handlers()['exports.check']!({ plan: plan() }) as Record<string, any>;
     expect(ready).toMatchObject({ ready: true, problems: [] });
-    expect(ready.outputs[0]).toEqual({ output_id: 'reel', label: '我的集锦', segments: 3, rallies: 2, duration_seconds: 10, sources: ['two', 'one'], saved_next_to: '/videos/2.mp4' });
+    expect(ready.outputs[0]).toEqual({ output_id: 'reel', label: '我的集锦', segments: 3, rallies: 2, duration_seconds: 10, sources: ['two', 'one'], saved_next_to: '/videos/2.mp4', scoreboard: null, blocked_by_review: [] });
 
     records.set(ids[0]!, record(ids[0]!, hybrid([[2, 6, 3]], 22), { analyzed_at: 'analyzed-again' }));
     media = false;

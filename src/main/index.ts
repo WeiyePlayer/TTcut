@@ -62,6 +62,8 @@ import { androidTransfer, registerAndroidTransferIpc } from './android-transfer/
 import { CLI_LAUNCHED_SWITCH, cliArguments } from './cli/client';
 import { runCliEntry } from './cli/entry';
 import { setDesktopEditingAnalysis } from './editor-session';
+import { registerMatchReviewIpc } from './match-review';
+import { getMatchStore } from './match-registry';
 import { agentStatus, cliJobsUnfinished, cliTaskRunning, startCliHost, stopCliHost, stopCliJobs } from './cli/host';
 
 protocol.registerSchemesAsPrivileged([{
@@ -352,6 +354,13 @@ function registerIpc(): void {
   });
   ipcMain.handle(IPC.logsReveal, () => shell.openPath(getLogDirectory()));
   ipcMain.handle(IPC.agentStatus, () => agentStatus());
+  registerMatchReviewIpc({
+    store: getMatchStore,
+    openRecord: (analysisId) => getHistoryStore().open(analysisId),
+    extractFrame: (videoPath, seconds) => extractPreviewFrame(videoPath, seconds),
+    registerImage: (filePath) => registerMediaPath(filePath, 'image/jpeg'),
+    unregister: unregisterMediaPath,
+  });
   ipcMain.on(IPC.customEditorSession, (_event, analysisId: unknown) => setDesktopEditingAnalysis(analysisId));
   ipcMain.handle(IPC.licensesOpen, () => {
     const license = app.isPackaged

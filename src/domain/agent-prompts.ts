@@ -2,7 +2,7 @@
  * "Try saying" examples on the Agent page. Each one only appears when TTcut can
  * actually do it through the CLI, named by the capability feature it needs.
  */
-export type AgentPromptCategory = 'merge' | 'bounces' | 'all_rallies' | 'analyze' | 'settings' | 'folders' | 'jobs' | 'custom_reel' | 'setup';
+export type AgentPromptCategory = 'merge' | 'bounces' | 'all_rallies' | 'analyze' | 'settings' | 'folders' | 'jobs' | 'custom_reel' | 'players' | 'scores' | 'setup';
 
 export type AgentPrompt = {
   id: string;
@@ -50,6 +50,18 @@ export const AGENT_PROMPTS: readonly AgentPrompt[] = [
   { id: 'reel-best', category: 'custom_reel', requires: 'export_plans',
     zh: '从刚才分析的视频里，每个挑板数最多的一个回合，合成一个视频。',
     en: 'From the videos just analysed, take the rally with the most bounces from each and merge them into one video.' },
+  { id: 'player-wins', category: 'players', requires: 'player_scoring',
+    zh: '我是穿黄色球衣的人，帮我剪出赢球的回合。',
+    en: "I'm the one in the yellow shirt. Cut the rallies I won." },
+  { id: 'player-wins-8', category: 'players', requires: 'scoreboard_export',
+    zh: '我是黄衣服，蓝衣服的是老王。只留我赢的、超过 8 板的球，按原来的比分加上记分牌，合成一个视频。',
+    en: "I'm in yellow and Lao Wang is in blue. Keep only the points I won with more than 8 bounces, add a scoreboard with the real score, and merge them into one video." },
+  { id: 'score-from', category: 'scores', requires: 'scoreboard_export',
+    zh: '这场从第二局 6 比 4 开始，给我加上记分牌。',
+    en: 'This match starts in the second game at 6–4. Add a scoreboard.' },
+  { id: 'calibrate-failed', category: 'jobs', requires: 'calibration',
+    zh: '刚才有视频没识别到球桌，你看一下画面帮我标出四个角，再继续剪。',
+    en: 'Some videos could not find the table. Look at the frames, mark the four corners for me and carry on cutting.' },
   { id: 'setup-check', category: 'setup', requires: null,
     zh: 'TTcut 现在能帮我做什么？检查一下是否都准备好了。',
     en: 'What can TTcut do for me right now? Check that everything is ready.' },

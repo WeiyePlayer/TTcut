@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { availableAgentPrompts, pickAgentPrompts, type AgentPrompt } from '../domain/agent-prompts';
 import type { AgentStatus } from '../shared/agent';
 import { interpolate, type Language, type Messages } from './i18n';
+import { MatchReview } from './MatchReview';
 
 const LAST_GROUP_KEY = 'ttcut.agent.prompt-group';
 const STATUS_POLL_MS = 3000;
@@ -139,6 +140,7 @@ export function AgentPage({ language, translations }: { language: Language; tran
           {group.map((prompt) => <PromptRow key={prompt.id} text={language === 'zh-CN' ? prompt.zh : prompt.en} t={t} />)}
         </ul>
       </article>
+      {features.includes('player_scoring') && <MatchReview t={t} />}
     </div>
   </section>;
 }

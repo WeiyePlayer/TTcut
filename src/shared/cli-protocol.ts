@@ -32,6 +32,14 @@ export const CLI_COMMANDS = [
   'jobs.calibrate',
   'rallies.inspect',
   'evidence.clear',
+  'matches.create',
+  'matches.list',
+  'matches.show',
+  'matches.update',
+  'matches.review',
+  'matches.plan',
+  'matches.export',
+  'matches.evaluate',
 ] as const;
 export type CliCommand = typeof CLI_COMMANDS[number];
 

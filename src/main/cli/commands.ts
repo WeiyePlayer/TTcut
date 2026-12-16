@@ -19,7 +19,7 @@ type FeatureState = 'available' | 'unavailable' | 'not_implemented';
 type Feature = { status: FeatureState; reason?: string };
 
 /** Commands this protocol version serves. Later commands are listed as not implemented, never as available. */
-const PLANNED_FEATURES = ['phone_transfer_jobs', 'player_scoring', 'scoreboard_export', 'custom_scoreboards'] as const;
+const PLANNED_FEATURES = ['phone_transfer_jobs', 'custom_scoreboards'] as const;
 
 function androidTransferFeature(platform: NodeJS.Platform): Feature {
   // The desktop page supports phones on these platforms; CLI jobs that use it are not available yet.
@@ -71,6 +71,10 @@ export function createCliCommandHandlers(deps: CliCommandDependencies): CliHandl
         calibration: cli(media),
         // Frames, contact sheets and short clips of a rally, for an agent that can see.
         rally_evidence: cli(media),
+        // Matches: players, winners judged by the agent or the user, known scores, review.
+        player_scoring: cli({ status: 'available' }),
+        // Match exports filtered by winner and bounces, with the score drawn on each point.
+        scoreboard_export: cli(media),
         analysis: desktop(analysis),
         export: desktop(media),
         android_transfer: desktop(androidTransferFeature(deps.platform)),

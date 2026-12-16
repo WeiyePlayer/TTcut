@@ -70,7 +70,15 @@ describe('CLI arguments', () => {
     expect(parseCliArguments(['rallies', 'inspect', 'id', 'rally_003', '--window', 'start', '--frames', '4', '--sheet', '--clip'])).toMatchObject({
       command: 'rallies.inspect', args: { analysis_id: 'id', rally_id: 'rally_003', window: 'start', frames: 4, sheet: true, clip: true },
     });
+    expect(parseCliArguments(['matches', 'export', 'match_1', '--winner', 'left', '--bounces-gt', '8', '--scoreboard', 'classic', '--request-id', 'r1'])).toMatchObject({
+      command: 'matches.export', args: { match_id: 'match_1', winner: 'left', bounces: { op: 'gt', value: 8 }, scoreboard: { style: 'classic' }, request_id: 'r1' },
+    });
+    expect(parseCliArguments(['matches', 'update', 'match_1', '--input', 'u.json'])).toMatchObject({ command: 'matches.update', inputFile: 'u.json', args: { match_id: 'match_1' } });
+    expect(parseCliArguments(['matches', 'evaluate', 'match_1', '--input', 'l.json'])).toMatchObject({ inputKey: 'labels' });
     for (const argv of [
+      ['matches', 'update', 'match_1'],
+      ['matches', 'create'],
+      ['matches', 'plan', 'match_1', '--request-id', 'r'],
       ['jobs', 'calibrate', 'job_1', '--input', 'c.json'],
       ['jobs', 'calibrate', 'job_1', '--item', '1'],
       ['calibration', 'check', '/v/a.mp4'],

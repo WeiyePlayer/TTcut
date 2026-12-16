@@ -22,8 +22,8 @@ describe('Agent prompt library', () => {
     expect(availableAgentPrompts(new Set()).every((prompt) => prompt.requires === null)).toBe(true);
     const withJobs = availableAgentPrompts(new Set(['jobs']));
     expect(withJobs.length).toBeGreaterThanOrEqual(6);
-    // Every prompt needs a feature the CLI reports today; phone, players and scores are not offered yet.
-    expect(new Set(AGENT_PROMPTS.map((prompt) => prompt.requires))).toEqual(new Set(['jobs', 'export_plans', null]));
+    // Every prompt needs a feature the CLI reports as its own; phone prompts wait for phone jobs.
+    expect(new Set(AGENT_PROMPTS.map((prompt) => prompt.requires))).toEqual(new Set(['jobs', 'export_plans', 'player_scoring', 'scoreboard_export', 'calibration', null]));
   });
 
   it('never uses merge with a bounce count the merged output refuses', () => {

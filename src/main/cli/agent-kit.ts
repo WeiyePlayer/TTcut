@@ -169,9 +169,8 @@ object; read \`ok\`, then \`result\` or \`error.code\`, and the exit code (0 ok,
 ## Before a job
 
 1. \`capabilities --json\`. Only offer features with \`scope: "cli"\` and status \`available\`
-   (scope \`desktop\` means only in the TTcut window). Phone transfer,
-   players, wins and scores are not available through the CLI yet: say so instead of
-   working around it.
+   (scope \`desktop\` means only in the TTcut window). If a feature the user needs is
+   \`not_implemented\` or unavailable, say so instead of working around it.
 2. Turn the user's words into options. Use only what they asked for in this request;
    everything else comes from TTcut's settings, which the CLI never changes.
    - "more than 8 bounces / 超过 8 板" → \`--select highlights --bounces-gt 8\`;
@@ -256,6 +255,33 @@ puts them in one image; \`--clip\` adds an MP4 of at most 4 s, limited per video
 Ask only for the rallies the task needs, never a whole video. Files are deleted after a
 day; \`evidence clear\` deletes them now. They may be sent to your model provider:
 tell the user if they have not asked you to look at their video.
+
+## Players, winners and scores (matches)
+
+For "I'm in yellow, keep the points I won over 8 bounces, with the score" (\`player_scoring\`):
+1. Analyse the videos (\`jobs submit ... --select analyze-only\`), in the order they were
+   filmed. \`matches create --input <match.json>\` (shape: \`match\` in \`help --json\`).
+   \`left\`/\`right\` are the scoreboard rows, fixed to the players: put the user where they
+   asked, or on the left. Give \`appearance\` from what they said ("黄色球衣"). Set \`format\`
+   and \`start\` if they said so ("五局三胜", "第二局 6 比 4 开始" → games 1:0, 6:4).
+2. Judge winners only if you can see images. For each point in \`matches show\`:
+   \`rallies inspect <analysis_id> <rally_id> --json\` and look at the last frames. Who won
+   is where the ball ended: into the net, off the table, or not returned. Who picks the
+   ball up proves nothing. Not sure → \`winner: null\` with a \`note\`; never guess.
+   Send them in one \`matches update\` with \`by: "agent"\` and \`judged_by\` (your model).
+   For "only my wins over 8 bounces" without a scoreboard, judge just the points over 8
+   bounces. With a scoreboard, every point counts: judge them all.
+3. Scores the user mentions or a scoreboard in the video shows: \`anchors.set\`. A
+   \`score_conflict\` in \`review\` means the winners around it disagree with that score.
+4. \`matches review\` lists what needs a decision. Ask the user about those points (they
+   can also decide them on TTcut's Agent page); send their answers with \`by: "user"\`.
+5. \`matches export <match_id> --winner left --bounces-gt 8 --scoreboard classic
+   --request-id <id> --json\`, then watch the job. \`waiting_user\` with
+   \`review_scores\`: the video waits until the review is done, then continues by itself;
+   never export a scoreboard with a guessed score.
+Report how many points were judged by you and not confirmed by the user
+(\`match_report.unconfirmed\`), and any \`undecided_candidates\`: the result is not
+complete while there are some.
 
 ## Report
 

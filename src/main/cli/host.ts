@@ -5,7 +5,7 @@ import { startAnalysis } from '../analysis';
 import { startExport } from '../export';
 import { desktopEditingAnalysis } from '../editor-session';
 import { getHistoryStore } from '../history';
-import { startPlanExport } from '../plan-export';
+import { planMatchStates, startPlanExport } from '../plan-export';
 import { cancelTask, hasActiveTasks } from '../processes';
 import type { AgentStatus } from '../../shared/agent';
 import { CLI_PROTOCOL_VERSION } from '../../shared/cli-protocol';
@@ -18,6 +18,8 @@ import { createCliCommandHandlers } from './commands';
 import { createJobCommandHandlers } from './job-commands';
 import { createLibraryCommandHandlers } from './library-commands';
 import { createEvidenceCommandHandlers } from './evidence-commands';
+import { createMatchCommandHandlers, matchPlanBuilder, type MatchCommandDependencies } from './match-commands';
+import { getMatchStore } from '../match-registry';
 import { EvidenceStore } from './evidence';
 import { resolveUsableMediaComponents } from '../components';
 import { probeVideo } from '../probe';
@@ -99,6 +101,7 @@ export async function startCliHost(productName: string): Promise<void> {
   const userData = app.getPath('userData');
   const token = createCliToken();
   const endpoint = cliEndpointAddress(userData);
+  let matchDeps: MatchCommandDependencies | null = null;
   const manager = new CliJobManager({
     directory: path.join(userData, 'cli', 'jobs'),
     startAnalysis,
@@ -110,6 +113,7 @@ export async function startCliHost(productName: string): Promise<void> {
       const record = await getHistoryStore().open(analysisId);
       return { analysis: record.analysis, analyzed_at: record.analyzed_at };
     },
+    buildMatchPlan: (matchId, query) => matchPlanBuilder(matchDeps!)(matchId, query),
     log,
   });
   try {
@@ -118,6 +122,16 @@ export async function startCliHost(productName: string): Promise<void> {
     log('ERROR', `CLI jobs could not be loaded: ${error instanceof Error ? error.message : String(error)}`);
   }
   jobs = manager;
+  // A decision made on the Agent page lets exports that waited for it continue.
+  getMatchStore().onChange((match) => { void manager.matchChanged(match.match_id); });
+  matchDeps = {
+    store: getMatchStore(),
+    manager,
+    openAnalysis: (analysisId) => getHistoryStore().open(analysisId),
+    loadConfiguredSettings,
+    defaultSettings: DEFAULT_SETTINGS,
+    inspectComponents: inspectInstalledComponents,
+  };
   await loadLastCall();
   const baseHandlers = createCliCommandHandlers({
     appVersion: app.getVersion(),
@@ -143,7 +157,9 @@ export async function startCliHost(productName: string): Promise<void> {
         inspectComponents: inspectInstalledComponents,
         saveDraft: (analysisId, draft, expectedRevision) => getHistoryStore().saveCustomEditorDraft(analysisId, draft, { expectedRevision }),
         desktopEditingAnalysis,
+        planMatchStates,
       }),
+      ...createMatchCommandHandlers(matchDeps),
       ...createEvidenceCommandHandlers({
         manager,
         store: new EvidenceStore({

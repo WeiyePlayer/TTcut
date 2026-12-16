@@ -7,7 +7,10 @@ import {
   customEditorDraftSchema, hasBounceCounts, rallyRecognitionMethod,
   type AppSettings, type ComponentStatus, type CustomEditorDraft, type HistoryRecordV1, type Rally,
 } from '../../shared/contracts';
-import { exportPlanSchema, planConflicts, type ExportPlan, type PlanConflict, type PlanSourceState } from '../../shared/export-plan';
+import {
+  exportPlanSchema, planConflicts, planScoreConflicts,
+  type ExportPlan, type PlanConflict, type PlanMatchState, type PlanReviewBlock, type PlanSourceState,
+} from '../../shared/export-plan';
 import { requestIdSchema, stableJson } from './job-commands';
 import { jobView, type CliJob, type CliJobManager } from './jobs';
 import type { CliHandlers } from './server';
@@ -24,6 +27,8 @@ export type LibraryCommandDependencies = {
   saveDraft(analysisId: string, draft: CustomEditorDraft, expectedRevision: number | null): Promise<number>;
   /** The analysis whose custom edit the desktop window has loaded, if any. */
   desktopEditingAnalysis(): string | null;
+  /** The scored matches an output's scores come from. */
+  planMatchStates(plan: ExportPlan, outputId: string): Promise<Map<string, PlanMatchState>>;
   now?(): Date;
   createJobId?(): string;
 };
@@ -74,10 +79,11 @@ async function checkPlan(rawPlan: unknown, deps: LibraryCommandDependencies) {
   const states = new Map<string, PlanSourceState>([...records].map(([key, record]) => [key, {
     analyzed_at: record.analyzed_at, draft_revision: record.draft_revision ?? null, duration_seconds: record.analysis.video.duration_seconds,
   }]));
-  const outputs = plan.outputs.map((output) => {
+  const outputs = await Promise.all(plan.outputs.map(async (output) => {
     const segments = output.segment_ids.map((id) => plan.segments.find((segment) => segment.segment_id === id)!);
     const usable = segments.every((segment) => states.has(segment.source_key));
-    const conflicts = usable ? planConflicts(plan, output.output_id, states) : [];
+    const scores = usable ? planScoreConflicts(plan, output.output_id, await deps.planMatchStates(plan, output.output_id)) : { conflicts: [], blocked: [] as PlanReviewBlock[] };
+    const conflicts = usable ? [...planConflicts(plan, output.output_id, states), ...scores.conflicts] : [];
     if (conflicts.length) problems.push({ code: 'plan_stale', output_id: output.output_id, conflicts, message: `Output ${output.output_id} no longer matches its sources.` });
     // A rally split or repeated is still one rally.
     const rallies = new Set(segments.filter((segment) => segment.rally_id).map((segment) => `${segment.source_key}\u0000${segment.rally_id}`));
@@ -90,8 +96,11 @@ async function checkPlan(rawPlan: unknown, deps: LibraryCommandDependencies) {
       duration_seconds: round(segments.reduce((sum, segment) => sum + segment.end_seconds - segment.start_seconds, 0)),
       sources: [...new Set(segments.map((segment) => segment.source_key))],
       saved_next_to: first ? first.analysis.source_video?.path ?? first.source.path : null,
+      scoreboard: output.scoreboard ? output.scoreboard.style : null,
+      // Scores that wait for a winner to be decided: this output is held until the match is reviewed.
+      blocked_by_review: scores.blocked,
     };
-  });
+  }));
   if (!(await deps.inspectComponents()).media.available) problems.push({ code: 'media_component_missing', message: 'The media component is not available. Run "ttcut doctor".' });
   return { plan, records, view: { ready: problems.length === 0, problems, outputs } };
 }
@@ -268,7 +277,8 @@ export function createLibraryCommandHandlers(deps: LibraryCommandDependencies): 
             modified_ms: record.source.modified_time_ms,
             index: index + 1,
             output_id: output.output_id,
-            status: 'pending',
+            // Rendered once its scores are known; the other outputs go ahead.
+            status: checked.view.outputs[index]!.blocked_by_review.length ? 'blocked_by_review' : 'pending',
             stage: null,
             percent: null,
             analysis_id: null,

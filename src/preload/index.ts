@@ -52,6 +52,18 @@ const api: TTcutApi = {
   revealLogs: () => ipcRenderer.invoke(IPC.logsReveal),
   getAgentStatus: () => ipcRenderer.invoke(IPC.agentStatus),
   reportCustomEditor: (analysisId) => ipcRenderer.send(IPC.customEditorSession, analysisId),
+  listMatchReviews: () => ipcRenderer.invoke(IPC.matchReviews),
+  decideMatchPoint: (decision) => ipcRenderer.invoke(IPC.matchDecide, decision),
+  matchPointFrame: (matchId, pointId) => ipcRenderer.invoke(IPC.matchPointFrame, matchId, pointId),
+  serveScoreboardRenders: (render) => {
+    ipcRenderer.on(IPC.scoreboardRenderRequest, (_event, id: string, request) => {
+      render(request).then(
+        (images) => ipcRenderer.send(IPC.scoreboardRenderResult, id, { images }),
+        (error: unknown) => ipcRenderer.send(IPC.scoreboardRenderResult, id, { error: error instanceof Error ? error.message : String(error) }),
+      );
+    });
+    ipcRenderer.send(IPC.scoreboardRenderResult, 'ready', null);
+  },
   openLicenses: () => ipcRenderer.invoke(IPC.licensesOpen),
   openExternalUrl: (url: string) => ipcRenderer.invoke(IPC.externalOpen, url),
   getUpdateState: () => ipcRenderer.invoke(IPC.updateGetState),
