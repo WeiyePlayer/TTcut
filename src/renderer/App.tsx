@@ -347,6 +347,9 @@ export function App() {
   }, [showSupportPrompt, updateVideoTaskOwner]);
 
   useEffect(() => { settingsRef.current = settings; }, [settings]);
+  // While this window holds a custom draft in memory it may autosave it, so the CLI must not write it.
+  const editingAnalysisId = analysisId && customDraft !== null ? analysisId : null;
+  useEffect(() => { window.ttcut.reportCustomEditor?.(editingAnalysisId); }, [editingAnalysisId]);
   useEffect(() => {
     setCustomSaveError(false);
     if (!analysisId || customDraft === null) return;

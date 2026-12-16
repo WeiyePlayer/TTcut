@@ -3,6 +3,7 @@ import path from 'node:path';
 import { app } from 'electron';
 import { startAnalysis } from '../analysis';
 import { startExport } from '../export';
+import { desktopEditingAnalysis } from '../editor-session';
 import { getHistoryStore } from '../history';
 import { startPlanExport } from '../plan-export';
 import { cancelTask, hasActiveTasks } from '../processes';
@@ -135,6 +136,8 @@ export async function startCliHost(productName: string): Promise<void> {
         loadConfiguredSettings,
         defaultSettings: DEFAULT_SETTINGS,
         inspectComponents: inspectInstalledComponents,
+        saveDraft: (analysisId, draft, expectedRevision) => getHistoryStore().saveCustomEditorDraft(analysisId, draft, { expectedRevision }),
+        desktopEditingAnalysis,
       }),
       ...createJobCommandHandlers({
         manager,

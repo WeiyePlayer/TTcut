@@ -127,6 +127,7 @@ describe('App workflow notices and multi-task entry', () => {
       cancelTask: vi.fn().mockResolvedValue(undefined),
       listHistory: vi.fn().mockResolvedValue([]),
       saveCustomEditorDraft: vi.fn().mockResolvedValue(undefined),
+      reportCustomEditor: vi.fn(),
       saveSettings: vi.fn((settings) => Promise.resolve(settings)),
     } as unknown as TTcutApi;
     Object.defineProperty(window, 'ttcut', { configurable: true, value: api });
@@ -847,7 +848,10 @@ describe('App workflow notices and multi-task entry', () => {
     });
     act(() => taskListener?.({ type: 'analysis-result', taskId: 'analysis-task-1',
       analysisId: '11111111-1111-4111-8111-111111111111', calibration, data }));
+    expect(window.ttcut.reportCustomEditor).not.toHaveBeenCalledWith('11111111-1111-4111-8111-111111111111');
     fireEvent.click(await screen.findByRole('button', { name: /Custom/ }));
+    // The draft is now held in this window, so the CLI keeps off it.
+    await waitFor(() => expect(window.ttcut.reportCustomEditor).toHaveBeenLastCalledWith('11111111-1111-4111-8111-111111111111'));
     fireEvent.click(screen.getByRole('button', { name: EXPORT_BUTTON }));
     await waitFor(() => expect(window.ttcut.startExport).toHaveBeenCalledWith(expect.objectContaining({
       selection: { mode: 'custom', segments: [

@@ -127,6 +127,8 @@ export interface TTcutApi {
   revealLogs(): Promise<void>;
   /** Where an agent reads its TTcut setup, and whether one has called the `ttcut` command. */
   getAgentStatus(): Promise<AgentStatus>;
+  /** Which analysis has its custom edit loaded in this window (null: none), so other writers keep off its draft. */
+  reportCustomEditor(analysisId: string | null): void;
   openLicenses(): Promise<void>;
   openExternalUrl(url: string): Promise<void>;
   getUpdateState(): Promise<UpdateState>;

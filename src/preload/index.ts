@@ -51,6 +51,7 @@ const api: TTcutApi = {
   openOutputDirectory: (path: string) => ipcRenderer.invoke(IPC.outputDirectoryOpen, path),
   revealLogs: () => ipcRenderer.invoke(IPC.logsReveal),
   getAgentStatus: () => ipcRenderer.invoke(IPC.agentStatus),
+  reportCustomEditor: (analysisId) => ipcRenderer.send(IPC.customEditorSession, analysisId),
   openLicenses: () => ipcRenderer.invoke(IPC.licensesOpen),
   openExternalUrl: (url: string) => ipcRenderer.invoke(IPC.externalOpen, url),
   getUpdateState: () => ipcRenderer.invoke(IPC.updateGetState),

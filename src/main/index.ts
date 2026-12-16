@@ -61,6 +61,7 @@ import { distributionIdentity } from './distribution';
 import { androidTransfer, registerAndroidTransferIpc } from './android-transfer/ipc';
 import { CLI_LAUNCHED_SWITCH, cliArguments } from './cli/client';
 import { runCliEntry } from './cli/entry';
+import { setDesktopEditingAnalysis } from './editor-session';
 import { agentStatus, cliJobsUnfinished, cliTaskRunning, startCliHost, stopCliHost, stopCliJobs } from './cli/host';
 
 protocol.registerSchemesAsPrivileged([{
@@ -351,6 +352,7 @@ function registerIpc(): void {
   });
   ipcMain.handle(IPC.logsReveal, () => shell.openPath(getLogDirectory()));
   ipcMain.handle(IPC.agentStatus, () => agentStatus());
+  ipcMain.on(IPC.customEditorSession, (_event, analysisId: unknown) => setDesktopEditingAnalysis(analysisId));
   ipcMain.handle(IPC.licensesOpen, () => {
     const license = app.isPackaged
       ? path.join(process.resourcesPath, 'release-metadata', 'THIRD_PARTY_NOTICES.html')
@@ -429,7 +431,10 @@ async function createWindow(): Promise<void> {
       mainWindow?.webContents.send(IPC.windowCloseRequested);
     }
   });
-  mainWindow.on('closed', () => { mainWindow = null; });
+  mainWindow.on('closed', () => { mainWindow = null; setDesktopEditingAnalysis(null); });
+  // A reloaded or crashed page holds no draft until it reports one again.
+  mainWindow.webContents.on('did-start-navigation', (details) => { if (details.isMainFrame && !details.isSameDocument) setDesktopEditingAnalysis(null); });
+  mainWindow.webContents.on('render-process-gone', () => setDesktopEditingAnalysis(null));
   mainWindow.once('ready-to-show', () => {
     if (launchedByCli) mainWindow?.showInactive();
     else mainWindow?.show();

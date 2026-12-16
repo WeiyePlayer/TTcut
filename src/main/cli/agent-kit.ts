@@ -217,6 +217,20 @@ available):
    \`exports render --input <plan.json> --request-id <id> --json\` and watch the job as above.
    \`plan_stale\` means an analysis changed: list its rallies again and rebuild the plan.
 
+## Hand a cut back to the desktop (drafts)
+
+To prepare a cut the user will finish in TTcut's custom editor, change its draft:
+1. \`drafts show <analysis_id> --json\`: \`draft\` (clips with \`selected\`, \`start\`, \`end\`)
+   and \`revision\`. If \`editing_in_desktop\` is true the user has it open: ask them to
+   leave it first.
+2. Edit the JSON in a temporary file: select or deselect clips, move \`start\`/\`end\`
+   within the video. Keep every other field as it was.
+3. \`drafts save <analysis_id> --input <draft.json> --base-revision <revision or none> --json\`.
+   A \`conflict\` with \`draft_changed\` means someone saved meanwhile: show it again and
+   reapply the change; never save over it blindly.
+To export that draft, build an export plan from \`selected_segments\` and set the source's
+\`draft_revision\` to the saved revision.
+
 ## Report
 
 From the final job, tell the user: how many videos were taken and why any were rejected;

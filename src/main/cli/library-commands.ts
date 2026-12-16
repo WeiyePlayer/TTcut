@@ -1,7 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { CliError } from '../../shared/cli-protocol';
-import { hasBounceCounts, rallyRecognitionMethod, type AppSettings, type ComponentStatus, type HistoryRecordV1, type Rally } from '../../shared/contracts';
+import { createCustomClipDraft, customExportSegments } from '../../domain/custom-clips';
+import { exportExclusions } from '../../domain/segments';
+import {
+  customEditorDraftSchema, hasBounceCounts, rallyRecognitionMethod,
+  type AppSettings, type ComponentStatus, type CustomEditorDraft, type HistoryRecordV1, type Rally,
+} from '../../shared/contracts';
 import { exportPlanSchema, planConflicts, type ExportPlan, type PlanConflict, type PlanSourceState } from '../../shared/export-plan';
 import { requestIdSchema, stableJson } from './job-commands';
 import { jobView, type CliJob, type CliJobManager } from './jobs';
@@ -15,12 +20,22 @@ export type LibraryCommandDependencies = {
   loadConfiguredSettings(): Promise<Partial<AppSettings>>;
   defaultSettings: Readonly<AppSettings>;
   inspectComponents(): Promise<ComponentStatus>;
+  /** Saves a whole draft if the stored revision is still `expectedRevision`; returns the new revision. */
+  saveDraft(analysisId: string, draft: CustomEditorDraft, expectedRevision: number | null): Promise<number>;
+  /** The analysis whose custom edit the desktop window has loaded, if any. */
+  desktopEditingAnalysis(): string | null;
   now?(): Date;
   createJobId?(): string;
 };
 
 const analysisIdSchema = z.string().uuid();
 const roll = z.number().finite().min(0).max(30);
+const draftSaveSchema = z.object({
+  analysis_id: analysisIdSchema,
+  /** The revision the draft was read at; null when `drafts show` reported no saved draft. */
+  base_revision: z.number().int().positive().nullable(),
+  draft: customEditorDraftSchema,
+}).strict();
 const ralliesArgsSchema = z.object({
   analysis_id: analysisIdSchema,
   bounces: z.object({ op: z.enum(['gt', 'gte']), value: z.number().int().min(0).max(999) }).strict().optional(),
@@ -81,8 +96,72 @@ async function checkPlan(rawPlan: unknown, deps: LibraryCommandDependencies) {
   return { plan, records, view: { ready: problems.length === 0, problems, outputs } };
 }
 
+async function requireAnalysis(deps: LibraryCommandDependencies, analysisId: string): Promise<HistoryRecordV1> {
+  const record = await openOrNull(deps, analysisId);
+  if (!record) throw new CliError('invalid_arguments', `Analysis ${analysisId} is not in TTcut's history, or its source video is gone.`);
+  return record;
+}
+
+/** What the desktop's custom page starts from when a video has no saved draft. */
+function initialDraft(record: HistoryRecordV1, settings: Pick<AppSettings, 'pre_roll_seconds' | 'post_roll_seconds'>): CustomEditorDraft {
+  const { analysis } = record;
+  return {
+    schema_version: 1,
+    clips: createCustomClipDraft(analysis.rallies, settings.pre_roll_seconds, settings.post_roll_seconds,
+      analysis.video.duration_seconds, analysis.video.fps, rallyRecognitionMethod(analysis), exportExclusions(analysis)),
+    playbackMode: 'source',
+    outputs: { combined_video: true, rally_videos: false, premiere_xml: false },
+  };
+}
+
 export function createLibraryCommandHandlers(deps: LibraryCommandDependencies): CliHandlers {
   return {
+    async 'drafts.show'(rawArgs) {
+      const { analysis_id: analysisId } = z.object({ analysis_id: analysisIdSchema }).strict().parse(rawArgs);
+      const record = await requireAnalysis(deps, analysisId);
+      const stored = record.custom_editor_draft ?? null;
+      const draft = stored ?? initialDraft(record, { ...deps.defaultSettings, ...await deps.loadConfiguredSettings() });
+      return {
+        analysis_id: record.id,
+        analyzed_at: record.analyzed_at,
+        // Pass this back as base_revision when saving.
+        revision: record.draft_revision ?? null,
+        saved_at: record.draft_saved_at ?? null,
+        stored: stored !== null,
+        editing_in_desktop: deps.desktopEditingAnalysis() === record.id,
+        draft,
+        // Selected clips as they would be exported, for building an export plan with this draft_revision.
+        selected_segments: customExportSegments(draft.clips).map((segment) => ({
+          clip_id: segment.clip_id,
+          rally_id: 'rally_id' in segment ? segment.rally_id : null,
+          start_seconds: segment.start_time_seconds,
+          end_seconds: segment.end_time_seconds,
+        })),
+      };
+    },
+
+    async 'drafts.save'(rawArgs) {
+      const args = draftSaveSchema.parse(rawArgs);
+      if (deps.desktopEditingAnalysis() === args.analysis_id) {
+        // The window would autosave its own copy over this one.
+        throw new CliError('conflict', 'This video is open in TTcut\'s custom editor. Ask the user to leave it (open another video or start a new one), then read the draft again.', { reason: 'editing_in_desktop' });
+      }
+      await requireAnalysis(deps, args.analysis_id);
+      try {
+        const revision = await deps.saveDraft(args.analysis_id, args.draft, args.base_revision);
+        return { analysis_id: args.analysis_id, revision };
+      } catch (error) {
+        if (error instanceof Error && error.message === 'DRAFT_REVISION_CONFLICT') {
+          const current = (error as { currentRevision?: number | null }).currentRevision ?? null;
+          throw new CliError('conflict', `The draft changed since revision ${args.base_revision ?? 'none'}; it is now ${current ?? 'none'}. Read it again and reapply the change.`, { reason: 'draft_changed', current_revision: current });
+        }
+        if (error instanceof Error && /^INVALID_CUSTOM_(DRAFT|SEGMENTS)$/.test(error.message)) {
+          throw new CliError('invalid_arguments', `The draft is not valid for this video (${error.message}): clips must lie within the video, detected clips must name its rallies, and exactly one of combined_video or rally_videos/premiere_xml is chosen.`);
+        }
+        throw error;
+      }
+    },
+
     async 'analyses.list'() {
       const entries = await deps.listAnalyses();
       return {

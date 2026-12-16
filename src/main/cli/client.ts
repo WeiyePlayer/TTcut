@@ -18,7 +18,7 @@ export const CLI_LAUNCHED_SWITCH = '--ttcut-launched-by-cli';
 
 export type ParsedCli =
   | { kind: 'help'; json: boolean }
-  | { kind: 'command'; command: CliCommand; args: Record<string, unknown>; inputFile: string | null; inputKey?: 'plan'; json: boolean; launch: boolean; timeoutSeconds: number }
+  | { kind: 'command'; command: CliCommand; args: Record<string, unknown>; inputFile: string | null; inputKey?: 'plan' | 'draft'; json: boolean; launch: boolean; timeoutSeconds: number }
   | { kind: 'watch'; jobId: string; intervalSeconds: number; maxWaitSeconds: number | null; jsonl: boolean; json: boolean; launch: boolean; timeoutSeconds: number }
   | { kind: 'error'; json: boolean; message: string };
 
@@ -57,6 +57,9 @@ ${SETTINGS_HELP}
   rallies list <analysis-id>  Rallies with times, bounce counts and cut times
       --bounces-gt <n> | --bounces-gte <n>
       --pre-roll <seconds> --post-roll <seconds>  (cut times; default: settings)
+  drafts show <analysis-id>   The custom-edit draft (or the one TTcut would start from)
+  drafts save <analysis-id> --input <draft.json> --base-revision <n|none>
+                          Replace the draft, if nobody saved it since that revision
   exports check --input <plan.json>   Check an export plan without rendering it
   exports render --input <plan.json>  Render every output of an export plan as a job
       --request-id <id>             Repeating it returns the same job
@@ -90,6 +93,8 @@ export const CLI_HELP_JSON = {
     'rallies list': { positional: '<analysis-id>', args: ['--bounces-gt', '--bounces-gte', '--pre-roll', '--post-roll'] },
     'exports check': { args: ['--input'] },
     'exports render': { args: ['--input', '--request-id'] },
+    'drafts show': { positional: '<analysis-id>', args: [] },
+    'drafts save': { positional: '<analysis-id>', args: ['--input', '--base-revision'] },
   },
   export_plan: {
     schema_version: 1,
@@ -161,6 +166,8 @@ const COMMAND_WORDS: Record<string, CliCommand | 'jobs.watch'> = {
   'rallies list': 'rallies.list',
   'exports check': 'exports.check',
   'exports render': 'exports.render',
+  'drafts show': 'drafts.show',
+  'drafts save': 'drafts.save',
 };
 
 export function parseCliArguments(input: readonly string[]): ParsedCli {
@@ -227,6 +234,14 @@ export function parseCliArguments(input: readonly string[]): ParsedCli {
         if (token === '--pre-roll') { setter(args)('pre_roll_seconds', numberValue(token, next())); continue; }
         if (token === '--post-roll') { setter(args)('post_roll_seconds', numberValue(token, next())); continue; }
       }
+      if (command === 'drafts.save') {
+        if (token === '--input') { inputFile = next(); continue; }
+        if (token === '--base-revision') {
+          const raw = next();
+          setter(args)('base_revision', raw === 'none' ? null : numberValue(token, raw));
+          continue;
+        }
+      }
       if (isExport) {
         if (token === '--input') { inputFile = next(); continue; }
         if (token === '--request-id' && command === 'exports.render') { setter(args)('request_id', next()); continue; }
@@ -250,13 +265,18 @@ export function parseCliArguments(input: readonly string[]): ParsedCli {
         throw new Error('Use either --input or paths and options, not both.');
       }
       if (!inputFile && positionals.length === 0) throw new Error(`${name} needs at least one video or folder path.`);
-    } else if (command === 'rallies.list') {
-      if (positionals.length !== 1) throw new Error('rallies list needs exactly one analysis ID.');
+    } else if (command === 'rallies.list' || command === 'drafts.show' || command === 'drafts.save') {
+      if (positionals.length !== 1) throw new Error(`${name} needs exactly one analysis ID.`);
       args.analysis_id = positionals[0];
     } else if (positionals.length) {
       throw new Error(`${name} takes no paths.`);
     }
     if (isExport && !inputFile) throw new Error(`${name} needs --input <plan.json>.`);
+    if (command === 'drafts.save') {
+      if (!inputFile) throw new Error('drafts save needs --input <draft.json>.');
+      if (!Object.hasOwn(args, 'base_revision')) throw new Error('drafts save needs --base-revision (the revision from drafts show, or none).');
+      return { kind: 'command', command, args, inputFile, inputKey: 'draft', json, launch, timeoutSeconds };
+    }
     if (command === 'settings.resolve' && inputFile && Object.keys(args).length) throw new Error('Use either --input or individual options, not both.');
     if (command === 'jobs.watch') {
       if (intervalSeconds < 0.2 || intervalSeconds > 60) throw new Error('--interval must be between 0.2 and 60 seconds.');
@@ -408,9 +428,10 @@ export async function runCli(argv: readonly string[], deps: CliClientDependencie
     try {
       const value = JSON.parse(await deps.readTextFile(parsed.inputFile)) as unknown;
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('not an object');
-      // --request-id may accompany a request file; a plan file is the plan itself.
+      // A plan or draft file is that object; options the parser allowed beside --input
+      // (a request ID, the analysis ID and base revision of a draft) are kept.
       const body = parsed.inputKey ? { [parsed.inputKey]: value } : value as Record<string, unknown>;
-      args = { ...body, ...(parsed.args.request_id === undefined ? {} : { request_id: parsed.args.request_id }) };
+      args = { ...body, ...parsed.args };
     } catch {
       return emit(deps, parsed.json, localFailure('invalid_arguments', 'The --input file must contain one JSON object.'));
     }

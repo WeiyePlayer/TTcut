@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import provenance from './fixtures/hybrid-provenance.json';
 import mobilenetResult from './fixtures/mobilenet-small-result-v4.json';
 import { CliError } from '../src/shared/cli-protocol';
-import { analysisResultSchema, type AnalysisResultV1, type AppSettings, type ComponentStatus, type HistoryRecordV1 } from '../src/shared/contracts';
+import { analysisResultSchema, type AnalysisResultV1, type AppSettings, type ComponentStatus, type CustomEditorDraft, type HistoryRecordV1 } from '../src/shared/contracts';
+import { createCustomClipDraft } from '../src/domain/custom-clips';
 import type { ExportPlanInput, PlanExportRequest } from '../src/shared/export-plan';
 import { createLibraryCommandHandlers } from '../src/main/cli/library-commands';
 import { CliJobManager, jobView } from '../src/main/cli/jobs';
@@ -60,6 +61,8 @@ describe('CLI library and export plans', () => {
   let tasks: FakePlanTasks;
   let manager: CliJobManager;
   let jobs = 0;
+  let editing: string | null;
+  let saved: Array<{ id: string; draft: CustomEditorDraft; expected: number | null }>;
 
   const handlers = () => createLibraryCommandHandlers({
     manager,
@@ -73,6 +76,17 @@ describe('CLI library and export plans', () => {
     defaultSettings: defaults,
     inspectComponents: async () => ({ analysis: { available: true }, media: { available: media } }) as ComponentStatus,
     createJobId: () => `job_${++jobs}`,
+    desktopEditingAnalysis: () => editing,
+    // Mirrors the history store: refuse unless the stored revision matches.
+    saveDraft: async (id, draft, expected) => {
+      const current = records.get(id)!;
+      if ((current.draft_revision ?? null) !== expected) throw Object.assign(new Error('DRAFT_REVISION_CONFLICT'), { currentRevision: current.draft_revision ?? null });
+      if (draft.clips.some((clip) => clip.end > current.analysis.video.duration_seconds)) throw new Error('INVALID_CUSTOM_DRAFT');
+      saved.push({ id, draft, expected });
+      const revision = (current.draft_revision ?? 0) + 1;
+      records.set(id, { ...current, custom_editor_draft: draft, draft_revision: revision });
+      return revision;
+    },
   });
 
   const plan = (overrides: Partial<ExportPlanInput> = {}): ExportPlanInput => ({
@@ -97,6 +111,8 @@ describe('CLI library and export plans', () => {
     root = await realpath(await mkdtemp(path.join(tmpdir(), 'ttcut-library-')));
     media = true;
     jobs = 0;
+    editing = null;
+    saved = [];
     records = new Map([
       [ids[0]!, record(ids[0]!, hybrid([[2, 6, 3], [21, 26, 9], [58, 59.5, 12]]))],
       [ids[1]!, record(ids[1]!, hybrid([[2, 3.5, 8]]), { draft_revision: 2 })],
@@ -119,6 +135,39 @@ describe('CLI library and export plans', () => {
   afterEach(async () => {
     await manager.whenIdle();
     await rm(root, { recursive: true, force: true });
+  });
+
+  it('shows the draft the desktop would start from, then saves only over the revision read', async () => {
+    const shown = await handlers()['drafts.show']!({ analysis_id: ids[0] }) as Record<string, any>;
+    const analysis = records.get(ids[0]!)!.analysis;
+    expect(shown).toMatchObject({ revision: null, stored: false, editing_in_desktop: false, analyzed_at: 'analyzed-1' });
+    expect(shown.draft.clips).toEqual(createCustomClipDraft(analysis.rallies, 1.5, 1, 60, 30, 'continuous_visibility', []));
+    expect(shown.selected_segments.map((segment: { rally_id: string }) => segment.rally_id)).toEqual(['rally_001', 'rally_002', 'rally_003']);
+
+    const draft: CustomEditorDraft = { ...shown.draft, clips: shown.draft.clips.map((clip: { clipId: string }) => ({ ...clip, selected: clip.clipId === 'rally_002' })) };
+    await expect(handlers()['drafts.save']!({ analysis_id: ids[0], base_revision: null, draft })).resolves.toEqual({ analysis_id: ids[0], revision: 1 });
+    const after = await handlers()['drafts.show']!({ analysis_id: ids[0] }) as Record<string, any>;
+    expect(after).toMatchObject({ revision: 1, stored: true });
+    expect(after.selected_segments.map((segment: { clip_id: string }) => segment.clip_id)).toEqual(['rally_002']);
+
+    // Someone else saved in between: refused with the current revision.
+    await expect((async () => handlers()['drafts.save']!({ analysis_id: ids[0], base_revision: null, draft }))())
+      .rejects.toMatchObject({ code: 'conflict', details: { reason: 'draft_changed', current_revision: 1 } });
+    expect(saved).toHaveLength(1);
+  });
+
+  it('never writes a draft the desktop has open, and rejects drafts that do not fit the video', async () => {
+    const shown = await handlers()['drafts.show']!({ analysis_id: ids[0] }) as Record<string, any>;
+    editing = ids[0]!;
+    expect(await handlers()['drafts.show']!({ analysis_id: ids[0] })).toMatchObject({ editing_in_desktop: true });
+    await expect((async () => handlers()['drafts.save']!({ analysis_id: ids[0], base_revision: null, draft: shown.draft }))())
+      .rejects.toMatchObject({ code: 'conflict', details: { reason: 'editing_in_desktop' } });
+    editing = ids[1]!;
+    const tooLong = { ...shown.draft, clips: shown.draft.clips.map((clip: { end: number }) => ({ ...clip, end: 99 })) };
+    await expect((async () => handlers()['drafts.save']!({ analysis_id: ids[0], base_revision: null, draft: tooLong }))())
+      .rejects.toMatchObject({ code: 'invalid_arguments' });
+    await expect((async () => handlers()['drafts.save']!({ analysis_id: ids[0], draft: shown.draft }))()).rejects.toThrow();
+    expect(saved).toEqual([]);
   });
 
   it('lists analyses shown in history', async () => {

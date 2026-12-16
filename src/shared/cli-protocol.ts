@@ -25,6 +25,8 @@ export const CLI_COMMANDS = [
   'rallies.list',
   'exports.check',
   'exports.render',
+  'drafts.show',
+  'drafts.save',
 ] as const;
 export type CliCommand = typeof CLI_COMMANDS[number];
 

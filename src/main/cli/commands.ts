@@ -65,6 +65,8 @@ export function createCliCommandHandlers(deps: CliCommandDependencies): CliHandl
         // Finished analyses: list rallies, then render an export plan built from them.
         rallies: cli({ status: 'available' }),
         export_plans: cli(media),
+        // The desktop's custom-edit draft: read it, or replace it when the window is not editing it.
+        drafts: cli({ status: 'available' }),
         analysis: desktop(analysis),
         export: desktop(media),
         android_transfer: desktop(androidTransferFeature(deps.platform)),

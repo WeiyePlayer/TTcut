@@ -38,6 +38,7 @@ export const IPC = {
   systemShutdown: 'system:shutdown',
   logsReveal: 'logs:reveal',
   agentStatus: 'agent:status',
+  customEditorSession: 'custom-editor:session',
   licensesOpen: 'licenses:open',
   externalOpen: 'external:open',
   updateGetState: 'update:get-state',

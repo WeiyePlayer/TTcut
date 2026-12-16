@@ -365,11 +365,18 @@ export class HistoryStore {
     await this.removeSupersededVersions(superseded);
   }
 
-  async saveCustomEditorDraft(id: string, value: unknown): Promise<void> {
+  /**
+   * `expectedRevision` (CLI writes) refuses the save unless the stored draft is
+   * still that revision, null meaning no draft yet; the desktop page saves without it.
+   */
+  async saveCustomEditorDraft(id: string, value: unknown, options?: { expectedRevision: number | null }): Promise<number> {
     const parsedId = z.string().uuid().parse(id);
     const draft = customEditorDraftSchema.parse(value);
     return this.mutate(async () => {
       const record = await this.open(parsedId);
+      if (options && (record.draft_revision ?? null) !== options.expectedRevision) {
+        throw Object.assign(new Error('DRAFT_REVISION_CONFLICT'), { currentRevision: record.draft_revision ?? null });
+      }
       const rallyIds = new Set(record.analysis.rallies.map((rally) => rally.id));
       const clipIds = new Set<string>();
       for (const clip of draft.clips) {
@@ -395,12 +402,13 @@ export class HistoryStore {
       if (record.visible_in_history) {
         // Editing never changes the version's position in the index.
         await this.writeJsonAtomic(this.recordPath(parsedId), updated);
-        return;
+        return updated.draft_revision!;
       }
       // A draft is user work: a pending run that receives one becomes a
       // visible version so it can be found again and is never treated as a
       // task-owned temporary record.
       await this.commitVersion(record, { ...updated, visible_in_history: true, analyzed_at: new Date().toISOString() });
+      return updated.draft_revision!;
     });
   }
 

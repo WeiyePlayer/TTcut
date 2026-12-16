@@ -55,7 +55,15 @@ describe('CLI arguments', () => {
     expect(parseCliArguments(['exports', 'render', '--input', 'plan.json', '--request-id', 'r-1'])).toMatchObject({
       command: 'exports.render', inputFile: 'plan.json', inputKey: 'plan', args: { request_id: 'r-1' },
     });
+    expect(parseCliArguments(['drafts', 'save', '11111111-1111-4111-8111-111111111111', '--input', 'd.json', '--base-revision', 'none'])).toMatchObject({
+      command: 'drafts.save', inputKey: 'draft', inputFile: 'd.json', args: { analysis_id: '11111111-1111-4111-8111-111111111111', base_revision: null },
+    });
+    expect(parseCliArguments(['drafts', 'save', 'id', '--input', 'd.json', '--base-revision', '3'])).toMatchObject({ args: { base_revision: 3 } });
+    expect(parseCliArguments(['drafts', 'show', 'id'])).toMatchObject({ command: 'drafts.show', args: { analysis_id: 'id' } });
     for (const argv of [
+      ['drafts', 'save', 'id', '--input', 'd.json'],
+      ['drafts', 'save', 'id', '--base-revision', '2'],
+      ['drafts', 'show'],
       ['rallies', 'list'],
       ['exports', 'check'],
       ['exports', 'check', '--input', 'p.json', '--request-id', 'x'],
@@ -212,6 +220,18 @@ describe('CLI client', () => {
     const deps = dependencies({ readTextFile: async () => JSON.stringify({ schema_version: 1, sources: [] }) });
     await expect(runCli(['exports', 'render', '--input', 'plan.json', '--request-id', 'r-1', '--json'], deps)).resolves.toBe(CLI_EXIT_CODES.success);
     expect(sent).toEqual({ plan: { schema_version: 1, sources: [] }, request_id: 'r-1' });
+  });
+
+  it('sends a draft file with its analysis ID and base revision', async () => {
+    let sent: unknown = null;
+    const token = createCliToken();
+    const endpoint = cliEndpointAddress(directory, process.platform, directory);
+    server = new CliServer({ token, handlers: { 'drafts.save': (args) => { sent = args; return { revision: 1 }; } } });
+    await server.listen(endpoint);
+    await writeCliDescriptor(directory, { schema_version: 1, protocol_version: 1, ...endpoint, token, pid: process.pid, app_version: '1' });
+    const deps = dependencies({ readTextFile: async () => JSON.stringify({ schema_version: 1, clips: [] }) });
+    await expect(runCli(['drafts', 'save', 'a-1', '--input', 'd.json', '--base-revision', 'none', '--json'], deps)).resolves.toBe(CLI_EXIT_CODES.success);
+    expect(sent).toEqual({ draft: { schema_version: 1, clips: [] }, analysis_id: 'a-1', base_revision: null });
   });
 
   it('keeps --request-id with a request file', async () => {

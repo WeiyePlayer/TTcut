@@ -81,6 +81,19 @@ async function failIndexWrites(): Promise<void> {
 }
 
 describe('history versions', () => {
+  it('saves a CLI draft only over the revision it was read at, and counts revisions', async () => {
+    const { store, source } = await storeFixture();
+    const record = await store.upsert(analysis(source, 3), calibration);
+    const draft = refinedDraft(record.analysis);
+    await expect(store.saveCustomEditorDraft(record.id, draft, { expectedRevision: 1 })).rejects.toMatchObject({ message: 'DRAFT_REVISION_CONFLICT', currentRevision: null });
+    await expect(store.saveCustomEditorDraft(record.id, draft, { expectedRevision: null })).resolves.toBe(1);
+    // The desktop page saves without a revision, as before.
+    await expect(store.saveCustomEditorDraft(record.id, draft)).resolves.toBe(2);
+    await expect(store.saveCustomEditorDraft(record.id, draft, { expectedRevision: 1 })).rejects.toMatchObject({ currentRevision: 2 });
+    await expect(store.saveCustomEditorDraft(record.id, draft, { expectedRevision: 2 })).resolves.toBe(3);
+    expect((await store.open(record.id)).draft_revision).toBe(3);
+  });
+
   it('keeps a refined draft when the same source is analyzed again visibly', async () => {
     const { store, source, root } = await storeFixture();
     const refined = await store.upsert(analysis(source, 3), calibration);
