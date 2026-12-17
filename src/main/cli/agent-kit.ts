@@ -288,7 +288,9 @@ complete while there are some.
 For "剪出手机里今天拍的乒乓球视频的精彩回合" (\`phone_transfer_jobs\`):
 1. \`phone scan --json\` (\`--day yesterday|YYYY-MM-DD\` if they named a day; today is
    the computer's local day). It returns only that day's videos (\`videos\`, in shooting
-   order) and \`uncertain\` files with no capture time; TTcut's own outputs are left out.
+   order; \`time_source: "file_name"\` when only the file name dates it) and
+   \`uncertain\` files with neither a capture time nor a dated name; TTcut's own outputs
+   are left out.
    Exit 4 means the user must act: tell them \`message\` (plug in a data cable, unlock,
    choose "文件传输", tap "允许") and run the scan again; with \`choose_device\` ask which
    phone and pass \`--device\`. Report \`unscanned\` folders if any.

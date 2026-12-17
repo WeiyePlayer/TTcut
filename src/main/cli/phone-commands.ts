@@ -303,7 +303,7 @@ export class CliPhone {
         if (!day) throw new CliError('invalid_arguments', 'Give the day as today, yesterday or YYYY-MM-DD.');
         const controller = this.controller();
         const device = this.pickDevice(await this.state(controller), request.device_id);
-        const matched: Array<{ video: AndroidVideoSummary; storage: { storageId: string; label: string } }> = [];
+        const matched: Array<{ video: AndroidVideoSummary; storage: { storageId: string; label: string }; atMs: number; source: 'capture_time' | 'file_name' }> = [];
         const uncertain: Array<{ video: AndroidVideoSummary; storage: { storageId: string; label: string }; reason: string }> = [];
         const excluded = { other_day: 0, ttcut_output: 0, temporary: 0 };
         const unscanned: Array<{ storage: string; folder: string }> = [];
@@ -314,13 +314,13 @@ export class CliPhone {
           unscanned.push(...result.unscanned.map((folder) => ({ storage: storage.label, folder })));
           for (const video of result.videos) {
             const verdict = classifyPhoneVideo({ ...video, storage: storage.label }, day);
-            if (verdict.kind === 'matched') matched.push({ video, storage });
+            if (verdict.kind === 'matched') matched.push({ video, storage, atMs: verdict.atMs, source: verdict.source });
             else if (verdict.kind === 'uncertain') uncertain.push({ video, storage, reason: verdict.reason });
             else excluded[verdict.reason] += 1;
           }
         }
         // Shooting order, so a merged video plays the day as it happened.
-        matched.sort((left, right) => left.video.capturedAtMs! - right.video.capturedAtMs! || left.video.name.localeCompare(right.video.name));
+        matched.sort((left, right) => left.atMs - right.atMs || left.video.name.localeCompare(right.video.name));
         const scan: Scan = { scan_id: this.id('pscan'), device_id: device.deviceId, device_name: device.displayName, day, entries: new Map(), matched: [] };
         const entry = (video: AndroidVideoSummary, storageId: string) => {
           const ref = `v${scan.entries.size + 1}`;
@@ -328,10 +328,10 @@ export class CliPhone {
           return ref;
         };
         const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOString());
-        const videos = matched.map(({ video, storage }) => {
+        const videos = matched.map(({ video, storage, atMs, source }) => {
           const ref = entry(video, storage.storageId);
           scan.matched.push(ref);
-          return { ref, name: video.name, folder: video.folder, storage: storage.label, size: video.size, captured_at: iso(video.capturedAtMs) };
+          return { ref, name: video.name, folder: video.folder, storage: storage.label, size: video.size, captured_at: iso(atMs), time_source: source };
         });
         const unsure = uncertain.map(({ video, storage, reason }) => ({
           ref: entry(video, storage.storageId), name: video.name, folder: video.folder, storage: storage.label, size: video.size, modified_at: iso(video.modifiedAtMs), reason,

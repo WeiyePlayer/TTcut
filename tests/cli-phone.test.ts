@@ -7,7 +7,7 @@ import provenance from './fixtures/hybrid-provenance.json';
 import { CliError } from '../src/shared/cli-protocol';
 import { analysisResultSchema, type AnalysisResultV1, type AppSettings, type ComponentStatus } from '../src/shared/contracts';
 import type { AppEvent } from '../src/shared/api';
-import { phoneDay, classifyPhoneVideo } from '../src/domain/phone-scan';
+import { phoneDay, classifyPhoneVideo, fileNameTime } from '../src/domain/phone-scan';
 import { AndroidTransferController } from '../src/main/android-transfer/controller';
 import { MockAndroidAdapter } from '../src/main/android-transfer/mock-adapter';
 import { createJobCommandHandlers } from '../src/main/cli/job-commands';
@@ -54,12 +54,30 @@ describe('phone scan rules', () => {
     expect(phoneDay('yesterday', NOW)!.date).toBe('2026-12-16');
     expect(phoneDay('2026-02-30', NOW)).toBeNull();
     const video = { storage: '内部存储', folder: 'DCIM/Camera', name: 'a.mp4', size: 1, capturedAtMs: null, modifiedAtMs: null };
-    expect(classifyPhoneVideo({ ...video, capturedAtMs: at(17, 0) }, day)).toEqual({ kind: 'matched' });
+    expect(classifyPhoneVideo({ ...video, capturedAtMs: at(17, 0) }, day)).toEqual({ kind: 'matched', atMs: at(17, 0), source: 'capture_time' });
     expect(classifyPhoneVideo({ ...video, capturedAtMs: at(18, 0) }, day)).toEqual({ kind: 'excluded', reason: 'other_day' });
     expect(classifyPhoneVideo({ ...video, modifiedAtMs: at(17, 9) }, day)).toEqual({ kind: 'uncertain', reason: 'only_modified_time' });
     expect(classifyPhoneVideo(video, day)).toEqual({ kind: 'uncertain', reason: 'no_time' });
     expect(classifyPhoneVideo({ ...video, folder: 'Movies/TTcut', capturedAtMs: at(17, 9) }, day)).toEqual({ kind: 'excluded', reason: 'ttcut_output' });
     expect(classifyPhoneVideo({ ...video, name: '.pending-1-a.mp4', capturedAtMs: at(17, 9) }, day)).toEqual({ kind: 'excluded', reason: 'temporary' });
+  });
+
+  it('dates a video by the camera file name when the phone gives no capture time', () => {
+    const day = phoneDay('today', NOW)!;
+    const video = { storage: '内部存储', folder: 'DCIM/Camera', size: 1, capturedAtMs: null, modifiedAtMs: at(17, 9) };
+    for (const name of ['VID_20261217_101500.mp4', '20261217_101500.mp4', 'VID20261217101500.mp4', 'Screenrecorder-2026-12-17-10-15-00-123.mp4']) {
+      expect(classifyPhoneVideo({ ...video, name }, day), name).toEqual({ kind: 'matched', atMs: new Date(2026, 11, 17, 10, 15, 0).getTime(), source: 'file_name' });
+    }
+    expect(classifyPhoneVideo({ ...video, name: 'VID_20261217.mp4' }, day)).toEqual({ kind: 'matched', atMs: new Date(2026, 11, 17).getTime(), source: 'file_name' });
+    // Copied today, shot two years ago: the name wins over the modification time.
+    expect(classifyPhoneVideo({ ...video, name: 'VID_20241019_161550.mp4' }, day)).toEqual({ kind: 'excluded', reason: 'other_day' });
+    // A capture time still beats the name.
+    expect(classifyPhoneVideo({ ...video, name: 'VID_20241019_161550.mp4', capturedAtMs: at(17, 8) }, day)).toMatchObject({ kind: 'matched', source: 'capture_time' });
+    expect(fileNameTime('PXL_20261217_021500123.mp4')).toBe(Date.UTC(2026, 11, 17, 2, 15, 0));
+    for (const name of ['mmexport1785752902707.mp4', 'VID_20260231_101500.mp4', 'clip_120261217.mp4', 'a.mp4']) {
+      expect(fileNameTime(name), name).toBeNull();
+    }
+    expect(classifyPhoneVideo({ ...video, name: 'mmexport1785752902707.mp4' }, day)).toEqual({ kind: 'uncertain', reason: 'only_modified_time' });
   });
 });
 
