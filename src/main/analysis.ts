@@ -3,7 +3,7 @@ import { sendTaskEvent, type TaskEventSink } from './task-events';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
-  MOBILENET_SMALL,
+  MOBILENET_V4,
   analysisRequestSchema,
   analysisResultSchema,
   calibrationResultSchema,
@@ -83,8 +83,8 @@ function fastWorkerEnvironment(
 ): NodeJS.ProcessEnv {
   return {
     ...analysisProcessEnvironment(process.env),
-    TTCUT_MOBILENET_SMALL_WEIGHTS: components.mobilenetSmallWeights,
-    TTCUT_MOBILENET_SMALL_POLICY: components.mobilenetSmallPolicy,
+    TTCUT_MOBILENET_V4_WEIGHTS: components.mobilenetV4Weights,
+    TTCUT_MOBILENET_V4_POLICY: components.mobilenetV4Policy,
     TTCUT_FFMPEG: media.ffmpeg,
     TTCUT_FFPROBE: media.ffprobe,
   };
@@ -376,7 +376,7 @@ export async function startAnalysis(
       if (!processing) throw workerFailure('CFR_PROCESSING_MEDIA_MISSING', 'Processing media was not prepared.');
       const processingMedia = processing;
       const request = fast ? analysisRequestSchema.parse({
-        schema_version: 6,
+        schema_version: 7,
         task_id: taskId,
         video_path: processingMedia.metadata.path,
         device: requestedDevice,
@@ -385,10 +385,16 @@ export async function startAnalysis(
           width: processingMedia.metadata.width,
           height: processingMedia.metadata.height,
           hdr: HDR_TRANSFERS.has(processingMedia.metadata.color_transfer ?? ''),
+          video_duration_seconds:
+            processingMedia.metadata.video_duration_seconds !== undefined
+            && processingMedia.metadata.video_duration_seconds !== null
+            && processingMedia.metadata.video_duration_seconds > 0
+              ? processingMedia.metadata.video_duration_seconds
+              : null,
         },
         analysis_mode: 'fast',
-        rally_recognition: { method: 'mobilenet_small' },
-        sampling_fps: MOBILENET_SMALL.analysis_fps,
+        rally_recognition: { method: 'mobilenet_v4' },
+        sampling_fps: MOBILENET_V4.analysis_fps,
       }) : analysisRequestSchema.parse({
         schema_version: ballModelProfile === 'tracknet_v1' ? 4 : 5,
         task_id: taskId,
@@ -456,8 +462,8 @@ export async function startAnalysis(
         decodedFrames: workerResult.video.frame_count,
         rallyCount: workerResult.rallies.length,
         calibration,
-        model: fast ? 'mobilenet_small' : ballModelProfile,
-        smallModel: 'small_model' in workerResult ? workerResult.small_model : undefined,
+        model: fast ? 'mobilenet_v4' : ballModelProfile,
+        fastModel: 'fast_model' in workerResult ? workerResult.fast_model : undefined,
         modelInput: workerResult.model_provenance?.main_input,
         analysisRoi: workerResult.model_provenance?.roi,
         trajectory: workerResult.model_provenance?.trajectory,
@@ -510,8 +516,8 @@ export async function startAnalysis(
     fps: sourceMetadata.fps, frameCount: sourceMetadata.frame_count,
     variableFrameRate: sourceMetadata.variable_frame_rate,
     calibrationMethod: value.calibrationChoice.method, analysisMode: fast ? 'fast' : effectiveAnalysisMode,
-    rallyRecognitionMethod: fast ? 'mobilenet_small' : ballModelProfile === 'tracknet_v1' ? 'continuous_visibility' : 'hybrid_motion_bounce',
-    ...(fast ? { samplingFps: MOBILENET_SMALL.analysis_fps } : { confidenceThreshold: 0.30 }),
+    rallyRecognitionMethod: fast ? 'mobilenet_v4' : ballModelProfile === 'tracknet_v1' ? 'continuous_visibility' : 'hybrid_motion_bounce',
+    ...(fast ? { samplingFps: MOBILENET_V4.analysis_fps } : { confidenceThreshold: 0.30 }),
     normalizeVariableFrameRate: value.normalizeVariableFrameRate,
   })}`).catch(() => undefined);
   return taskId;

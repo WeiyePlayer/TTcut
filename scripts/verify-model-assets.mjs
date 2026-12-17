@@ -11,9 +11,9 @@ if (manifest.schema_version !== 3 || manifest.opset !== 20 || !Array.isArray(man
   throw new Error('Model manifest must contain exactly three schema-v3 opset-20 ONNX entries and one decoder policy.');
 }
 
-const FAST_CHECKPOINT_SHA256 = '3ae84a103f1ba6a7e1662c465a17ab2899f4764d5b4380a189da82774f4f459a';
-const FAST_POLICY_SHA256 = '1296809b240496f31e4df6e7c1a12ae3dfc44a6330f48c5ab9471f828a92cf5f';
-const expectedNames = new Set(['table_analyze.onnx', 'blurball_best.onnx', 'mobilenet_small.onnx']);
+const FAST_CHECKPOINT_SHA256 = 'ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9';
+const FAST_POLICY_SHA256 = '07818555c062683faa71f0caf2b6713168d269a00bb055454eedc9a86a66e9c1';
+const expectedNames = new Set(['table_analyze.onnx', 'blurball_best.onnx', 'mobilenetv4_v2_ep08_fp32.onnx']);
 const modelsDirectory = path.join(root, 'resources', 'models');
 const forbiddenLocalTestWeights = new Set(['analyze.pt', 'tracknet_best.pt']);
 for (const entry of await readdir(modelsDirectory)) {
@@ -43,9 +43,9 @@ for (const model of manifest.models) {
 if (expectedNames.size) throw new Error(`Missing model manifest entries: ${[...expectedNames].join(', ')}`);
 
 // The fast-mode ONNX and its decoder policy are bound to one frozen checkpoint.
-const fastModel = manifest.models.find((model) => model.filename === 'mobilenet_small.onnx');
+const fastModel = manifest.models.find((model) => model.filename === 'mobilenetv4_v2_ep08_fp32.onnx');
 const [policy] = manifest.policies;
-if (fastModel.source_sha256 !== FAST_CHECKPOINT_SHA256 || policy.filename !== 'rally_decoder_v5_merged75v_ema_6fps.json'
+if (fastModel.source_sha256 !== FAST_CHECKPOINT_SHA256 || policy.filename !== 'rally_decoder_v4_balanced_viterbi_ep08_6fps.json'
   || policy.sha256 !== FAST_POLICY_SHA256 || policy.bound_checkpoint_sha256 !== FAST_CHECKPOINT_SHA256) {
   throw new Error('Fast-mode model and decoder policy are not bound to the frozen checkpoint.');
 }

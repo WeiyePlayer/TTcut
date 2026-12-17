@@ -116,8 +116,8 @@ async function auditPreview(directory, label, stagedManifest = null) {
 
 const manifest = JSON.parse(await readFile(path.join(root, 'resources', 'model-manifest.json'), 'utf8'));
 check(manifest.schema_version === 3 && manifest.opset === 20, 'Model manifest must be schema v3/opset 20.');
-check(JSON.stringify(manifest.models.map((model) => model.filename).sort()) === JSON.stringify(['blurball_best.onnx', 'mobilenet_small.onnx', 'table_analyze.onnx']), 'Model manifest must contain exactly the three production ONNX files.');
-check(JSON.stringify((manifest.policies ?? []).map((policy) => policy.filename)) === JSON.stringify(['rally_decoder_v5_merged75v_ema_6fps.json']), 'Model manifest must contain exactly the fast-mode decoder policy.');
+check(JSON.stringify(manifest.models.map((model) => model.filename).sort()) === JSON.stringify(['blurball_best.onnx', 'mobilenetv4_v2_ep08_fp32.onnx', 'table_analyze.onnx']), 'Model manifest must contain exactly the three production ONNX files.');
+check(JSON.stringify((manifest.policies ?? []).map((policy) => policy.filename)) === JSON.stringify(['rally_decoder_v4_balanced_viterbi_ep08_6fps.json']), 'Model manifest must contain exactly the fast-mode decoder policy.');
 
 for (const removed of [
   'src/main/component-manager.ts', 'src/main/component-import.ts', 'src/main/component-catalog.ts',

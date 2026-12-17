@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DURATION_HIGHLIGHT_SECONDS,
   DURATION_HIGHLIGHT_TIER_VALUES,
+  isFastRecognitionMethod,
   rallyRecognitionMethod,
   usesDurationHighlights,
   type AnalysisMode,
@@ -463,7 +464,7 @@ export function App() {
   } : null;
   const calibrationIssue = calibrationValue ? validateCalibration(calibrationValue) : null;
   const analysisUsesContinuousVisibility = analysis ? usesDurationHighlights(rallyRecognitionMethod(analysis)) : false;
-  const analysisIsFast = analysis ? rallyRecognitionMethod(analysis) === 'mobilenet_small' : runModeRef.current === 'fast';
+  const analysisIsFast = analysis ? isFastRecognitionMethod(rallyRecognitionMethod(analysis)) : runModeRef.current === 'fast';
   const highlights = analysis?.rallies.filter((rally) => (
     analysisUsesContinuousVisibility
       ? rally.end_time_seconds - rally.start_time_seconds > DURATION_HIGHLIGHT_SECONDS[durationTier]
@@ -736,7 +737,7 @@ export function App() {
         : null);
       setAnalysisId(opened.analysisId);
       setPoints(opened.calibration?.points ?? {});
-      runModeRef.current = rallyRecognitionMethod(opened.analysis) === 'mobilenet_small' ? 'fast' : 'standard';
+      runModeRef.current = isFastRecognitionMethod(rallyRecognitionMethod(opened.analysis)) ? 'fast' : 'standard';
       const draft = opened.customEditorDraft;
       setMode('all');
       setBounceThreshold(5);

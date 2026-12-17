@@ -1,6 +1,7 @@
 import { ExportVideoPreview } from './ExportVideoPreview';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  FAST_RALLY_RECOGNITION_METHOD_DEFAULT,
   RALLY_RECOGNITION_METHOD_DEFAULT,
   rallyRecognitionMethod as resultRecognitionMethod,
   usesDurationHighlights,
@@ -185,7 +186,7 @@ export function MultiTaskPage({
   const fastQueue = useRef(analysisMode === 'fast').current;
   const itemMethod = (item: BatchItem): RallyRecognitionMethod => (item.analysis
     ? resultRecognitionMethod(item.analysis)
-    : fastQueue ? 'mobilenet_small' : RALLY_RECOGNITION_METHOD_DEFAULT);
+    : fastQueue ? FAST_RALLY_RECOGNITION_METHOD_DEFAULT : RALLY_RECOGNITION_METHOD_DEFAULT);
   const usesDurationTier = (item: BatchItem) => usesDurationHighlights(itemMethod(item));
 
   const isEnglish = language === 'en';

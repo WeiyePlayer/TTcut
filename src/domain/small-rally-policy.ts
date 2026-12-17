@@ -1,14 +1,37 @@
-import { MOBILENET_SMALL, smallPlayDuration, type MobilenetSmallRally, type Rally } from '../shared/contracts';
+import {
+  MOBILENET_SMALL,
+  MOBILENET_V4,
+  smallPlayDuration,
+  type FastRally,
+  type MobilenetSmallRally,
+  type MobilenetV4Rally,
+  type Rally,
+  type RallyRecognitionMethod,
+} from '../shared/contracts';
 
-/** Fast-mode clip policy. Recognition already includes the serve, so the
- * standard-mode pre/post-roll settings and gap merging never apply here. */
+/** Legacy MobileNetV3-Small fast-mode clip policy (retained strictly for v4 history). */
 export const SMALL_MIN_PLAY_SECONDS = MOBILENET_SMALL.min_play_seconds;
 export const SMALL_SERVE_LEAD_SECONDS = 0.6;
 export const SMALL_POST_ROLL_SECONDS = 0.2;
+
+/** MobileNetV4 Balanced Viterbi + C3 v2 clip policy constants. */
+export const C3_KEEP_SERVE_ONLY = MOBILENET_V4.keep_serve_only;
+export const C3_SPLIT_MERGE_MAX_GAP_SECONDS = MOBILENET_V4.split_merge_max_gap_seconds;
+export const C3_MIN_PLAY_WITH_SERVE_SECONDS = MOBILENET_V4.min_play_with_serve_seconds;
+export const C3_MIN_PLAY_WITHOUT_SERVE_SECONDS = MOBILENET_V4.min_play_without_serve_seconds;
+export const C3_MAX_SERVE_LEAD_SECONDS = MOBILENET_V4.max_serve_lead_seconds;
+export const C3_FALLBACK_LEAD_SECONDS = MOBILENET_V4.fallback_lead_seconds;
+export const C3_POST_ROLL_SECONDS = MOBILENET_V4.post_roll_seconds;
+export const C3_MERGE_TOLERANCE_SECONDS = MOBILENET_V4.merge_tolerance_seconds;
+
 const EPSILON = 1e-9;
 
-export function isSmallRally(rally: Rally): rally is MobilenetSmallRally {
+export function isSmallRally(rally: Rally): rally is FastRally {
   return 'phases' in rally;
+}
+
+export function isMobilenetV4Rally(rally: Rally): rally is MobilenetV4Rally {
+  return 'phases' in rally && 'default_clip_end_time_seconds' in rally;
 }
 
 export { smallPlayDuration };
@@ -17,7 +40,25 @@ export function keepsSmallRally(rally: MobilenetSmallRally): boolean {
   return smallPlayDuration(rally) + EPSILON >= SMALL_MIN_PLAY_SECONDS;
 }
 
-/** Keep the last 0.6 s of a long serve preparation, or 0.6 s before a short one. */
+export function keepsC3Rally(
+  rally: Pick<FastRally, 'kind' | 'phases' | 'start_time_seconds' | 'end_time_seconds'>,
+  videoDuration?: number,
+): boolean {
+  const start = Math.max(0, rally.start_time_seconds);
+  const end = videoDuration !== undefined ? Math.min(videoDuration, rally.end_time_seconds) : rally.end_time_seconds;
+  if (end <= start) return false;
+  if (rally.kind === 'serve_only') return C3_KEEP_SERVE_ONLY;
+  const playSeconds = smallPlayDuration({
+    phases: rally.phases,
+    start_time_seconds: start,
+    end_time_seconds: end,
+  });
+  if (rally.kind === 'serve_and_play') return playSeconds + EPSILON >= C3_MIN_PLAY_WITH_SERVE_SECONDS;
+  if (rally.kind === 'play_only') return playSeconds + EPSILON >= C3_MIN_PLAY_WITHOUT_SERVE_SECONDS;
+  return false;
+}
+
+/** Legacy MobileNetV3-Small start: keep the last 0.6 s of a long serve, or 0.6 s before a short one. */
 export function smallClipStart(rally: MobilenetSmallRally): number {
   if (rally.default_clip_start_time_seconds !== undefined) return Math.max(0, rally.default_clip_start_time_seconds);
   const firstPlay = rally.phases.find((phase) => phase.label === 'play');
@@ -29,6 +70,45 @@ export function smallClipStart(rally: MobilenetSmallRally): number {
   return Math.max(0, start);
 }
 
-export function smallClipEnd(rally: MobilenetSmallRally, videoDuration: number): number {
+export function smallClipEnd(rally: Pick<FastRally, 'end_time_seconds'>, videoDuration: number): number {
   return Math.min(videoDuration, rally.end_time_seconds + SMALL_POST_ROLL_SECONDS);
+}
+
+/** C3 clip start: uses saved default boundary if present, else computes the exact C3 lead rule. */
+export function c3ClipStart(rally: FastRally, videoDuration?: number): number {
+  if (isMobilenetV4Rally(rally)) return Math.max(0, rally.default_clip_start_time_seconds);
+  const start = Math.max(0, rally.start_time_seconds);
+  const end = videoDuration !== undefined ? Math.min(videoDuration, rally.end_time_seconds) : rally.end_time_seconds;
+  if (rally.kind === 'serve_only') {
+    return Math.max(start, end - C3_MAX_SERVE_LEAD_SECONDS);
+  }
+  if (rally.kind === 'serve_and_play') {
+    const firstPlay = rally.phases.find((phase) => phase.label === 'play');
+    if (!firstPlay) return start;
+    return Math.max(start, firstPlay.start_sec - C3_MAX_SERVE_LEAD_SECONDS);
+  }
+  return Math.max(0, start - C3_FALLBACK_LEAD_SECONDS);
+}
+
+/** C3 clip end: uses saved default boundary if present, never applies post-roll twice. */
+export function c3ClipEnd(rally: FastRally, videoDuration: number): number {
+  if (isMobilenetV4Rally(rally)) {
+    return Math.min(videoDuration, rally.default_clip_end_time_seconds);
+  }
+  const end = Math.min(videoDuration, rally.end_time_seconds);
+  return Math.min(videoDuration, end + C3_POST_ROLL_SECONDS);
+}
+
+export function fastClipStart(rally: FastRally, method: RallyRecognitionMethod, videoDuration?: number): number {
+  return method === 'mobilenet_v4' ? c3ClipStart(rally, videoDuration) : smallClipStart(rally);
+}
+
+export function fastClipEnd(rally: FastRally, groupEnd: number, videoDuration: number, method: RallyRecognitionMethod): number {
+  if (method === 'mobilenet_v4') {
+    if (isMobilenetV4Rally(rally) && Math.abs(groupEnd - rally.end_time_seconds) <= EPSILON) {
+      return Math.min(videoDuration, rally.default_clip_end_time_seconds);
+    }
+    return Math.min(videoDuration, Math.min(videoDuration, groupEnd) + C3_POST_ROLL_SECONDS);
+  }
+  return smallClipEnd({ end_time_seconds: groupEnd }, videoDuration);
 }

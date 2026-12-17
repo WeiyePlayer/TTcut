@@ -1,10 +1,10 @@
-"""6 Hz full-frame sampling for the fast-mode MobileNetV3-Small student.
+"""6 Hz center-4:3 340x255 RGB24 sampling for fast-mode MobileNetV4.
 
-Matches the student's ``full_frame_cv2_area_height256_jpeg95_pil_rgb_imagenet_v1``
-preprocessing without Pillow: FFmpeg emits an upright 6 Hz grid, OpenCV
-resizes with INTER_AREA to height 256, then round-trips JPEG quality 95.
-OpenCV's JPEG decode is bit-identical to the PIL decode on the validation set
-(docs/fast-mode-validation.md); removing the round trip was rejected there.
+Matches the reference ``ffmpeg_setpts_fps6_near_center4x3_bicubic_340x255_imagenet_v1``
+pipeline (``scan_video.py``): FFmpeg autorotates to display coordinates, resets PTS,
+resamples to 6 fps with ``start_time=0:round=near``, optionally applies the Hable
+HDR-to-SDR tone map (matching macOS native sampling), center-crops to exact 4:3,
+bicubic-scales to 340x255, and outputs raw RGB24 directly to ImageNet float32 CHW.
 """
 from __future__ import annotations
 
@@ -20,18 +20,36 @@ import numpy as np
 from .errors import ModelResourceError, VideoError
 
 SAMPLING_FPS = 6
-INPUT_HEIGHT = 256
-PREPROCESSING = "full_frame_cv2_area_height256_jpeg95_cv2_rgb_imagenet_v1"
+INPUT_WIDTH = 340
+INPUT_HEIGHT = 255
+PREPROCESSING = "ffmpeg_setpts_fps6_near_center4x3_bicubic_340x255_imagenet_v1"
+HDR_PREPROCESSING = "ffmpeg_setpts_fps6_near_hable_center4x3_bicubic_340x255_imagenet_v1"
 IMAGENET_MEAN = np.array((0.485, 0.456, 0.406), dtype=np.float32).reshape(1, 1, 3)
 IMAGENET_STD = np.array((0.229, 0.224, 0.225), dtype=np.float32).reshape(1, 1, 3)
 # Same tone map as the macOS native reader, so both platforms score HDR alike.
-HDR_TONEMAP = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
-               "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=full")
+HDR_TONEMAP = (
+    "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+    "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=full"
+)
 WAIT_SECONDS = 10
 
 
-def target_width(width: int, height: int) -> int:
-    return max(1, round(width * INPUT_HEIGHT / height))
+def preprocessing_id(hdr: bool) -> str:
+    return HDR_PREPROCESSING if hdr else PREPROCESSING
+
+
+def center_4x3_crop_box(width: int, height: int) -> tuple[int, int, int, int]:
+    """Return ``(crop_w, crop_h, left, top)`` for the largest exact 4:3 center box."""
+    if width <= 0 or height <= 0:
+        raise VideoError("Video dimensions are invalid.")
+    unit = min(width // 4, height // 3)
+    if unit <= 0:
+        raise VideoError("Video dimensions are too small for 4:3 center crop.")
+    crop_w = 4 * unit
+    crop_h = 3 * unit
+    left = (width - crop_w) // 2
+    top = (height - crop_h) // 2
+    return crop_w, crop_h, left, top
 
 
 def ffmpeg_executable() -> str:
@@ -43,47 +61,49 @@ def ffmpeg_executable() -> str:
 
 
 def ffmpeg_command(ffmpeg: str, video: str | Path, width: int, height: int, hdr: bool) -> list[str]:
-    filters = [f"setpts=PTS-STARTPTS,fps={SAMPLING_FPS}"]
+    crop_w, crop_h, left, top = center_4x3_crop_box(width, height)
+    filters = [f"setpts=PTS-STARTPTS,fps=fps={SAMPLING_FPS}:start_time=0:round=near"]
     if hdr:
         filters.append(HDR_TONEMAP)
-    # FFmpeg autorotates to the displayed orientation. The scale is a no-op
-    # for ordinary input and pins the raw frame geometry the reader expects.
-    filters.append(f"scale={width}:{height}:flags=area,format=bgr24")
-    # Sliced zscale/swscale output depends on the thread count (HDR frames
-    # differ between 2 and 4 threads), so pin one filter thread for
-    # machine-independent scores; the macOS native reader does the same.
-    return [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-filter_threads", "1", "-i", str(video),
-            "-map", "0:v:0", "-vf", ",".join(filters), "-fps_mode", "passthrough",
-            "-an", "-sn", "-dn", "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1"]
+    # FFmpeg autorotates to display coordinates; place format=rgb24 after scale so
+    # crop/scale pixel format matches scan_video.py and macOS libavfilter byte for byte.
+    filters.append(
+        f"crop={crop_w}:{crop_h}:{left}:{top},scale={INPUT_WIDTH}:{INPUT_HEIGHT}:flags=bicubic,format=rgb24"
+    )
+    # Sliced zscale/swscale output depends on the thread count (HDR frames differ
+    # between 2 and 4 threads), so pin one filter thread; macOS native reader matches.
+    return [
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-filter_threads", "1",
+        "-i", str(video), "-map", "0:v:0", "-vf", ",".join(filters),
+        "-fps_mode", "passthrough", "-an", "-sn", "-dn",
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+    ]
 
 
-def preprocess(frame_bgr: np.ndarray, width: int) -> np.ndarray:
-    import cv2
-    resized = cv2.resize(frame_bgr, (width, INPUT_HEIGHT), interpolation=cv2.INTER_AREA)
-    ok, encoded = cv2.imencode(".jpg", resized, [cv2.IMWRITE_JPEG_QUALITY, 95])
-    if not ok:
-        raise VideoError("Fast-mode JPEG encoding failed.")
-    decoded = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
-    if decoded is None or decoded.shape != (INPUT_HEIGHT, width, 3):
-        raise VideoError("Fast-mode JPEG decoding failed.")
-    rgb = cv2.cvtColor(decoded, cv2.COLOR_BGR2RGB)
-    return ((rgb.astype(np.float32) / 255 - IMAGENET_MEAN) / IMAGENET_STD).transpose(2, 0, 1)
+def preprocess(frame_rgb: np.ndarray) -> np.ndarray:
+    """Normalize a 340x255 uint8 RGB24 frame directly into ImageNet CHW float32."""
+    if frame_rgb.shape != (INPUT_HEIGHT, INPUT_WIDTH, 3) or frame_rgb.dtype != np.uint8:
+        raise VideoError("Fast-mode decoded frame geometry is invalid.")
+    return ((frame_rgb.astype(np.float32) / np.float32(255.0) - IMAGENET_MEAN) / IMAGENET_STD).transpose(2, 0, 1)
 
 
 def sampled_frames(video: str | Path, width: int, height: int, hdr: bool) -> Iterator[np.ndarray]:
     """Yield normalized CHW float32 frames; always reaps FFmpeg, even when closed early."""
-    if width <= 0 or height <= 0:
-        raise VideoError("Video dimensions are invalid.")
-    output_width = target_width(width, height)
+    center_4x3_crop_box(width, height)
     command = ffmpeg_command(ffmpeg_executable(), video, width, height, hdr)
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     with tempfile.TemporaryFile() as errors:
         try:
-            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                       stderr=errors, creationflags=creationflags)
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=errors,
+                creationflags=creationflags,
+            )
         except OSError as exc:
             raise VideoError(f"Bundled FFmpeg could not start: {exc}") from exc
-        size = width * height * 3
+        size = INPUT_WIDTH * INPUT_HEIGHT * 3
         try:
             while True:
                 parts, remaining = [], size
@@ -97,8 +117,8 @@ def sampled_frames(video: str | Path, width: int, height: int, hdr: bool) -> Ite
                     break
                 if remaining:
                     raise VideoError("Truncated decoded video frame.")
-                frame = np.frombuffer(b"".join(parts), dtype=np.uint8).reshape(height, width, 3)
-                yield preprocess(frame, output_width)
+                frame = np.frombuffer(b"".join(parts), dtype=np.uint8).reshape(INPUT_HEIGHT, INPUT_WIDTH, 3)
+                yield preprocess(frame)
             if process.wait() != 0:
                 errors.seek(0)
                 detail = errors.read().decode(errors="replace").strip()[-2000:]

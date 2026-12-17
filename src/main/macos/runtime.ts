@@ -4,15 +4,15 @@ import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { app } from 'electron';
-import { MOBILENET_SMALL, type ComponentStatus } from '../../shared/contracts';
+import { MOBILENET_V4, type ComponentStatus } from '../../shared/contracts';
 
 export function macRuntimeRoot(): string {
   return app.isPackaged ? path.join(process.resourcesPath, 'runtime') : path.join(app.getAppPath(), '.runtime', 'macos');
 }
 let verified: Promise<void> | undefined;
 let verifiedDigests = new Map<string, string>();
-export const MAC_FAST_MODEL_WEIGHTS = 'Models/MobileNetSmall.mlmodelc/weights/weight.bin';
-const FAST_POLICY = `Policies/${MOBILENET_SMALL.policy_filename}`;
+export const MAC_FAST_MODEL_WEIGHTS = 'Models/MobileNetV4.mlmodelc/weights/weight.bin';
+const FAST_POLICY = `Policies/${MOBILENET_V4.policy_filename}`;
 const manifestSchema = z.object({
   schema_version: z.literal(1), architecture: z.literal('arm64'), minimum_os: z.literal('15.0'),
   files: z.array(z.object({ path: z.string().min(1), bytes: z.number().int().nonnegative(), sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict()).min(1),
@@ -28,7 +28,7 @@ export function verifyMacRuntime(): Promise<void> {
       MAC_FAST_MODEL_WEIGHTS, FAST_POLICY];
     if (listed.size !== manifest.files.length || required.some((file) => !listed.has(file))) throw new Error('BUNDLED_RUNTIME_MANIFEST_INVALID');
     // The decoder policy is bound to the fast-mode checkpoint; never accept another one.
-    if (manifest.files.find((file) => file.path === FAST_POLICY)?.sha256 !== MOBILENET_SMALL.config_sha256) throw new Error('BUNDLED_RUNTIME_MANIFEST_INVALID');
+    if (manifest.files.find((file) => file.path === FAST_POLICY)?.sha256 !== MOBILENET_V4.config_sha256) throw new Error('BUNDLED_RUNTIME_MANIFEST_INVALID');
     for (const file of manifest.files) {
       const full = path.resolve(root, file.path);
       if (!full.startsWith(`${root}${path.sep}`)) throw new Error('BUNDLED_RUNTIME_MANIFEST_INVALID');

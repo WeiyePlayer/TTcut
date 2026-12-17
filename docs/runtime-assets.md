@@ -10,7 +10,7 @@ Windows x64 生产包固定携带：
 - `onnxruntime-directml` 1.24.3
 - 支持 `libx264` 和 `libx265` 的同一套 FFmpeg/ffprobe
 - `blurball_best.onnx` 与 `table_analyze.onnx`
-- 快速模式的 `mobilenet_small.onnx` 与解码策略 `rally_decoder_v5_merged75v_ema_6fps.json`
+- 快速模式的 `mobilenetv4_v2_ep08_fp32.onnx` 与解码策略 `rally_decoder_v4_balanced_viterbi_ep08_6fps.json`
 
 构建目录为 `.runtime/windows`，安装后的目录为
 `<resources>/windows`。Worker 分别位于 `.runtime/worker` 和
@@ -28,9 +28,10 @@ node scripts/verify-model-assets.mjs
 node scripts/stage-windows-resources.mjs
 ```
 
-快速模式源权重 `student_last.pt` 用 `TTCUT_MOBILENET_SMALL_SOURCE` 交给
-`scripts/fetch-model-assets.mjs`，SHA-256 必须为 `3ae84a10…`。解码策略 JSON
-已随仓库提交（`.gitattributes` 禁止换行转换），其 SHA-256 必须为 `1296809b…`。
+快速模式源权重 `mobilenetv4_v2_ep08_best_f1.pt`（MobileNetV4-Conv-Medium V2 ep08 EMA）用
+`TTCUT_MOBILENET_V4_SOURCE` 交给 `scripts/fetch-model-assets.mjs`，SHA-256 必须为
+`ec790ac0…`。解码策略 JSON（Balanced Viterbi + C3）已随仓库提交（`.gitattributes`
+禁止换行转换），其 SHA-256 必须为 `76604e26…`。
 
 `resources/model-manifest.json`（schema 3）记录 opset、转换工具版本、ONNX 文件名、
 大小、SHA-256、源 `.pt` 哈希及输入输出契约。源 `.pt` 只用于转换和
@@ -41,11 +42,12 @@ BlurBall 图使用动态批次与宽高，输出 scale-0 logits。CPU 批次为 
 DirectML 批次固定为 16，尾批补零并裁剪输出。球桌图输入固定为
 `[1,3,896,1600]`，输出为 `[1,4,224,400]`，且只在 CPU provider 上运行。
 
-MobileNetSmall 图输入为 `[batch,3,256,width]`，输出 `[batch,3]` logits
-（serve/play/other）。DirectML 按 32/16/8/4/2/1 探测批次并按宽度缓存，失败时整次
-分析改用 CPU（批次 16）。清单的 `policies` 项把策略 JSON 绑定到同一源权重；
+MobileNetV4 图输入固定空间尺寸 `[batch,3,255,340]`（中心 4:3 裁剪 + bicubic 缩放
+RGB24），输出 `[batch,3]` logits（serve/play/other）。DirectML 按 32/16/8/4/2/1 探测
+批次并按模型 SHA-256 独立缓存（与旧模型和 BlurBall 隔离），失败时整次分析改用 CPU
+（批次 16）。清单的 `policies` 项把 Balanced Viterbi + C3 策略 JSON 绑定到同一源权重；
 `verify-model-assets.mjs`、`stage-windows-resources.mjs` 和 `verify-release.mjs`
-都核对该绑定。macOS 对应资产为 FP32 Core ML `MobileNetSmall.mlmodelc` 与
+都核对该绑定。macOS 对应资产为 FP16 CPU/NE Core ML `MobileNetV4.mlmodelc` 与
 `Policies/` 下的同一策略文件，见 `macos/ELECTRON.md`。验证记录见
 [快速模式验证](fast-mode-validation.md)。
 

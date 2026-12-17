@@ -3,21 +3,23 @@ import Foundation
 import TTNative
 import XCTest
 
-/// Fast-mode model inputs must match the Python worker byte for byte:
-/// macos/scripts/make_mobilenet_sampling_fixtures.py records the reference.
+/// Fast-mode MobileNetV4 model inputs must match worker/ttcut_worker/mobilenet_sampling.py
+/// byte for byte: macos/scripts/make_mobilenet_sampling_fixtures.py records the reference.
 final class MobileNetSamplingTests: XCTestCase {
   private func digest(_ values: [Float]) -> String {
     values.withUnsafeBytes { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() }
   }
 
-  func testPreprocessingMatchesPythonJpegRoundTrip() throws {
+  func testPreprocessingMatchesPythonDirectNormalization() throws {
     struct Fixture: Decodable {
-      var width: Int, height: Int, model_width: Int, sha256: String
+      var width: Int, height: Int, sha256: String
       var samples: [[Double]]
     }
     let url = Bundle.module.url(
       forResource: "mobilenet-preprocessing", withExtension: "json", subdirectory: "Fixtures")!
     let expected = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+    XCTAssertEqual(expected.width, 340)
+    XCTAssertEqual(expected.height, 255)
     var bytes = [UInt8](repeating: 0, count: expected.width * expected.height * 3)
     for y in 0..<expected.height {
       for x in 0..<expected.width {
@@ -27,23 +29,31 @@ final class MobileNetSamplingTests: XCTestCase {
         bytes[offset + 2] = UInt8(((x ^ y) * 5) % 256)
       }
     }
-    var output = [Float](repeating: 0, count: 3 * 256 * expected.model_width)
+    var output = [Float](repeating: 0, count: 3 * 255 * 340)
     let status = bytes.withUnsafeBufferPointer { pixels -> Int32 in
       var frame = TTFrame(
         bytes: pixels.baseAddress, width: Int32(expected.width), height: Int32(expected.height),
         stride: Int32(expected.width * 3), index: 0, time: 0)
-      return tt_prepare_mobilenet_small(&frame, Int32(expected.model_width), &output)
+      return tt_prepare_mobilenet_v4(&frame, &output)
     }
     XCTAssertEqual(status, 0, String(cString: tt_last_error()))
     for sample in expected.samples {
       XCTAssertEqual(Double(output[Int(sample[0])]), sample[1], "input \(Int(sample[0]))")
     }
     XCTAssertEqual(digest(output), expected.sha256)
+
+    // Invalid geometry must fail strictly.
+    let badStatus = bytes.withUnsafeBufferPointer { pixels -> Int32 in
+      var frame = TTFrame(
+        bytes: pixels.baseAddress, width: 320, height: 240, stride: 320 * 3, index: 0, time: 0)
+      return tt_prepare_mobilenet_v4(&frame, &output)
+    }
+    XCTAssertNotEqual(badStatus, 0)
   }
 
   func testSampledVideoFramesMatchPythonWorker() throws {
     struct Case: Decodable {
-      var path: String, rotation: Int, hdr: Bool, fps: Double, model_width: Int
+      var path: String, rotation: Int, hdr: Bool, fps: Double
       var frames: [String]
     }
     struct Fixture: Decodable { var cases: [Case] }
@@ -58,14 +68,16 @@ final class MobileNetSamplingTests: XCTestCase {
       else { return XCTFail(String(cString: tt_last_error())) }
       defer { tt_reader_close(reader) }
       var actual: [String] = []
-      var output = [Float](repeating: 0, count: 3 * 256 * item.model_width)
+      var output = [Float](repeating: 0, count: 3 * 255 * 340)
       var frame = TTFrame()
       while true {
         let status = tt_reader_next(reader, &frame)
         XCTAssertGreaterThanOrEqual(status, 0, String(cString: tt_last_error()))
         if status <= 0 { break }
+        XCTAssertEqual(frame.width, 340)
+        XCTAssertEqual(frame.height, 255)
         XCTAssertEqual(frame.time, Double(actual.count) / 6, accuracy: 1e-9)
-        XCTAssertEqual(tt_prepare_mobilenet_small(&frame, Int32(item.model_width), &output), 0)
+        XCTAssertEqual(tt_prepare_mobilenet_v4(&frame, &output), 0)
         actual.append(digest(output))
       }
       let name = URL(fileURLWithPath: item.path).lastPathComponent

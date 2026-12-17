@@ -17,12 +17,12 @@ const assets = [
     label: 'BlurBall',
   },
   {
-    // Fast processing mode (exported to mobilenet_small.onnx / converted for Core ML).
-    target: path.join(modelRoot, 'student_last.pt'),
-    source: process.env.TTCUT_MOBILENET_SMALL_SOURCE?.trim(),
-    sourceVariable: 'TTCUT_MOBILENET_SMALL_SOURCE',
-    label: 'MobileNetV3-Small fast-mode',
-    sha256: '3ae84a103f1ba6a7e1662c465a17ab2899f4764d5b4380a189da82774f4f459a',
+    // Fast processing mode (exported to mobilenetv4_v2_ep08_fp32.onnx / converted for Core ML).
+    target: path.join(modelRoot, 'mobilenetv4_v2_ep08_best_f1.pt'),
+    source: process.env.TTCUT_MOBILENET_V4_SOURCE?.trim(),
+    sourceVariable: 'TTCUT_MOBILENET_V4_SOURCE',
+    label: 'MobileNetV4-Conv-Medium fast-mode',
+    sha256: 'ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9',
   },
 ];
 

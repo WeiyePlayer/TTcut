@@ -113,8 +113,15 @@ static int createGraph(TTReader *r) {
         const std::string upright = r->rotation == 90 ? "transpose=clock," : r->rotation == 180 ? "hflip,vflip,"
             : r->rotation == 270 ? "transpose=cclock," : "";
         const int width = quarter ? r->frame->height : r->frame->width, height = quarter ? r->frame->width : r->frame->height;
-        chain = upright + "setpts=PTS-STARTPTS,fps=" + std::to_string(r->sampleFps) + (r->hdr ? std::string(",") + tonemap : "")
-            + ",scale=" + std::to_string(width) + ":" + std::to_string(height) + ":flags=area,format=bgr24";
+        const int unit = std::min(width / 4, height / 3);
+        if (unit <= 0) return fail("video dimensions are too small for 4:3 center crop");
+        const int cropW = 4 * unit, cropH = 3 * unit;
+        const int left = (width - cropW) / 2, top = (height - cropH) / 2;
+        chain = upright + "setpts=PTS-STARTPTS,fps=fps=" + std::to_string(r->sampleFps)
+            + ":start_time=0:round=near" + (r->hdr ? std::string(",") + tonemap : "")
+            + ",crop=" + std::to_string(cropW) + ":" + std::to_string(cropH) + ":"
+            + std::to_string(left) + ":" + std::to_string(top)
+            + ",scale=340:255:flags=bicubic,format=rgb24";
     }
     AVFilterInOut *inputs = avfilter_inout_alloc(), *outputs = avfilter_inout_alloc();
     outputs->name = av_strdup("in"); outputs->filter_ctx = r->input; outputs->pad_idx = 0;
@@ -282,16 +289,10 @@ int tt_prepare_blurball(const TTFrame *f, int x, int y, int w, int h, int mw, in
         normalize(warped, out); return 0;
     } catch (const std::exception &e) { return fail(e.what()); }
 }
-int tt_prepare_mobilenet_small(const TTFrame *f, int width, float *out) {
-    if (!f || !out || width <= 0) return fail("invalid fast-mode frame");
+int tt_prepare_mobilenet_v4(const TTFrame *f, float *out) {
+    if (!f || !f->bytes || !out || f->width != 340 || f->height != 255) return fail("invalid fast-mode frame");
     try {
-        cv::Mat frame(f->height, f->width, CV_8UC3, const_cast<uint8_t *>(f->bytes), f->stride), resized, decoded, rgb;
-        cv::resize(frame, resized, cv::Size(width, 256), 0, 0, cv::INTER_AREA);
-        std::vector<uchar> encoded;
-        if (!cv::imencode(".jpg", resized, encoded, {cv::IMWRITE_JPEG_QUALITY, 95})) return fail("fast-mode JPEG encoding");
-        decoded = cv::imdecode(encoded, cv::IMREAD_COLOR);
-        if (decoded.cols != width || decoded.rows != 256 || decoded.type() != CV_8UC3) return fail("fast-mode JPEG decoding");
-        cv::cvtColor(decoded, rgb, cv::COLOR_BGR2RGB);
+        cv::Mat rgb(f->height, f->width, CV_8UC3, const_cast<uint8_t *>(f->bytes), f->stride);
         normalize(rgb, out); return 0;
     } catch (const std::exception &e) { return fail(e.what()); }
 }
