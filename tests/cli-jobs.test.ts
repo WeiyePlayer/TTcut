@@ -169,6 +169,12 @@ describe('CLI jobs', () => {
     expect(view).toMatchObject({ status: 'waiting_user', next_action: 'provide_calibration', progress: { needs_calibration: 2 }, merged: { status: 'pending' } });
     expect(view.items.map((item) => item.error?.code)).toEqual(['MANUAL_CALIBRATION_REQUESTED', 'MANUAL_CALIBRATION_REQUESTED']);
     expect(tasks.started).toEqual([]);
+
+    // Not a table tennis video after all: the waiting job can be cancelled.
+    await handlers()['jobs.cancel']!({ job_id: 'job_1' });
+    const cancelled = jobView(manager.get('job_1')!);
+    expect(cancelled).toMatchObject({ status: 'cancelled', next_action: null, merged: { status: 'cancelled' } });
+    expect(cancelled.items.map((item) => item.status)).toEqual(['cancelled', 'cancelled']);
   });
 
   it('carries on past a table it cannot find, then analyzes that video with the corners given', async () => {

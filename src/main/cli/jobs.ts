@@ -257,7 +257,8 @@ export class CliJobManager {
   async cancel(id: string): Promise<CliJob | null> {
     const job = this.jobs.get(id);
     if (!job) return null;
-    if (isTerminalJobStatus(job.status) && job.status !== 'interrupted') return job;
+    // A job waiting for corners or a review counts as settled elsewhere, but it can still be cancelled.
+    if (isTerminalJobStatus(job.status) && job.status !== 'interrupted' && job.status !== 'waiting_user') return job;
     job.cancel_requested = true;
     if (job.status === 'queued' || job.status === 'interrupted' || job.status === 'waiting_user') {
       const queued = this.queue.indexOf(id);
