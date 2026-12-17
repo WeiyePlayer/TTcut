@@ -1,7 +1,7 @@
 import { startMacAnalysis } from './macos/analysis';
+import { sendTaskEvent, type TaskEventSink } from './task-events';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { BrowserWindow } from 'electron';
 import {
   MOBILENET_V4,
   analysisRequestSchema,
@@ -19,7 +19,6 @@ import {
   type WorkerEventV1,
 } from '../shared/contracts';
 import type { AppEvent } from '../shared/api';
-import { IPC } from '../shared/ipc';
 import {
   beginTrackedTask,
   endTrackedTask,
@@ -45,8 +44,8 @@ import {
   type ProcessingMediaOutcome,
 } from './processing-media';
 
-function send(window: BrowserWindow, event: AppEvent): void {
-  if (!window.isDestroyed()) window.webContents.send(IPC.taskEvent, event);
+function send(window: TaskEventSink, event: AppEvent): void {
+  sendTaskEvent(window, event);
 }
 
 type WorkerFailure = Error & { code: string; logPath?: string; cancelled?: boolean };
@@ -158,7 +157,7 @@ async function runWorker<T>(options: {
 }
 
 function emitProgress(
-  window: BrowserWindow,
+  window: TaskEventSink,
   taskId: string,
   event: Extract<WorkerEventV1, { type: 'progress' }>,
   calibrationMethod: CalibrationChoice['method'],
@@ -188,7 +187,7 @@ function workerVideoMetadata(metadata: Awaited<ReturnType<typeof probeVideo>>) {
 }
 
 export async function startAnalysis(
-  window: BrowserWindow,
+  window: TaskEventSink,
   value: {
     videoPath: string;
     calibrationChoice: CalibrationChoice;

@@ -45,12 +45,13 @@ import { renderScoreboardImage } from './scoreboard-canvas';
 import { GlassRadioGroup } from './GlassRadioGroup';
 import { ScoreboardStyleSelector } from './ScoreboardStyleSelector';
 import { UpdatePrompt } from './UpdatePrompt';
+import { AgentPage } from './AgentPage';
 import packageJson from '../../package.json';
 import captureGuideImage from './assets/pingpong-table-with-pose-mannequins.png';
 import ttcutIcon from './assets/ttcut-icon.png';
 import contactAuthorQr from './assets/contact-author-qr.png';
 
-type View = 'auto' | 'history' | 'settings' | 'multi';
+type View = 'auto' | 'history' | 'settings' | 'agent' | 'multi';
 type Step = 'select' | 'calibrate' | 'analyzing' | 'empty' | 'mode' | 'custom' | 'cutting' | 'complete' | 'error';
 type ScoreboardSetting = ScoreboardPosition & { enabled: boolean };
 type CustomOutputs = NonNullable<ExportRequest['outputs']>;
@@ -98,7 +99,10 @@ type PointName = keyof Calibration['points'];
 const appVersion = packageJson.version;
 const pointOrder: PointName[] = ['top_left', 'top_right', 'bottom_right', 'bottom_left'];
 
-function SidebarIcon({ kind }: { kind: 'scissors' | 'history' | 'settings' }) {
+function SidebarIcon({ kind }: { kind: 'scissors' | 'history' | 'agent' | 'settings' }) {
+  if (kind === 'agent') {
+    return <svg className="sidebar-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5" /><path d="m7 9.5 3 2.5-3 2.5M12.5 15H17" /></svg>;
+  }
   if (kind === 'scissors') {
     return <svg className="sidebar-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.5" /><circle cx="6" cy="18" r="2.5" /><path d="m8.2 7.4 10.3 10.3M8.2 16.6 18.5 6.3" /></svg>;
   }
@@ -344,6 +348,9 @@ export function App() {
   }, [showSupportPrompt, updateVideoTaskOwner]);
 
   useEffect(() => { settingsRef.current = settings; }, [settings]);
+  // While this window holds a custom draft in memory it may autosave it, so the CLI must not write it.
+  const editingAnalysisId = analysisId && customDraft !== null ? analysisId : null;
+  useEffect(() => { window.ttcut.reportCustomEditor?.(editingAnalysisId); }, [editingAnalysisId]);
   useEffect(() => {
     setCustomSaveError(false);
     if (!analysisId || customDraft === null) return;
@@ -818,8 +825,8 @@ export function App() {
       showHistory();
       return;
     }
-    if (target === 'settings') {
-      setView('settings');
+    if (target === 'settings' || target === 'agent') {
+      setView(target);
       return;
     }
     if (videoTaskOwnerRef.current === 'single') {
@@ -872,6 +879,7 @@ export function App() {
         <nav aria-label="Primary navigation">
           <button aria-label={t.autoCut} title={t.autoCut} className={view === 'auto' || view === 'multi' ? 'active' : ''} onClick={() => requestView('auto')}><i /><SidebarIcon kind="scissors" /><span className="sidebar-label">{t.autoCut}</span></button>
           <button aria-label={t.history} title={t.history} className={view === 'history' ? 'active' : ''} onClick={() => requestView('history')}><i /><SidebarIcon kind="history" /><span className="sidebar-label">{t.history}</span></button>
+          <button aria-label={t.agentNav} title={t.agentNav} className={view === 'agent' ? 'active' : ''} onClick={() => requestView('agent')}><i /><SidebarIcon kind="agent" /><span className="sidebar-label">{t.agentNav}</span></button>
         </nav>
         <button aria-label={t.settings} title={t.settings} className={`settings-link ${view === 'settings' ? 'active' : ''}`} onClick={() => requestView('settings')}><i /><SidebarIcon kind="settings" /><span className="sidebar-label">{t.settings}</span></button>
       </aside>
@@ -892,7 +900,9 @@ export function App() {
             />
           </div>
         )}
-        {view !== 'multi' && (view === 'settings' ? (
+        {view !== 'multi' && (view === 'agent' ? (
+          <AgentPage language={settings.language} translations={t} />
+        ) : view === 'settings' ? (
           <section className="page settings-page">
             <div className="page-heading settings-heading"><h1>{t.settings}</h1></div>
             <div className="settings-grid">

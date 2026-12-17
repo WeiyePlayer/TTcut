@@ -292,6 +292,25 @@ describe('Android transfer controller', () => {
       expect(adapter.reads.rangeBytes).toBeLessThan(file.length + 64);
     });
 
+    it('retries a failed cover decode once using the same keyframe and caches the recovery', async () => {
+      const attempts: CoverFrame[] = [];
+      controller = make({ decodeCover: async (frame) => {
+        attempts.push(frame);
+        return attempts.length === 1 ? null : png(160, 90);
+      } });
+      adapter.rangeReads = true;
+      adapter.addDevice('a');
+      adapter.addFile('a', 'internal', 'DCIM/Camera/retry.mp4', mp4({ rotation: 90 }).file);
+      const device = (await controller.openPanel()).devices[0]!;
+      const [video] = (await controller.recentVideos(device.deviceId, device.storages[0]!.storageId)).videos;
+      const cover = await controller.thumbnail(device.deviceId, video!.objectId);
+      expect(cover).not.toBeNull();
+      expect(await controller.thumbnail(device.deviceId, video!.objectId)).toEqual(cover);
+      expect(attempts).toHaveLength(2);
+      expect(attempts[1]).toBe(attempts[0]);
+      expect(adapter.reads.thumbnails).toBe(1);
+    });
+
     it('prefers the phone thumbnail and never range-reads when it is valid', async () => {
       controller = make({ decodeCover: async () => { throw new Error('unexpected decode'); } });
       adapter.rangeReads = true;

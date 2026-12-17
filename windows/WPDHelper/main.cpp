@@ -390,6 +390,7 @@ Values command(REFPROPERTYKEY key, Values input) {
             try { return fastList(parent, ids); }
             catch (const Failure&) { /* Unsupported operation or changed listing: use WPD. */ }
         }
+        bool queryFolderTime = !parent.empty() && parent.front() == L'o';
         for (const auto& id : ids) {
             Values v;
             auto hr = props->GetValues(id.c_str(), keys.Get(), &v);
@@ -401,6 +402,18 @@ Values command(REFPROPERTYKEY key, Values input) {
             Entry entry{name, matches(v, WPD_OBJECT_CONTENT_TYPE, WPD_CONTENT_TYPE_FOLDER)};
             v->GetUnsignedLargeIntegerValue(WPD_OBJECT_SIZE, &entry.size);
             entry.time = modified(v);
+            // WPD can retain the folder's old timestamp after a child is written or
+            // deleted. Ask the phone for DateModified (GetObjectPropValue).
+            if (entry.folder && queryFolderTime) {
+                try {
+                    Reader date{readOperation(0x9803, {objectNumber(id), 0xdc09UL}, 1024)};
+                    const auto current = mtpTime(date.text());
+                    if (current && date.pos == date.data.size()) entry.time = current;
+                } catch (const Failure&) {
+                    // Some devices only support the WPD property interface.
+                    queryFolderTime = false;
+                }
+            }
             result.add(entry.serialize(id));
         }
         return result.finish();

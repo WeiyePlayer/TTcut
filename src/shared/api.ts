@@ -20,6 +20,7 @@ import type {
   VideoMetadata,
   UpdateState,
 } from './contracts';
+import type { AgentStatus } from './agent';
 import type { NativePreviewCommand, NativePreviewEvent, NativePreviewOpen } from './native-preview';
 import type {
   AndroidConnectionState,
@@ -124,6 +125,17 @@ export interface TTcutApi {
   copyText(text: string): Promise<void>;
   openOutputDirectory(path: string): Promise<void>;
   revealLogs(): Promise<void>;
+  /** Where an agent reads its TTcut setup, and whether one has called the `ttcut` command. */
+  getAgentStatus(): Promise<AgentStatus>;
+  /** Which analysis has its custom edit loaded in this window (null: none), so other writers keep off its draft. */
+  reportCustomEditor(analysisId: string | null): void;
+  /** Matches with points the user should decide; deciding one lets waiting exports continue. */
+  listMatchReviews(): Promise<import('./agent').MatchReviewSummary[]>;
+  decideMatchPoint(decision: import('./agent').MatchPointDecision): Promise<{ revision: number }>;
+  /** A frame just after the point ends, as a media URL. */
+  matchPointFrame(matchId: string, pointId: string): Promise<string>;
+  /** Used only by TTcut's hidden scoreboard window: draws scoreboards for an export without the desktop page. */
+  serveScoreboardRenders?(render: (request: ScoreboardRenderRequest) => Promise<string[]>): void;
   openLicenses(): Promise<void>;
   openExternalUrl(url: string): Promise<void>;
   getUpdateState(): Promise<UpdateState>;
@@ -170,3 +182,13 @@ export interface AndroidTransferApi {
   sendExportOutputs(taskId: string, target: { deviceId: string; storageId: string }): Promise<{ status: 'armed' | 'queued'; jobId: string | null }>;
   onEvent(listener: (event: AndroidTransferEvent) => void): () => void;
 }
+
+/** Scoreboards to draw, each with the video size it will be laid over; answered with PNG data URLs. */
+export type ScoreboardRenderRequest = {
+  items: Array<{
+    video_width: number;
+    video_height: number;
+    position: import('./contracts').ScoreboardPosition;
+    score: import('./contracts').ScoreboardScore;
+  }>;
+};

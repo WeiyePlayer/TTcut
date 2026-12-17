@@ -130,10 +130,37 @@ public struct MediaExporter: Sendable {
     let y = Int((max(0, min(1 - Double(boardHeight) / height, score.y)) * height).rounded())
     return "overlay=x=\(x):y=\(y):shortest=1:format=auto"
   }
+  private static let filterRanges = ["tv": "limited", "limited": "limited", "mpeg": "limited", "pc": "full", "full": "full", "jpeg": "full"]
+  private static let filterPrimaries: Set = [
+    "bt709", "bt470m", "bt470bg", "smpte170m", "smpte240m", "film", "bt2020",
+    "smpte428", "smpte431", "smpte432", "jedec-p22", "ebu3213",
+  ]
+  private static let filterTransfers: Set = [
+    "bt709", "bt470m", "bt470bg", "smpte170m", "smpte240m", "linear", "log100",
+    "log316", "iec61966-2-4", "bt1361e", "iec61966-2-1", "bt2020-10", "bt2020-12",
+    "smpte2084", "smpte428", "arib-std-b67",
+  ]
+  private static let filterSpaces: Set = [
+    "gbr", "bt709", "fcc", "bt470bg", "smpte170m", "smpte240m", "ycgco",
+    "bt2020nc", "bt2020c", "smpte2085", "chroma-derived-nc", "chroma-derived-c", "ictcp",
+  ]
+  /// Encoders take color tags from the frames, and the decoder fills those from the
+  /// bitstream. When the container says something else (an Android phone wrote
+  /// `colr` transfer bt709 over an SPS saying smpte170m), stamp the container's
+  /// values on the frames so the output keeps what the source declares.
+  static func colorParams(_ video: VideoInfo) -> String? {
+    var options = [String]()
+    if let range = video.colorRange.flatMap({ filterRanges[$0] }) { options.append("range=" + range) }
+    if let value = video.colorPrimaries, filterPrimaries.contains(value) { options.append("color_primaries=" + value) }
+    if let value = video.colorTransfer, filterTransfers.contains(value) { options.append("color_trc=" + value) }
+    if let value = video.colorSpace, filterSpaces.contains(value) { options.append("colorspace=" + value) }
+    return options.isEmpty ? nil : "setparams=" + options.joined(separator: ":")
+  }
   func filter(video: VideoInfo, ranges: [CutRange], normalizeFPS: Bool = false, scoreboards: [ScoreboardOverlay]? = nil, toneMapFilters: [String] = []) -> (
     String, [String]
   ) {
     let origin = Self.decimal(video.videoStart)
+    let tags = Self.colorParams(video).map { "," + $0 } ?? ""
     var parts = [String]()
     var names = [String]()
     if ranges.count > 1 {
@@ -156,9 +183,9 @@ public struct MediaExporter: Sendable {
       let color = toneMapFilters.isEmpty ? "" : "," + toneMapFilters.joined(separator: ",")
       let videoLabel = scoreboards == nil ? "v\(i)" : "vbase\(i)"
       parts.append(
-        vinput + "trim=start=\(start):end=\(end),setpts=PTS-STARTPTS\(color)\(fps)[\(videoLabel)]")
+        vinput + "trim=start=\(start):end=\(end),setpts=PTS-STARTPTS\(color)\(fps)\(scoreboards == nil ? tags : "")[\(videoLabel)]")
       if let scoreboards {
-        parts.append("[vbase\(i)][\(i + 1):v:0]" + Self.scoreboardFilter(video: video, score: scoreboards[i]) + "[v\(i)]")
+        parts.append("[vbase\(i)][\(i + 1):v:0]" + Self.scoreboardFilter(video: video, score: scoreboards[i]) + tags + "[v\(i)]")
       }
       if video.hasAudio {
         parts.append(

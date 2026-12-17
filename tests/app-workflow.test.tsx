@@ -127,6 +127,7 @@ describe('App workflow notices and multi-task entry', () => {
       cancelTask: vi.fn().mockResolvedValue(undefined),
       listHistory: vi.fn().mockResolvedValue([]),
       saveCustomEditorDraft: vi.fn().mockResolvedValue(undefined),
+      reportCustomEditor: vi.fn(),
       saveSettings: vi.fn((settings) => Promise.resolve(settings)),
     } as unknown as TTcutApi;
     Object.defineProperty(window, 'ttcut', { configurable: true, value: api });
@@ -174,6 +175,18 @@ describe('App workflow notices and multi-task entry', () => {
     expect(within(result).queryByText(/Missing|缺少|损坏|damaged/)).toBeNull();
     fireEvent.click(within(result).getByRole('button', { name: language === 'en' ? 'Open logs folder' : '打开日志文件夹' }));
     expect(window.ttcut.revealLogs).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens the Agent page from the sidebar and returns to the video selection', async () => {
+    Object.assign(window.ttcut, {
+      getAgentStatus: vi.fn().mockResolvedValue({ endpoint: 'ready', setup_path: '/kit/SETUP.md', last_call: null, available_features: ['jobs'] }),
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Agent' }));
+    expect(await screen.findByRole('heading', { name: 'TTcut CLI' })).toBeVisible();
+    expect(await screen.findByText(/请读取「\/kit\/SETUP\.md」/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '自动剪辑' }));
+    expect(screen.queryByRole('heading', { name: 'TTcut CLI' })).not.toBeInTheDocument();
   });
 
   it('offers update, later and skip choices without starting a download', async () => {
@@ -835,7 +848,10 @@ describe('App workflow notices and multi-task entry', () => {
     });
     act(() => taskListener?.({ type: 'analysis-result', taskId: 'analysis-task-1',
       analysisId: '11111111-1111-4111-8111-111111111111', calibration, data }));
+    expect(window.ttcut.reportCustomEditor).not.toHaveBeenCalledWith('11111111-1111-4111-8111-111111111111');
     fireEvent.click(await screen.findByRole('button', { name: /Custom/ }));
+    // The draft is now held in this window, so the CLI keeps off it.
+    await waitFor(() => expect(window.ttcut.reportCustomEditor).toHaveBeenLastCalledWith('11111111-1111-4111-8111-111111111111'));
     fireEvent.click(screen.getByRole('button', { name: EXPORT_BUTTON }));
     await waitFor(() => expect(window.ttcut.startExport).toHaveBeenCalledWith(expect.objectContaining({
       selection: { mode: 'custom', segments: [

@@ -91,6 +91,39 @@ final class MediaIntegrationTests: XCTestCase {
       XCTAssertEqual(actual.audioChannels, 2)
     }
   }
+  func testExportKeepsContainerColorWhenBitstreamDisagrees() async throws {
+    // Android phones can write a `colr` transfer of bt709 while the SPS says smpte170m.
+    let folder = try workspace()
+    let encoded = folder.appendingPathComponent("sps-smpte170m.mp4")
+    let source = folder.appendingPathComponent("colr-bt709.mp4")
+    try await generate(encoded)
+    _ = try await ProcessRunner.run(paths.ffmpeg, [
+      "-v", "error", "-y", "-i", encoded.path, "-c", "copy", "-bsf:v",
+      "h264_metadata=colour_primaries=6:transfer_characteristics=6:matrix_coefficients=6:video_full_range_flag=0",
+      "-color_primaries", "smpte170m", "-color_trc", "bt709", "-colorspace", "smpte170m", "-color_range", "tv",
+      "-movflags", "+write_colr", source.path,
+    ])
+    let video = try await MediaProbe(paths: paths).inspect(source)
+    XCTAssertEqual(video.colorTransfer, "bt709")
+    let frame = try await ProcessRunner.run(paths.ffprobe, [
+      "-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#1",
+      "-show_entries", "frame=color_transfer", "-of", "default=nw=1:nk=1", source.path,
+    ])
+    XCTAssertEqual(String(decoding: frame.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines), "smpte170m")
+    let exporter = MediaExporter(paths: paths)
+    for (name, hardware) in [("software", false), ("hardware", true)] {
+      for strategy in [ExportStrategy.fastSegmented, .compatible] {
+        let output = folder.appendingPathComponent("\(name)-\(strategy.rawValue).mp4")
+        try await exporter.merged(
+          video: video, ranges: [CutRange(0.4, 1.3), CutRange(2.1, 3.4)], destination: output,
+          strategy: strategy, hardwareEncode: hardware)
+        let actual = try await exporter.validate(output, source: video, duration: 2.2, segments: 2)
+        XCTAssertEqual(actual.colorTransfer, "bt709")
+        XCTAssertEqual(actual.colorPrimaries, "smpte170m")
+        XCTAssertEqual(actual.colorSpace, "smpte170m")
+      }
+    }
+  }
   func testExportEncodingUsesInputSeekAndAutomaticThreading() throws {
     var video = VideoInfo(path: "/tmp/source.mp4")
     video.videoCodec = "hevc"

@@ -59,6 +59,12 @@ import { getUpdater } from './updater';
 import { requestSystemShutdown } from './system-power';
 import { distributionIdentity } from './distribution';
 import { androidTransfer, registerAndroidTransferIpc } from './android-transfer/ipc';
+import { CLI_LAUNCHED_SWITCH, cliArguments } from './cli/client';
+import { runCliEntry } from './cli/entry';
+import { setDesktopEditingAnalysis } from './editor-session';
+import { registerMatchReviewIpc } from './match-review';
+import { getMatchStore } from './match-registry';
+import { agentStatus, cliJobsUnfinished, cliTaskRunning, startCliHost, stopCliHost, stopCliJobs } from './cli/host';
 
 protocol.registerSchemesAsPrivileged([{
   scheme: 'ttcut-media',
@@ -93,7 +99,10 @@ if (e2eHarnessEnabled() && process.env.TTCUT_E2E_USER_DATA) {
   app.setPath('userData', path.resolve(process.env.TTCUT_E2E_USER_DATA));
 }
 if (e2eHarnessEnabled()) app.disableHardwareAcceleration();
-installRuntimeDiagnostics();
+// `TTcut --ttcut-cli <command>` runs as the local command instead of the desktop app.
+const cliArgv = cliArguments(process.argv);
+// A desktop instance started by the command opens without taking focus from the agent's terminal.
+const launchedByCli = process.argv.includes(CLI_LAUNCHED_SWITCH);
 
 function currentWindow(): BrowserWindow {
   if (!mainWindow || mainWindow.isDestroyed()) throw new Error('WINDOW_UNAVAILABLE');
@@ -111,6 +120,11 @@ async function selectedVideo(filePath: string) {
     size: info.size,
     mediaUrl: registerMediaPath(filePath, container === 'mov' ? 'video/quicktime' : 'video/mp4'),
   };
+}
+
+/** Some task modules do not check the shared task slot themselves; a CLI job may hold it. */
+function assertNoCliTask(): void {
+  if (cliTaskRunning()) throw new Error('TASK_BUSY');
 }
 
 function registerIpc(): void {
@@ -199,6 +213,7 @@ function registerIpc(): void {
     return url;
   });
   ipcMain.handle(IPC.calibrationStart, async (_event, value: unknown) => {
+    assertNoCliTask();
     if (!value || typeof value !== 'object') throw new Error('INVALID_REQUEST');
     const record = value as Record<string, unknown>;
     if (Object.keys(record).length !== 2 || !Object.hasOwn(record, 'videoPath') || !Object.hasOwn(record, 'device')) {
@@ -210,6 +225,7 @@ function registerIpc(): void {
     return startAutoCalibration(currentWindow(), { videoPath: record.videoPath, device });
   });
   ipcMain.handle(IPC.analysisStart, async (_event, value: unknown) => {
+    assertNoCliTask();
     if (!value || typeof value !== 'object') throw new Error('INVALID_REQUEST');
     const record = value as Record<string, unknown>;
     if (typeof record.videoPath !== 'string') throw new Error('INVALID_REQUEST');
@@ -234,9 +250,11 @@ function registerIpc(): void {
     });
   });
   ipcMain.handle(IPC.exportStart, async (_event, value: unknown) => {
+    assertNoCliTask();
     return startExport(currentWindow(), exportRequestSchema.parse(value));
   });
   ipcMain.handle(IPC.batchExportStart, async (_event, value: unknown) => {
+    assertNoCliTask();
     return startBatchExport(currentWindow(), value);
   });
   ipcMain.handle(IPC.historyList, async () => {
@@ -335,6 +353,15 @@ function registerIpc(): void {
     if (result) throw new Error('OUTPUT_DIRECTORY_OPEN_FAILED');
   });
   ipcMain.handle(IPC.logsReveal, () => shell.openPath(getLogDirectory()));
+  ipcMain.handle(IPC.agentStatus, () => agentStatus());
+  registerMatchReviewIpc({
+    store: getMatchStore,
+    openRecord: (analysisId) => getHistoryStore().open(analysisId),
+    extractFrame: (videoPath, seconds) => extractPreviewFrame(videoPath, seconds),
+    registerImage: (filePath) => registerMediaPath(filePath, 'image/jpeg'),
+    unregister: unregisterMediaPath,
+  });
+  ipcMain.on(IPC.customEditorSession, (_event, analysisId: unknown) => setDesktopEditingAnalysis(analysisId));
   ipcMain.handle(IPC.licensesOpen, () => {
     const license = app.isPackaged
       ? path.join(process.resourcesPath, 'release-metadata', 'THIRD_PARTY_NOTICES.html')
@@ -363,6 +390,7 @@ function registerIpc(): void {
     }
     if (action === 'exit') {
       exitApproved = true;
+      stopCliJobs();
       await cancelAllTasksAndWait('app-exit');
       if (isMac) app.quit();
       else window.close();
@@ -412,75 +440,99 @@ async function createWindow(): Promise<void> {
       mainWindow?.webContents.send(IPC.windowCloseRequested);
     }
   });
-  mainWindow.on('closed', () => { mainWindow = null; });
-  mainWindow.once('ready-to-show', () => mainWindow?.show());
+  mainWindow.on('closed', () => { mainWindow = null; setDesktopEditingAnalysis(null); });
+  // A reloaded or crashed page holds no draft until it reports one again.
+  mainWindow.webContents.on('did-start-navigation', (details) => { if (details.isMainFrame && !details.isSameDocument) setDesktopEditingAnalysis(null); });
+  mainWindow.webContents.on('render-process-gone', () => setDesktopEditingAnalysis(null));
+  mainWindow.once('ready-to-show', () => {
+    if (launchedByCli) mainWindow?.showInactive();
+    else mainWindow?.show();
+  });
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) await mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
   else await mainWindow.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`));
 }
 
-app.whenReady().then(async () => {
-  configureTaskSuspensionBlocker(powerSaveBlocker);
-  const compatibility = await getPlatformCompatibility();
-  await logLine('app', 'INFO', `Platform compatibility gate disabled: ${JSON.stringify(compatibility)}`)
-    .catch(() => undefined);
-  try {
-    if (!isMac) await purgeRemovedModelAssets(managedComponentsRoot());
-  } catch (error) {
-    await logLine('app', 'WARN', `Removed model asset cleanup could not finish: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
-      .catch(() => undefined);
-  }
-  if (isMac) Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]));
-  installMediaProtocol();
-  registerIpc();
-  await createWindow();
-  getUpdater().start(mainWindow);
-});
-
-app.on('activate', () => {
-  if (isMac && mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); mainWindow.focus(); }
-  if (BrowserWindow.getAllWindows().length === 0) void createWindow();
-});
-
-/** Running tasks, plus phone transfers that exit would cut off mid-file. */
+/** Running tasks, phone transfers that exit would cut off mid-file, and unfinished CLI jobs. */
 function exitInterruptsWork(): boolean {
-  return hasActiveTasks() || Boolean(androidTransfer()?.isTransferring());
+  return hasActiveTasks() || Boolean(androidTransfer()?.isTransferring()) || cliJobsUnfinished();
 }
 
-app.on('before-quit', async (event) => {
-  if (getHistoryStore().hasPendingWrites() && !hasActiveTasks()) {
-    event.preventDefault();
-    await getHistoryStore().flush();
-    app.quit();
-    return;
-  }
-  if (hasPreviewMedia() || hasPreviewFrames()) {
-    event.preventDefault();
-    await Promise.all([disposePreviewMedia(), disposePreviewFrames()]);
-    for (const url of previewFrameUrls.values()) unregisterMediaPath(url);
-    previewFrameUrls.clear();
-    app.quit();
-    return;
-  }
-  if (!exitInterruptsWork()) {
-    exitApproved = true;
-    if (isMac && (hasBackgroundProcesses() || hasPreemptibleTasks())) { event.preventDefault(); await cancelAllTasksAndWait('app-exit'); app.quit(); return; }
-  }
-  if (!exitApproved && exitInterruptsWork()) {
-    event.preventDefault();
-    if (isMac) { mainWindow?.show(); mainWindow?.webContents.send(IPC.windowCloseRequested); return; }
-    exitApproved = true;
-    await cancelAllTasksAndWait('app-exit');
-    app.quit();
-  }
-});
+function startDesktop(): void {
+  installRuntimeDiagnostics();
+  // One desktop instance per profile: it owns history, devices, tasks and the CLI endpoint.
+  app.on('second-instance', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
 
-app.on('will-quit', () => {
-  // Unfinished sends stay in the manifest; the next run asks before resuming them.
-  void androidTransfer()?.shutdown();
-});
+  app.whenReady().then(async () => {
+    configureTaskSuspensionBlocker(powerSaveBlocker);
+    const compatibility = await getPlatformCompatibility();
+    await logLine('app', 'INFO', `Platform compatibility gate disabled: ${JSON.stringify(compatibility)}`)
+      .catch(() => undefined);
+    try {
+      if (!isMac) await purgeRemovedModelAssets(managedComponentsRoot());
+    } catch (error) {
+      await logLine('app', 'WARN', `Removed model asset cleanup could not finish: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
+        .catch(() => undefined);
+    }
+    if (isMac) Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]));
+    installMediaProtocol();
+    registerIpc();
+    void startCliHost(distribution.productName);
+    await createWindow();
+    getUpdater().start(mainWindow);
+  });
 
-app.on('window-all-closed', () => {
-  void closeNativePreviews();
-  clearMediaPaths();
-  if (process.platform !== 'darwin') app.quit();
-});
+  app.on('activate', () => {
+    if (isMac && mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); mainWindow.focus(); }
+    if (BrowserWindow.getAllWindows().length === 0) void createWindow();
+  });
+
+  app.on('before-quit', async (event) => {
+    if (getHistoryStore().hasPendingWrites() && !hasActiveTasks()) {
+      event.preventDefault();
+      await getHistoryStore().flush();
+      app.quit();
+      return;
+    }
+    if (hasPreviewMedia() || hasPreviewFrames()) {
+      event.preventDefault();
+      await Promise.all([disposePreviewMedia(), disposePreviewFrames()]);
+      for (const url of previewFrameUrls.values()) unregisterMediaPath(url);
+      previewFrameUrls.clear();
+      app.quit();
+      return;
+    }
+    if (!exitInterruptsWork()) {
+      exitApproved = true;
+      if (isMac && (hasBackgroundProcesses() || hasPreemptibleTasks())) { event.preventDefault(); stopCliJobs(); await cancelAllTasksAndWait('app-exit'); app.quit(); return; }
+    }
+    if (!exitApproved && exitInterruptsWork()) {
+      event.preventDefault();
+      if (isMac) { mainWindow?.show(); mainWindow?.webContents.send(IPC.windowCloseRequested); return; }
+      exitApproved = true;
+      stopCliJobs();
+      await cancelAllTasksAndWait('app-exit');
+      app.quit();
+    }
+  });
+
+  app.on('will-quit', () => {
+    // Unfinished sends stay in the manifest; the next run asks before resuming them.
+    void androidTransfer()?.shutdown();
+    stopCliHost();
+  });
+
+  app.on('window-all-closed', () => {
+    void closeNativePreviews();
+    clearMediaPaths();
+    if (process.platform !== 'darwin') app.quit();
+  });
+}
+
+if (cliArgv) runCliEntry(cliArgv);
+else if (!app.requestSingleInstanceLock()) app.quit();
+else startDesktop();

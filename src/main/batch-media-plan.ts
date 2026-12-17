@@ -1,6 +1,6 @@
 import type { CutGroup, VideoMetadata } from '../shared/contracts';
 import type { MediaEncoder } from './components';
-import { buildColorSetParams, outputPixelFormat, selectMediaEncoder, videoEncodingOptions } from './media-plan';
+import { buildColorSetParams, buildScoreboardFilter, outputPixelFormat, selectMediaEncoder, videoEncodingOptions, type ScoreboardAsset } from './media-plan';
 import { assertMediaFidelity, mediaFidelity, outputVideoCodec } from '../domain/media-fidelity';
 
 function validRate(value: string | null | undefined): boolean {
@@ -76,6 +76,8 @@ export function buildBatchSegmentArgs(
   encoder: MediaEncoder,
   videoToolbox = false,
   disableBFrames = false,
+  /** Laid over the output frame; sized for the output's width and height. */
+  scoreboard?: ScoreboardAsset,
 ): string[] {
   assertBatchFidelity(input, output);
   const duration = batchSegmentDuration(group, output);
@@ -89,6 +91,8 @@ export function buildBatchSegmentArgs(
   if (hasAudio && input.audio_codec === null) {
     args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
   }
+  const scoreboardInput = scoreboard ? (hasAudio && input.audio_codec === null ? 2 : 1) : null;
+  if (scoreboard) args.push('-loop', '1', '-i', scoreboard.imagePath);
   const hardwareHEVC = videoToolbox && outputVideoCodec(output) === 'hevc';
   const main10 = hardwareHEVC && mediaFidelity(output).bit_depth === 10;
   const pixelFormat = videoToolbox ? (main10 ? 'p010le' : 'yuv420p') : outputPixelFormat(output, encoder);
@@ -105,7 +109,11 @@ export function buildBatchSegmentArgs(
     `trim=duration=${duration.toFixed(9)}`,
     'setpts=PTS-STARTPTS',
   ];
-  const filters = [`[0:v:0]${videoFilters.join(',')}[vout]`];
+  const filters = scoreboard
+    ? [`[0:v:0]${videoFilters.join(',')}[vbase]`,
+      // The board is drawn on the finished frame, then converted back to the output format.
+      `[vbase][${scoreboardInput}:v]${buildScoreboardFilter(output.width, output.height, scoreboard)},format=${pixelFormat}${colorParams ? `,${colorParams}` : ''}[vout]`]
+    : [`[0:v:0]${videoFilters.join(',')}[vout]`];
   if (hasAudio) {
     filters.push(`[${input.audio_codec === null ? '1' : '0'}:a:0]asetpts=PTS-STARTPTS,`
       + `aresample=48000:async=1:first_pts=0,apad,atrim=duration=${duration.toFixed(9)}[aout]`);

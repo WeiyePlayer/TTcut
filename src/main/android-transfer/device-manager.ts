@@ -368,7 +368,11 @@ export class AndroidDeviceManager {
     const frameCover = session.readRange && decode && COVER_VIDEO_EXTENSIONS.has(extension)
       ? async () => {
         const frame = await readCoverFrame((offset, length) => session.readRange!(entry.object.handle, offset, length), entry.object.size);
-        return frame ? decode(frame) : null;
+        if (!frame) return null;
+        const cover = await decode(frame);
+        // Reuse the keyframe on a transient decoder failure, without another USB read.
+        if (cover || expired || this.devices.get(device.id) !== device) return cover;
+        return decode(frame);
       }
       : null;
     const own = session.thumbnail?.bind(session);
@@ -381,6 +385,7 @@ export class AndroidDeviceManager {
     const cached = this.thumbnails.get(key);
     if (cached !== undefined) return cached;
     const timeoutMs = this.dependencies.thumbnailTimeoutMs ?? 10_000;
+    let expired = false;
     const task = device.thumbnailQueue.then(async () => {
       const again = this.thumbnails.get(key);
       if (again !== undefined) return again;
@@ -388,10 +393,10 @@ export class AndroidDeviceManager {
       try {
         const data = await Promise.race([
           read(),
-          new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
+          new Promise<null>((resolve) => { timer = setTimeout(() => { expired = true; resolve(null); }, timeoutMs); }),
         ]);
         const value = acceptThumbnail(data);
-        if (this.devices.get(device.id) === device) this.thumbnails.set(key, value);
+        if (!expired && this.devices.get(device.id) === device) this.thumbnails.set(key, value);
         return value;
       } catch (error) {
         if (transferErrorCode(error) === 'ANDROID_DEVICE_DISCONNECTED') throw error;

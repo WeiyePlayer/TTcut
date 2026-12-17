@@ -1,11 +1,10 @@
 import { constants } from 'node:fs';
+import { sendTaskEvent, type TaskEventSink } from './task-events';
 import { copyFile, link, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { BrowserWindow } from 'electron';
 import { batchExportRequestSchema, type BatchExportRequest, type CutGroup, type VideoMetadata } from '../shared/contracts';
 import type { AppEvent } from '../shared/api';
-import { IPC } from '../shared/ipc';
 import { createCutGroups, SelectionError } from '../domain/segments';
 import { getHistoryStore } from './history';
 import { loadSettings } from './settings';
@@ -13,7 +12,7 @@ import { resolveUsableMediaComponents } from './components';
 import { assertBatchFidelity, batchOutputProfile, batchSegmentDuration, buildBatchSegmentArgs, supportsBatchVideoToolbox } from './batch-media-plan';
 import { exportSourceVideo } from './export-source';
 import { outputVideoCodec } from '../domain/media-fidelity';
-import { buildConcatArgs, buildConcatManifest } from './media-plan';
+import { buildConcatArgs, buildConcatManifest, type ScoreboardAsset } from './media-plan';
 import { assertExportPreconditions, clearExportProgress, runFfmpeg, uniqueOutput, validateExportOutput } from './export';
 import { beginTrackedTask, endTrackedTask, markTaskTerminal } from './processes';
 import { registerMediaPath } from './media-protocol';
@@ -21,50 +20,33 @@ import { logLine } from './logger';
 import { resolveWritableOutputDirectory } from './output-location';
 import { notifyExportEvent } from './export-observers';
 
-function send(window: BrowserWindow, event: AppEvent): void {
+function send(window: TaskEventSink, event: AppEvent): void {
   notifyExportEvent(event);
-  if (!window.isDestroyed()) window.webContents.send(IPC.taskEvent, event);
+  sendTaskEvent(window, event);
 }
 
-async function executeBatchExport(window: BrowserWindow, taskId: string, request: BatchExportRequest, signal: AbortSignal) {
+export type MergedSegment = { video: VideoMetadata; group: CutGroup; scoreboard?: ScoreboardAsset | undefined };
+
+/**
+ * Renders segments, in order, into one video next to `source`: the output
+ * profile, fidelity checks, concatenation and full decode check shared by the
+ * desktop batch export and export plans. The caller owns the task slot and
+ * deletes the output if the task is cancelled after this returns.
+ */
+export async function renderMergedVideo(
+  window: TaskEventSink,
+  taskId: string,
+  segments: readonly MergedSegment[],
+  target: { source: string; label: string; hardwareEncode: boolean },
+  signal: AbortSignal,
+): Promise<{ output: string; profile: ReturnType<typeof batchOutputProfile> }> {
+  const { source, hardwareEncode } = target;
+  const components = await resolveUsableMediaComponents();
+  if (!components.ffmpeg || !components.ffprobe || components.mediaEncoder === 'unavailable') {
+    throw new Error('MEDIA_COMPONENT_MISSING');
+  }
   let temporaryDirectory: string | null = null;
-  let terminal: AppEvent = { type: 'error', taskId, code: 'EXPORT_FAILED', message: 'Batch export did not complete' };
   try {
-    const hardwareEncode = process.platform === 'darwin' && (await loadSettings()).mac_hardware_encode === true;
-    const records = await Promise.all(request.items.map((item) => getHistoryStore().open(item.analysis_id)));
-    signal.throwIfAborted();
-    // Cached analyses from an earlier failed individual export may still be deferred.
-    // Retain them as analysis history, without attaching the batch video to each source.
-    for (const record of records.filter((record) => record.visible_in_history === false)) {
-      await getHistoryStore().markVisible(record.id, 'analysis');
-    }
-    const skippedAnalysisIds: string[] = [];
-    const segments: Array<{ video: VideoMetadata; group: CutGroup }> = [];
-    for (const [index, record] of records.entries()) {
-      let groups: CutGroup[];
-      try {
-        groups = [...createCutGroups(record.analysis, request.items[index]!.selection)]
-          .sort((left, right) => left.start - right.start);
-      } catch (error) {
-        if (!(error instanceof SelectionError) || !['NO_RALLIES', 'NO_HIGHLIGHTS'].includes(error.code)) throw error;
-        groups = [];
-      }
-      if (!groups.length) {
-        skippedAnalysisIds.push(record.id);
-        continue;
-      }
-      const video = await exportSourceVideo(record.analysis, signal);
-      signal.throwIfAborted();
-      for (const group of groups) segments.push({ video, group });
-    }
-    if (!segments.length) throw new Error('BATCH_EXPORT_EMPTY');
-    const components = await resolveUsableMediaComponents();
-    if (!components.ffmpeg || !components.ffprobe || components.mediaEncoder === 'unavailable') {
-      throw new Error('MEDIA_COMPONENT_MISSING');
-    }
-    // The merged video is named and placed after the first record that contributes segments.
-    const first = records.find((record) => !skippedAnalysisIds.includes(record.id))!;
-    const source = first.analysis.source_video?.path ?? first.source.path;
     const profile = batchOutputProfile(segments[0]!.video, segments.some((segment) => segment.video.audio_codec !== null));
     if (segments.some((segment) => outputVideoCodec(segment.video) === 'hevc')) profile.video_codec = 'hevc';
     for (const segment of segments) assertBatchFidelity(segment.video, profile);
@@ -91,7 +73,7 @@ async function executeBatchExport(window: BrowserWindow, taskId: string, request
         const name = `segment-${String(index).padStart(6, '0')}.mp4`;
         const segmentPath = path.join(directory, name);
         await runFfmpeg(window, taskId, ffmpeg,
-          buildBatchSegmentArgs(segment.video, profile, segment.group, segmentPath, mediaEncoder, videoToolbox, disableBFrames),
+          buildBatchSegmentArgs(segment.video, profile, segment.group, segmentPath, mediaEncoder, videoToolbox, disableBFrames, segment.scoreboard),
           durations[index]!, 'cutting-and-exporting', { segmentIndex: index + 1 }, {
             startPercent: elapsed / duration * 85,
             endPercent: (elapsed + durations[index]!) / duration * 85,
@@ -145,7 +127,7 @@ async function executeBatchExport(window: BrowserWindow, taskId: string, request
     signal.throwIfAborted();
     let output: string;
     for (;;) {
-      output = await uniqueOutput(source, '合并集锦', outputDirectory);
+      output = await uniqueOutput(source, target.label, outputDirectory);
       signal.throwIfAborted();
       try {
         // Both paths are on the output volume. A hard link publishes atomically without
@@ -164,6 +146,50 @@ async function executeBatchExport(window: BrowserWindow, taskId: string, request
       await rm(output, { force: true });
       signal.throwIfAborted();
     }
+    return { output, profile };
+  } finally {
+    if (temporaryDirectory) await rm(temporaryDirectory, { recursive: true, force: true }).catch(async (error) => {
+      await logLine(taskId, 'WARN', `Could not clean batch temporary files: ${String(error)}`).catch(() => undefined);
+    });
+  }
+}
+
+async function executeBatchExport(window: TaskEventSink, taskId: string, request: BatchExportRequest, signal: AbortSignal) {
+  let terminal: AppEvent = { type: 'error', taskId, code: 'EXPORT_FAILED', message: 'Batch export did not complete' };
+  try {
+    const hardwareEncode = process.platform === 'darwin' && (await loadSettings()).mac_hardware_encode === true;
+    const records = await Promise.all(request.items.map((item) => getHistoryStore().open(item.analysis_id)));
+    signal.throwIfAborted();
+    // Cached analyses from an earlier failed individual export may still be deferred.
+    // Retain them as analysis history, without attaching the batch video to each source.
+    for (const record of records.filter((record) => record.visible_in_history === false)) {
+      await getHistoryStore().markVisible(record.id, 'analysis');
+    }
+    const skippedAnalysisIds: string[] = [];
+    const segments: Array<{ video: VideoMetadata; group: CutGroup }> = [];
+    for (const [index, record] of records.entries()) {
+      let groups: CutGroup[];
+      try {
+        groups = [...createCutGroups(record.analysis, request.items[index]!.selection)]
+          .sort((left, right) => left.start - right.start);
+      } catch (error) {
+        if (!(error instanceof SelectionError) || !['NO_RALLIES', 'NO_HIGHLIGHTS'].includes(error.code)) throw error;
+        groups = [];
+      }
+      if (!groups.length) {
+        skippedAnalysisIds.push(record.id);
+        continue;
+      }
+      const video = await exportSourceVideo(record.analysis, signal);
+      signal.throwIfAborted();
+      for (const group of groups) segments.push({ video, group });
+    }
+    if (!segments.length) throw new Error('BATCH_EXPORT_EMPTY');
+    const first = records.find((record) => !skippedAnalysisIds.includes(record.id))!;
+    // The merged video is named and placed after the first record that contributes segments.
+    const { output, profile } = await renderMergedVideo(window, taskId, segments, {
+      source: first.analysis.source_video?.path ?? first.source.path, label: '合并集锦', hardwareEncode,
+    }, signal);
     terminal = { type: 'batch-export-result', taskId, data: {
       outputPath: output, mediaUrl: registerMediaPath(output),
       width: profile.width, height: profile.height, skippedAnalysisIds,
@@ -176,9 +202,6 @@ async function executeBatchExport(window: BrowserWindow, taskId: string, request
     terminal = { type: 'error', taskId, code, message };
     await logLine(taskId, 'ERROR', `Batch export failed: ${message}`).catch(() => undefined);
   } finally {
-    if (temporaryDirectory) await rm(temporaryDirectory, { recursive: true, force: true }).catch(async (error) => {
-      await logLine(taskId, 'WARN', `Could not clean batch temporary files: ${String(error)}`).catch(() => undefined);
-    });
     if (signal.aborted && terminal.type === 'batch-export-result') {
       await rm(terminal.data.outputPath, { force: true }).catch(() => undefined);
       terminal = { type: 'error', taskId, code: 'EXPORT_CANCELLED', message: 'Batch export cancelled' };
@@ -190,7 +213,7 @@ async function executeBatchExport(window: BrowserWindow, taskId: string, request
   send(window, terminal);
 }
 
-export async function startBatchExport(window: BrowserWindow, rawRequest: unknown): Promise<string> {
+export async function startBatchExport(window: TaskEventSink, rawRequest: unknown): Promise<string> {
   const request = batchExportRequestSchema.parse(rawRequest);
   const taskId = randomUUID();
   // Reserve the task slot before asynchronous history/component reads.
