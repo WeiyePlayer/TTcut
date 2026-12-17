@@ -1,0 +1,62 @@
+{
+  "schema_version": 2,
+  "analysis_fps": 6.0,
+  "class_order": [
+    "serve",
+    "play",
+    "other"
+  ],
+  "checkpoint_sha256": "ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9",
+  "model_id": "mobilenetv4_conv_medium_v2_ep08_ema",
+  "decoder_id": "E5a_sm_moving_average0.50_vit_sc0.15_m1.15_cb0.70",
+  "algorithm": "balanced_viterbi_v1",
+  "clip_policy_id": "c3_v1",
+  "preprocessing": "ffmpeg_setpts_fps6_near_center4x3_bicubic_340x255_imagenet_v1",
+  "decoder": {
+    "serve_bias": 0.0,
+    "serve_multiplier": 1.15,
+    "temperature": 1.0,
+    "switch_cost": 0.15,
+    "transition_cost": [
+      [
+        0.0,
+        0.0,
+        0.25
+      ],
+      [
+        0.45,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.3,
+        0.0
+      ]
+    ],
+    "min_duration_sec": [
+      0.33,
+      0.5,
+      0.5
+    ],
+    "serve_context_bias": 0.7,
+    "context_lookback_sec": 2.5,
+    "context_play_prob": 0.55,
+    "context_play_dur_sec": 0.5,
+    "context_play_gap_sec": 0.33,
+    "context_min_serve_prob": 0.25,
+    "smooth_method": "moving_average",
+    "smooth_window_sec": 0.5,
+    "causal_smooth": false,
+    "post_lookback": null
+  },
+  "clip_policy": {
+    "id": "c3_v1",
+    "min_play_with_serve_seconds": 1.5,
+    "min_play_without_serve_seconds": 2.0,
+    "max_serve_lead_seconds": 2.5,
+    "fallback_lead_seconds": 0.6,
+    "post_roll_seconds": 0.2,
+    "merge_tolerance_seconds": 1e-06
+  }
+}

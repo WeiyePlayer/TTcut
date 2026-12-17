@@ -16,10 +16,11 @@ public struct SmallPhase: Codable, Equatable, Sendable {
   }
 }
 
-/// A rally kept by TTcut: clipped to the media and with at least two seconds of play.
-public struct SmallRally: Codable, Equatable, Sendable {
+/// A MobileNetV4 rally kept by C3: raw recognition boundaries plus C3 default clip boundaries.
+public struct FastRally: Codable, Equatable, Sendable {
   public var id: String
   public var index: Int
+  public var sourceRallyID: Int
   public var startTimeSeconds: Double
   public var endTimeSeconds: Double
   public var kind: String
@@ -28,17 +29,28 @@ public struct SmallRally: Codable, Equatable, Sendable {
   public var touchesVideoStart: Bool
   public var touchesVideoEnd: Bool
   public var phases: [SmallPhase]
+  public var defaultClipStartTimeSeconds: Double
+  public var defaultClipEndTimeSeconds: Double
   enum CodingKeys: String, CodingKey {
-    case id, index, kind, phases, startTimeSeconds = "start_time_seconds", endTimeSeconds = "end_time_seconds"
-    case hasServe = "has_serve", hasPlay = "has_play"
-    case touchesVideoStart = "touches_video_start", touchesVideoEnd = "touches_video_end"
+    case id, index, kind, phases
+    case sourceRallyID = "source_rally_id"
+    case startTimeSeconds = "start_time_seconds"
+    case endTimeSeconds = "end_time_seconds"
+    case hasServe = "has_serve"
+    case hasPlay = "has_play"
+    case touchesVideoStart = "touches_video_start"
+    case touchesVideoEnd = "touches_video_end"
+    case defaultClipStartTimeSeconds = "default_clip_start_time_seconds"
+    case defaultClipEndTimeSeconds = "default_clip_end_time_seconds"
   }
 }
 
-/// Reference pipeline rally before TTcut's filter (`rallies` of `recognize`).
+/// Raw rally assembled from Balanced Viterbi labels before C3 filtering.
 public struct RecognizedRally: Equatable, Sendable {
+  public var rallyID: Int
   public var startSec: Double
   public var endSec: Double
+  public var durationSec: Double
   public var phases: [SmallPhase]
   public var hasServe: Bool
   public var hasPlay: Bool
@@ -48,56 +60,84 @@ public struct RecognizedRally: Equatable, Sendable {
 }
 
 public struct RecognizedTimeline: Equatable, Sendable {
+  public var labels: [Int]
   public var segments: [SmallPhase]
   public var rallies: [RecognizedRally]
 }
 
-/// Swift port of worker/ttcut_worker/mobilenet_decoder.py (frozen v5 policy).
-/// Arithmetic order and round-half-to-even match the Python reference; the
-/// parity fixture comes from the source repository's own `recognize`.
+public struct C3Clip: Equatable, Sendable {
+  public var rallyID: Int
+  public var kind: String
+  public var startSec: Double
+  public var endSec: Double
+  public var playDurationSec: Double
+}
+
+/// Swift port of worker/ttcut_worker/mobilenet_decoder.py (Balanced Viterbi + C3).
 public struct MobileNetRallyDecoder: Sendable {
-  public static let policyFilename = "rally_decoder_v5_merged75v_ema_6fps.json"
-  public static let policySHA256 = "1296809b240496f31e4df6e7c1a12ae3dfc44a6330f48c5ab9471f828a92cf5f"
-  public static let checkpointSHA256 = "3ae84a103f1ba6a7e1662c465a17ab2899f4764d5b4380a189da82774f4f459a"
-  public static let modelID = "54429b3382cb9e85-6fps-merged75v-ema-refit-v5"
-  public static let algorithm = "huji_evidence_refinement_v1"
+  public static let policyFilename = "rally_decoder_v4_balanced_viterbi_ep08_6fps.json"
+  public static let policySHA256 = "76604e261f27eec042cfb1fd3f44dbee00d256a7adfff31b43877fc871562cd8"
+  public static let checkpointSHA256 = "ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9"
+  public static let modelID = "mobilenetv4_conv_medium_v2_ep08_ema"
+  public static let decoderID = "E5a_sm_moving_average0.50_vit_sc0.15_m1.15_cb0.70"
+  public static let algorithm = "balanced_viterbi_v1"
+  public static let clipPolicyID = "c3_v1"
   public static let analysisFPS = 6.0
-  public static let minPlaySeconds = 2.0
+  public static let inputWidth = 340
+  public static let inputHeight = 255
+  public static let minPlayWithServeSeconds = 1.5
+  public static let minPlayWithoutServeSeconds = 2.0
+  public static let maxServeLeadSeconds = 2.5
+  public static let fallbackLeadSeconds = 0.6
+  public static let postRollSeconds = 0.2
+  public static let mergeToleranceSeconds = 1e-6
+  public static let preprocessing = "ffmpeg_setpts_fps6_near_center4x3_bicubic_340x255_imagenet_v1"
+  public static let hdrPreprocessing = "ffmpeg_setpts_fps6_near_hable_center4x3_bicubic_340x255_imagenet_v1"
+
   static let classes = ["serve", "play", "other"]
-  static let windows = [0.2, 0.5, 1.0, 2.0, 4.0]
+  static let serveClass = 0
+  static let playClass = 1
+  static let otherClass = 2
 
   struct Policy: Decodable {
-    struct Calibration: Decodable {
-      var type: String
-      var windows_sec: [Double]
-      var mean: [Double]
-      var scale: [Double]
-      var coefficients: [[Double]]
-      var bias: [Double]
-    }
-    struct Decoder: Decodable {
-      var min_duration_sec: [Double]
+    struct DecoderConfig: Decodable {
+      var serve_bias: Double
+      var serve_multiplier: Double
+      var temperature: Double
       var switch_cost: Double
       var transition_cost: [[Double]]
+      var min_duration_sec: [Double]
+      var serve_context_bias: Double
+      var context_lookback_sec: Double
+      var context_play_prob: Double
+      var context_play_dur_sec: Double
+      var context_play_gap_sec: Double
+      var context_min_serve_prob: Double
+      var smooth_method: String
+      var smooth_window_sec: Double
+      var causal_smooth: Bool
+      var post_lookback: String?
     }
-    struct Refinement: Decodable {
-      var raw_activity_weight: Double
-      var evidence_threshold: Double
-      var evidence_window_sec: Double
-      var evidence_fraction: Double
-      var max_growth_sec: Double
-      var max_bridge_sec: Double
+    struct ClipPolicy: Decodable {
+      var id: String
+      var min_play_with_serve_seconds: Double
+      var min_play_without_serve_seconds: Double
+      var max_serve_lead_seconds: Double
+      var fallback_lead_seconds: Double
+      var post_roll_seconds: Double
+      var merge_tolerance_seconds: Double
     }
     var schema_version: Int
     var analysis_fps: Double
     var class_order: [String]
     var checkpoint_sha256: String
-    var algorithm: String
     var model_id: String
-    var raw_activity_weight: Double?
-    var calibration: Calibration
-    var decoder: Decoder
-    var refinement: Refinement
+    var decoder_id: String
+    var algorithm: String
+    var clip_policy_id: String
+    var preprocessing: String
+    var decoder: DecoderConfig
+    var clip_policy: ClipPolicy
   }
 
   let policy: Policy
@@ -115,15 +155,31 @@ public struct MobileNetRallyDecoder: Sendable {
       throw TTError("MODEL_RESOURCE_ERROR", "Bundled rally policy SHA-256 mismatch.")
     }
     guard let policy = try? JSONDecoder().decode(Policy.self, from: data),
-      policy.schema_version == 1, policy.class_order == Self.classes,
-      policy.analysis_fps == Self.analysisFPS, policy.checkpoint_sha256 == Self.checkpointSHA256,
-      policy.algorithm == Self.algorithm, policy.model_id == Self.modelID,
-      policy.calibration.type == "multiscale_logistic_v1", policy.calibration.windows_sec == Self.windows,
-      policy.calibration.mean.count == 51, policy.calibration.scale.count == 51,
-      policy.calibration.coefficients.count == 51, policy.calibration.coefficients.allSatisfy({ $0.count == 3 }),
-      policy.calibration.bias.count == 3, policy.decoder.min_duration_sec.count == 3,
-      policy.decoder.transition_cost.count == 3, policy.decoder.transition_cost.allSatisfy({ $0.count == 3 })
-    else { throw TTError("MODEL_RESOURCE_ERROR", "Bundled rally policy has an unsupported format.") }
+      policy.schema_version == 2,
+      policy.class_order == Self.classes,
+      policy.analysis_fps == Self.analysisFPS,
+      policy.checkpoint_sha256 == Self.checkpointSHA256,
+      policy.model_id == Self.modelID,
+      policy.decoder_id == Self.decoderID,
+      policy.algorithm == Self.algorithm,
+      policy.clip_policy_id == Self.clipPolicyID,
+      policy.decoder.smooth_method == "moving_average",
+      policy.decoder.causal_smooth == false,
+      policy.decoder.post_lookback == nil,
+      policy.decoder.min_duration_sec.count == 3,
+      policy.decoder.min_duration_sec.allSatisfy({ $0.isFinite && $0 >= 0 }),
+      policy.decoder.transition_cost.count == 3,
+      policy.decoder.transition_cost.allSatisfy({ row in row.count == 3 && row.allSatisfy({ $0.isFinite && $0 >= 0 }) }),
+      policy.clip_policy.id == Self.clipPolicyID,
+      policy.clip_policy.min_play_with_serve_seconds == Self.minPlayWithServeSeconds,
+      policy.clip_policy.min_play_without_serve_seconds == Self.minPlayWithoutServeSeconds,
+      policy.clip_policy.max_serve_lead_seconds == Self.maxServeLeadSeconds,
+      policy.clip_policy.fallback_lead_seconds == Self.fallbackLeadSeconds,
+      policy.clip_policy.post_roll_seconds == Self.postRollSeconds,
+      policy.clip_policy.merge_tolerance_seconds == Self.mergeToleranceSeconds
+    else {
+      throw TTError("MODEL_RESOURCE_ERROR", "Bundled rally policy has an unsupported format.")
+    }
     self.policy = policy
   }
 
@@ -160,7 +216,7 @@ public struct MobileNetRallyDecoder: Sendable {
     return pairwiseSum(values[base..<(base + half)]) + pairwiseSum(values[(base + half)..<(base + n)])
   }
 
-  /// Centered/trailing/leading window mean via prefix sums, like `mean_window`.
+  /// Centered/trailing/leading window mean via prefix sums, matching `mean_window`.
   static func meanWindow(_ values: [[Double]], left: Int, right: Int) -> [[Double]] {
     let n = values.count
     let width = values.first?.count ?? 0
@@ -176,69 +232,191 @@ public struct MobileNetRallyDecoder: Sendable {
     }
   }
 
-  static func meanWindow(_ values: [Double], left: Int, right: Int) -> [Double] {
-    meanWindow(values.map { [$0] }, left: left, right: right).map { $0[0] }
-  }
-
-  static func validate(_ p: [[Double]]) throws {
-    guard !p.isEmpty, p.allSatisfy({ row in
-      row.count == 3 && row.allSatisfy { $0.isFinite && $0 >= 0 && $0 <= 1 }
-        && abs(row[0] + row[1] + row[2] - 1) <= 1e-4 + 1e-5
-    }) else {
-      throw TTError("INFERENCE_ERROR", "Expected a nonempty N x 3 sequence of finite softmax scores")
-    }
-  }
-
-  // MARK: - Pipeline
-
-  func features(_ values: [[Double]], fps: Double) -> [[Double]] {
-    var blocks: [[[Double]]] = [values, values.map { $0.map { log(max($0, 1e-5)) } }]
-    for seconds in Self.windows {
-      let half = max(1, Self.pyRound(seconds * fps / 2))
-      let radius = max(1, Self.pyRound(seconds * fps))
-      blocks.append(Self.meanWindow(values, left: half, right: half))
-      blocks.append(Self.meanWindow(values, left: radius, right: 0))
-      blocks.append(Self.meanWindow(values, left: 0, right: radius))
-    }
-    // np.column_stack(...).astype(np.float32)
-    return (0..<values.count).map { i in blocks.flatMap { $0[i] }.map { Double(Float($0)) } }
-  }
-
-  func calibrate(_ values: [[Double]], fps: Double) -> [[Double]] {
-    let model = policy.calibration
-    return features(values, fps: fps).map { row in
-      let x = (0..<51).map { (row[$0] - model.mean[$0]) / model.scale[$0] }
-      var logits = (0..<3).map { c -> Double in
-        var sum = 0.0
-        for k in 0..<51 { sum += x[k] * model.coefficients[k][c] }
-        return sum + model.bias[c]
+  static func validateAndNormalize(_ scores: [[Double]]) throws -> [[Double]] {
+    if scores.isEmpty { return [] }
+    var out: [[Double]] = []
+    out.reserveCapacity(scores.count)
+    for row in scores {
+      guard row.count == 3, row.allSatisfy({ $0.isFinite && $0 >= -1e-6 && $0 <= 1.0 + 1e-6 }) else {
+        throw TTError("INFERENCE_ERROR", "Expected N x 3 finite probabilities in [0, 1]")
       }
-      let top = logits.max()!
-      logits = logits.map { exp($0 - top) }
-      let total = logits[0] + logits[1] + logits[2]
-      return logits.map { $0 / total }
+      let c0 = max(0.0, row[0])
+      let c1 = max(0.0, row[1])
+      let c2 = max(0.0, row[2])
+      let total = c0 + c1 + c2
+      guard total > 0.0, abs(total - 1.0) <= 1e-4 + 1e-5 else {
+        throw TTError("INFERENCE_ERROR", "Probability row does not sum to 1")
+      }
+      out.append([c0 / total, c1 / total, c2 / total])
+    }
+    return out
+  }
+
+  static func smoothProbabilities(_ probs: [[Double]], fps: Double, windowSec: Double, causal: Bool) -> [[Double]] {
+    let n = probs.count
+    if n <= 1 || windowSec <= 0.0 { return probs }
+    let winFrames = max(1, pyRound(windowSec * fps))
+    if winFrames <= 1 { return probs }
+    let smoothed: [[Double]]
+    if causal {
+      smoothed = meanWindow(probs, left: winFrames - 1, right: 0)
+    } else {
+      let halfLeft = winFrames / 2
+      let halfRight = winFrames - 1 - halfLeft
+      smoothed = meanWindow(probs, left: halfLeft, right: halfRight)
+    }
+    return smoothed.map { row in
+      let denom = max(row[0] + row[1] + row[2], 1e-12)
+      return [row[0] / denom, row[1] / denom, row[2] / denom]
     }
   }
 
-  func combineActivity(raw: [[Double]], calibrated: [[Double]], fps: Double, weight: Double) -> [[Double]] {
-    let radius = max(1, Self.pyRound(0.15 * fps))
-    let rawActive = Self.meanWindow(raw.map { $0[0] + $0[1] }, left: radius, right: radius)
-    return calibrated.indices.map { i in
-      let calibratedActive = calibrated[i][0] + calibrated[i][1]
-      let active = weight * rawActive[i] + (1 - weight) * calibratedActive
-      let denominator = max(calibratedActive, 1e-7)
-      return [active * (calibrated[i][0] / denominator), active * (calibrated[i][1] / denominator), 1 - active]
+  static func applyServeBias(_ probs: [[Double]], multiplier: Double) -> [[Double]] {
+    if probs.isEmpty || multiplier == 1.0 { return probs }
+    return probs.map { row in
+      let s = row[0] * multiplier
+      let p = row[1]
+      let o = row[2]
+      let total = s + p + o
+      return [s / total, p / total, o / total]
     }
   }
 
-  func decode(_ p: [[Double]], fps: Double) throws -> [Int] {
-    try Self.validate(p)
-    let config = policy.decoder
-    let dwell = config.min_duration_sec.map { max(1, Int((($0 * fps) - 1e-9).rounded(.up))) }
-    let n = p.count
+  static func findConfirmedPlayRuns(
+    _ probs: [[Double]],
+    fps: Double,
+    playConfirmProb: Double,
+    playConfirmDurationSec: Double,
+    allowGapSec: Double
+  ) -> [(Int, Int)] {
+    let n = probs.count
+    if n == 0 { return [] }
+    var rawRuns: [(Int, Int)] = []
+    var i = 0
+    while i < n {
+      if probs[i][playClass] >= playConfirmProb && probs[i][playClass] >= probs[i][otherClass] {
+        let start = i
+        i += 1
+        while i < n && probs[i][playClass] >= playConfirmProb && probs[i][playClass] >= probs[i][otherClass] {
+          i += 1
+        }
+        rawRuns.append((start, i))
+      } else {
+        i += 1
+      }
+    }
+    guard !rawRuns.isEmpty else { return [] }
+    let maxGapFrames = pyRound(allowGapSec * fps)
+    var merged: [(Int, Int)] = [rawRuns[0]]
+    for (start, end) in rawRuns.dropFirst() {
+      let (prevS, prevE) = merged[merged.count - 1]
+      let gap = start - prevE
+      if gap <= maxGapFrames {
+        var strongServe = false
+        if gap > 0 {
+          var maxServe = -Double.infinity
+          var sumServe = 0.0
+          var sumPlay = 0.0
+          for idx in prevE..<start {
+            let sv = probs[idx][serveClass]
+            if sv > maxServe { maxServe = sv }
+            sumServe += sv
+            sumPlay += probs[idx][playClass]
+          }
+          let meanServe = sumServe / Double(gap)
+          let meanPlay = sumPlay / Double(gap)
+          strongServe = maxServe >= 0.55 && meanServe > meanPlay
+        }
+        if !strongServe {
+          merged[merged.count - 1] = (prevS, end)
+          continue
+        }
+      }
+      merged.append((start, end))
+    }
+    let minFrames = max(1, Int((playConfirmDurationSec * fps - 1e-9).rounded(.up)))
+    return merged.filter { ($0.1 - $0.0) >= minFrames }
+  }
+
+  static func computeServeContextMask(
+    _ probs: [[Double]],
+    fps: Double,
+    lookbackSec: Double,
+    playProb: Double,
+    playDurSec: Double,
+    allowGapSec: Double,
+    minServeProb: Double
+  ) -> [Bool] {
+    let n = probs.count
+    var mask = [Bool](repeating: false, count: n)
+    if n == 0 || lookbackSec <= 0.0 { return mask }
+    let runs = findConfirmedPlayRuns(
+      probs,
+      fps: fps,
+      playConfirmProb: playProb,
+      playConfirmDurationSec: playDurSec,
+      allowGapSec: allowGapSec)
+    let lb = pyRound(lookbackSec * fps)
+    for (ridx, (ps, _)) in runs.enumerated() {
+      let prevEnd = ridx > 0 ? runs[ridx - 1].1 : 0
+      let lo = max(prevEnd, ps - lb)
+      if lo < ps {
+        for t in lo..<ps {
+          mask[t] = probs[t][serveClass] >= minServeProb && probs[t][serveClass] >= probs[t][playClass]
+        }
+      }
+    }
+    return mask
+  }
+
+  // MARK: - Viterbi & Assembly
+
+  public func decodeLabels(_ scores: [[Double]], fps: Double = analysisFPS) throws -> [Int] {
+    guard fps.isFinite, fps > 0 else {
+      throw TTError("INVALID_REQUEST", "fps must be finite and positive")
+    }
+    let raw = try Self.validateAndNormalize(scores)
+    if raw.isEmpty { return [] }
+    let cfg = policy.decoder
+    let smoothed = Self.smoothProbabilities(
+      raw, fps: fps, windowSec: cfg.smooth_window_sec, causal: cfg.causal_smooth)
+    let eff = Self.applyServeBias(smoothed, multiplier: cfg.serve_multiplier)
+    let n = smoothed.count
+
+    let denom = cfg.temperature * fps
+    var emission = [[Double]](repeating: [0.0, 0.0, 0.0], count: n)
+    for t in 0..<n {
+      for c in 0..<3 {
+        let clamped = min(1.0, max(1e-7, eff[t][c]))
+        emission[t][c] = log(clamped) / denom
+      }
+      if cfg.serve_bias != 0.0 {
+        emission[t][Self.serveClass] += cfg.serve_bias / fps
+      }
+    }
+
+    if cfg.serve_context_bias > 0.0 {
+      let ctxMask = Self.computeServeContextMask(
+        smoothed,
+        fps: fps,
+        lookbackSec: cfg.context_lookback_sec,
+        playProb: cfg.context_play_prob,
+        playDurSec: cfg.context_play_dur_sec,
+        allowGapSec: cfg.context_play_gap_sec,
+        minServeProb: cfg.context_min_serve_prob)
+      let bonus = cfg.serve_context_bias / fps
+      for t in 0..<n where ctxMask[t] {
+        emission[t][Self.serveClass] += bonus
+      }
+    }
+
+    let dwell = cfg.min_duration_sec.map { max(1, Int((($0 * fps) - 1e-9).rounded(.up))) }
+    var cost = cfg.transition_cost.map { $0.map { $0 + cfg.switch_cost } }
+    for c in 0..<3 { cost[c][c] = .infinity }
+
     var prefix = [[Double]](repeating: [0, 0, 0], count: n + 1)
     for i in 0..<n {
-      for c in 0..<3 { prefix[i + 1][c] = prefix[i][c] + log(max(p[i][c], 1e-7)) / fps }
+      for c in 0..<3 { prefix[i + 1][c] = prefix[i][c] + emission[i][c] }
     }
     var best = [[Double]](repeating: [-.infinity, -.infinity, -.infinity], count: n + 1)
     var previousClass = [[Int]](repeating: [-1, -1, -1], count: n + 1)
@@ -246,13 +424,13 @@ public struct MobileNetRallyDecoder: Sendable {
     var entryValue = [0.0, 0.0, 0.0]
     var entryTime = [0, 0, 0]
     var entryClass = [-1, -1, -1]
-    var cost = config.transition_cost.map { $0.map { $0 + config.switch_cost } }
-    for c in 0..<3 { cost[c][c] = .infinity }
+
     func argmax(_ values: [Double]) -> Int {
       var index = 0
       for i in 1..<values.count where values[i] > values[index] { index = i }
       return index
     }
+
     for end in 1...n {
       for state in 0..<3 {
         let start = end - dwell[state]
@@ -272,6 +450,7 @@ public struct MobileNetRallyDecoder: Sendable {
         previousClass[end][state] = entryClass[state]
       }
     }
+
     for state in 0..<3 {
       var start = max(1, n - dwell[state] + 1)
       while start < n {
@@ -285,12 +464,15 @@ public struct MobileNetRallyDecoder: Sendable {
         start += 1
       }
     }
+
     var labels = [Int](repeating: 0, count: n)
     var end = n
     var state = argmax(best[n])
     while end > 0 {
       let start = previousTime[end][state]
-      guard start < end, state >= 0 else { throw TTError("INFERENCE_ERROR", "Rally decoder backtrace failed") }
+      guard start < end, state >= 0 else {
+        throw TTError("INFERENCE_ERROR", "Rally decoder backtrace failed")
+      }
       for i in start..<end { labels[i] = state }
       state = previousClass[end][state]
       end = start
@@ -298,173 +480,198 @@ public struct MobileNetRallyDecoder: Sendable {
     return labels
   }
 
-  func decodeTimeline(_ probabilities: [[Double]], fps: Double) throws -> [Int] {
-    let stride = max(1, Self.pyRound(fps / policy.analysis_fps))
-    let pooled = Swift.stride(from: 0, to: probabilities.count, by: stride).map { start -> [Double] in
-      let rows = probabilities[start..<min(probabilities.count, start + stride)]
-      var sum = rows.first!
-      for row in rows.dropFirst() { for c in 0..<3 { sum[c] += row[c] } }
-      return sum.map { $0 / Double(rows.count) }
-    }
-    let decoded = try decode(pooled, fps: fps / Double(stride))
-    return Array(decoded.flatMap { Array(repeating: $0, count: stride) }.prefix(probabilities.count))
-  }
-
-  static func segments(_ labels: [Int], fps: Double, scores: [[Double]]) -> [SmallPhase] {
+  public static func segments(_ labels: [Int], fps: Double, scores: [[Double]]? = nil) -> [SmallPhase] {
     var result: [SmallPhase] = []
     var start = 0
     while start < labels.count {
       var end = start + 1
       while end < labels.count && labels[end] == labels[start] { end += 1 }
       let state = labels[start]
-      result.append(SmallPhase(
-        label: classes[state], startFrame: start + 1, endFrame: end,
-        startSec: Double(start) / fps, endSec: Double(end) / fps, durationSec: Double(end - start) / fps,
-        meanScore: pairwiseSum(scores[start..<end].map { $0[state] }[...]) / Double(end - start)))
-      start = end
-    }
-    return result
-  }
-
-  static func coreIntervals(_ labels: [Int]) -> [(Int, Int)] {
-    var result: [(Int, Int)] = []
-    var start = 0
-    while start < labels.count {
-      var end = start + 1
-      while end < labels.count && labels[end] == labels[start] { end += 1 }
-      if labels[start] != 2 {
-        if let last = result.last, last.1 == start, labels[start] == 1 {
-          result[result.count - 1] = (last.0, end)
-        } else {
-          result.append((start, end))
-        }
+      let meanScore: Double? = scores.map { all in
+        pairwiseSum(all[start..<end].map { $0[state] }[...]) / Double(end - start)
       }
+      result.append(SmallPhase(
+        label: classes[state],
+        startFrame: start + 1,
+        endFrame: end,
+        startSec: Double(start) / fps,
+        endSec: Double(end) / fps,
+        durationSec: Double(end - start) / fps,
+        meanScore: meanScore))
       start = end
     }
     return result
   }
 
-  func refine(_ labels: [Int], raw: [[Double]], calibrated: [[Double]], fps: Double) throws -> ([Int], [(Int, Int)]) {
-    let config = policy.refinement
-    try Self.validate(raw)
-    try Self.validate(calibrated)
-    var output = labels
-    let cores = Self.coreIntervals(labels)
-    guard !cores.isEmpty else { return (output, []) }
-    let weight = config.raw_activity_weight
-    let threshold = config.evidence_threshold
-    let active = raw.indices.map {
-      weight * (raw[$0][0] + raw[$0][1]) + (1 - weight) * (calibrated[$0][0] + calibrated[$0][1])
+  public static func assembleRallies(_ phases: [SmallPhase], durationSec: Double) -> [RecognizedRally] {
+    var result: [RecognizedRally] = []
+    var currentStart: Double?
+    var currentEnd = 0.0
+    var currentPhases: [SmallPhase] = []
+
+    func finish() {
+      guard let start = currentStart else { return }
+      let hasServe = currentPhases.contains { $0.label == "serve" }
+      let hasPlay = currentPhases.contains { $0.label == "play" }
+      let kind = hasServe && hasPlay ? "serve_and_play" : hasServe ? "serve_only" : "play_only"
+      result.append(RecognizedRally(
+        rallyID: result.count + 1,
+        startSec: start,
+        endSec: currentEnd,
+        durationSec: currentEnd - start,
+        phases: currentPhases,
+        hasServe: hasServe,
+        hasPlay: hasPlay,
+        kind: kind,
+        touchesVideoStart: start <= 1e-7,
+        touchesVideoEnd: currentEnd >= durationSec - 1e-7))
+      currentStart = nil
+      currentPhases = []
     }
-    let radius = max(0, Self.pyRound(config.evidence_window_sec * fps / 2))
-    let density = Self.meanWindow(active.map { $0 >= threshold ? 1.0 : 0.0 }, left: radius, right: radius)
-    let localRadius = max(0, Self.pyRound(0.1 * fps))
-    let localActive = Self.meanWindow(active, left: localRadius, right: localRadius)
-    let supported = active.indices.map { density[$0] >= config.evidence_fraction && localActive[$0] >= threshold }
-    var merged = [cores[0]]
-    for (start, end) in cores.dropFirst() {
-      let (previousStart, previousEnd) = merged[merged.count - 1]
-      let gap = start - previousEnd
-      let compatible = labels[previousEnd - 1] == 0 && labels[start] == 1
-      if gap > 0 && Double(gap) <= config.max_bridge_sec * fps + 1e-9 && compatible
-        && supported[previousEnd..<start].allSatisfy({ $0 })
-      {
-        let midpoint = (previousEnd + start) / 2
-        for i in previousEnd..<midpoint { output[i] = labels[previousEnd - 1] }
-        for i in midpoint..<start { output[i] = labels[start] }
-        merged[merged.count - 1] = (previousStart, end)
+
+    for phase in phases {
+      if phase.label == "other" {
+        finish()
+        continue
+      }
+      if currentStart != nil && (phase.label == "serve" || phase.startSec > currentEnd + 1e-7) {
+        finish()
+      }
+      if currentStart == nil {
+        currentStart = phase.startSec
+      }
+      currentEnd = phase.endSec
+      currentPhases.append(phase)
+    }
+    finish()
+    return result
+  }
+
+  /// Balanced Viterbi decoding + rally assembly for N x 3 softmax scores sampled at `fps`.
+  public func recognize(_ scores: [[Double]], fps: Double = analysisFPS) throws -> RecognizedTimeline {
+    let raw = try Self.validateAndNormalize(scores)
+    if raw.isEmpty {
+      return RecognizedTimeline(labels: [], segments: [], rallies: [])
+    }
+    let labels = try decodeLabels(raw, fps: fps)
+    let phases = Self.segments(labels, fps: fps, scores: raw)
+    let rallies = Self.assembleRallies(phases, durationSec: Double(labels.count) / fps)
+    return RecognizedTimeline(labels: labels, segments: phases, rallies: rallies)
+  }
+
+  /// C3 filtering and default clip intervals matching `reference/v4_student/c3_policy.py`.
+  public static func c3Clips(_ rawRallies: [RecognizedRally], duration: Double) -> [C3Clip] {
+    var clips: [C3Clip] = []
+    for rally in rawRallies {
+      let start = max(0.0, rally.startSec)
+      let end = min(duration, rally.endSec)
+      guard end > start else { continue }
+      let playPhases = rally.phases.filter { $0.label == "play" }
+      var playSeconds = 0.0
+      for phase in playPhases {
+        playSeconds += max(0.0, min(end, phase.endSec) - max(start, phase.startSec))
+      }
+      let clipStart: Double
+      switch rally.kind {
+      case "serve_only":
+        clipStart = max(start, end - maxServeLeadSeconds)
+      case "serve_and_play":
+        guard playSeconds + 1e-9 >= minPlayWithServeSeconds, let firstPlay = playPhases.first else { continue }
+        clipStart = max(start, firstPlay.startSec - maxServeLeadSeconds)
+      case "play_only":
+        guard playSeconds + 1e-9 >= minPlayWithoutServeSeconds else { continue }
+        clipStart = max(0.0, start - fallbackLeadSeconds)
+      default:
+        continue
+      }
+      clips.append(C3Clip(
+        rallyID: rally.rallyID,
+        kind: rally.kind,
+        startSec: clipStart,
+        endSec: min(duration, end + postRollSeconds),
+        playDurationSec: playSeconds))
+    }
+    return clips
+  }
+
+  /// Merge overlapping or touching export intervals within `tolerance` seconds.
+  public static func mergeIntervals(
+    _ intervals: [(Double, Double)],
+    tolerance: Double = mergeToleranceSeconds
+  ) -> [(Double, Double)] {
+    guard !intervals.isEmpty else { return [] }
+    let ordered = intervals.sorted { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1 < $1.1 }
+    var merged: [(Double, Double)] = [ordered[0]]
+    for (start, end) in ordered.dropFirst() {
+      let last = merged[merged.count - 1]
+      if start <= last.1 + tolerance {
+        merged[merged.count - 1] = (last.0, max(last.1, end))
       } else {
         merged.append((start, end))
       }
     }
-    let growth = Self.pyRound(config.max_growth_sec * fps)
-    var result: [(Int, Int)] = []
-    for (index, (start, end)) in merged.enumerated() {
-      var leftLimit = max(0, start - growth)
-      var rightLimit = min(labels.count, end + growth)
-      if index > 0 { leftLimit = max(leftLimit, (merged[index - 1].1 + start + 1) / 2) }
-      if index + 1 < merged.count { rightLimit = min(rightLimit, (end + merged[index + 1].0 + 1) / 2) }
-      var begin = start
-      var finish = end
-      while begin > leftLimit && supported[begin - 1] { begin -= 1 }
-      while finish < rightLimit && supported[finish] { finish += 1 }
-      for i in begin..<start { output[i] = labels[start] }
-      for i in end..<finish { output[i] = labels[end - 1] }
-      result.append((begin, finish))
-    }
-    return (output, result)
+    return merged
   }
 
-  static func assemble(_ intervals: [(Int, Int)], phases: [SmallPhase], fps: Double, length: Int) -> [RecognizedRally] {
-    intervals.map { start, end in
-      var local: [SmallPhase] = []
-      for phase in phases {
-        let left = max(start, phase.startFrame - 1)
-        let right = min(end, phase.endFrame)
-        if left >= right || phase.label == "other" { continue }
-        var item = phase
-        if left != phase.startFrame - 1 || right != phase.endFrame { item.meanScore = nil }
-        item.startFrame = left + 1
-        item.endFrame = right
-        item.startSec = Double(left) / fps
-        item.endSec = Double(right) / fps
-        item.durationSec = Double(right - left) / fps
-        local.append(item)
-      }
-      let hasServe = local.contains { $0.label == "serve" }
-      let hasPlay = local.contains { $0.label == "play" }
-      return RecognizedRally(
-        startSec: Double(start) / fps, endSec: Double(end) / fps, phases: local,
-        hasServe: hasServe, hasPlay: hasPlay,
-        kind: hasServe && hasPlay ? "serve_and_play" : hasServe ? "serve_only" : "play_only",
-        touchesVideoStart: start == 0, touchesVideoEnd: end == length)
-    }
-  }
-
-  /// `rally_detection.pipeline.recognize` for N x 3 softmax scores sampled at `fps`.
-  public func recognize(_ scores: [[Double]], fps: Double) throws -> RecognizedTimeline {
-    try Self.validate(scores)
-    let calibrated = calibrate(scores, fps: fps)
-    let probabilities = combineActivity(
-      raw: scores, calibrated: calibrated, fps: fps, weight: policy.raw_activity_weight ?? 0)
-    var labels = try decodeTimeline(probabilities, fps: fps)
-    let intervals: [(Int, Int)]
-    (labels, intervals) = try refine(labels, raw: scores, calibrated: calibrated, fps: fps)
-    let phases = Self.segments(labels, fps: fps, scores: probabilities)
-    return RecognizedTimeline(
-      segments: phases, rallies: Self.assemble(intervals, phases: phases, fps: fps, length: labels.count))
-  }
-
-  /// Clip to the media duration and keep rallies with at least two seconds of play.
-  public static func ttcutRallies(_ recognized: RecognizedTimeline, duration: Double) -> (segments: [SmallPhase], rallies: [SmallRally]) {
-    func clipped(_ values: [SmallPhase]) -> [SmallPhase] {
+  /// Clip raw segments to media duration and apply C3 filtering + default clip bounds.
+  public static func ttcutRallies(
+    _ recognized: RecognizedTimeline,
+    duration: Double
+  ) -> (segments: [SmallPhase], rallies: [FastRally]) {
+    func clipped(_ values: [SmallPhase], lower: Double = 0.0, upper: Double = duration) -> [SmallPhase] {
       values.compactMap { phase in
-        let end = min(phase.endSec, duration)
-        guard end > phase.startSec else { return nil }
-        if end == phase.endSec { return phase }
+        let start = max(lower, phase.startSec)
+        let end = min(upper, phase.endSec)
+        guard end > start else { return nil }
+        if start == phase.startSec && end == phase.endSec { return phase }
         var item = phase
+        item.startSec = start
         item.endSec = end
-        item.durationSec = end - phase.startSec
+        item.durationSec = end - start
         return item
       }
     }
-    var rallies: [SmallRally] = []
+
+    var rallies: [FastRally] = []
     for source in recognized.rallies {
-      let end = min(source.endSec, duration)
-      guard end > source.startSec else { continue }
-      let phases = clipped(source.phases)
-      var play = 0.0
-      for phase in phases where phase.label == "play" {
-        play += max(0, min(phase.endSec, end) - max(phase.startSec, source.startSec))
+      let start = max(0.0, source.startSec)
+      let end = min(duration, source.endSec)
+      guard end > start else { continue }
+      let playPhases = source.phases.filter { $0.label == "play" }
+      var playSeconds = 0.0
+      for phase in playPhases {
+        playSeconds += max(0.0, min(end, phase.endSec) - max(start, phase.startSec))
       }
-      guard play + 1e-9 >= minPlaySeconds else { continue }
+      let clipStart: Double
+      switch source.kind {
+      case "serve_only":
+        clipStart = max(start, end - maxServeLeadSeconds)
+      case "serve_and_play":
+        guard playSeconds + 1e-9 >= minPlayWithServeSeconds, let firstPlay = playPhases.first else { continue }
+        clipStart = max(start, firstPlay.startSec - maxServeLeadSeconds)
+      case "play_only":
+        guard playSeconds + 1e-9 >= minPlayWithoutServeSeconds else { continue }
+        clipStart = max(0.0, start - fallbackLeadSeconds)
+      default:
+        continue
+      }
+      let clipEnd = min(duration, end + postRollSeconds)
+      let phases = clipped(source.phases, lower: start, upper: end)
       let index = rallies.count + 1
-      rallies.append(SmallRally(
-        id: String(format: "rally_%03d", index), index: index,
-        startTimeSeconds: source.startSec, endTimeSeconds: end, kind: source.kind,
-        hasServe: source.hasServe, hasPlay: source.hasPlay,
-        touchesVideoStart: source.touchesVideoStart, touchesVideoEnd: source.touchesVideoEnd,
-        phases: phases))
+      rallies.append(FastRally(
+        id: String(format: "rally_%03d", index),
+        index: index,
+        sourceRallyID: source.rallyID,
+        startTimeSeconds: start,
+        endTimeSeconds: end,
+        kind: source.kind,
+        hasServe: source.hasServe,
+        hasPlay: source.hasPlay,
+        touchesVideoStart: source.touchesVideoStart,
+        touchesVideoEnd: source.touchesVideoEnd,
+        phases: phases,
+        defaultClipStartTimeSeconds: clipStart,
+        defaultClipEndTimeSeconds: clipEnd))
     }
     return (clipped(recognized.segments), rallies)
   }

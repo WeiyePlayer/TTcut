@@ -3,7 +3,7 @@ import { access, readFile, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { app } from 'electron';
-import { MOBILENET_SMALL, type ComponentStatus } from '../shared/contracts';
+import { MOBILENET_V4, type ComponentStatus } from '../shared/contracts';
 import { ProcessExecutionError, runProcess, type ProcessResult } from './processes';
 import { inspectMacComponents, macMediaComponents } from './macos/runtime';
 import { resolveInstallationLayout } from './installation-layout';
@@ -14,7 +14,7 @@ const PYTHON_VERSION = '3.12.13';
 const NUMPY_VERSION = '2.5.1';
 const OPENCV_VERSION = '4.13.0';
 const ONNXRUNTIME_VERSION = '1.24.3';
-export const MOBILENET_SMALL_POLICY_FILENAME = 'rally_decoder_v5_merged75v_ema_6fps.json';
+export const MOBILENET_V4_POLICY_FILENAME = MOBILENET_V4.policy_filename;
 
 export type AnalysisRuntimeDiagnostics = {
   pythonExecutable: string;
@@ -44,8 +44,8 @@ export type ComponentPaths = {
   blurballWeights: string;
   tracknetWeights: string | null;
   tableAnalyzeWeights: string;
-  mobilenetSmallWeights: string;
-  mobilenetSmallPolicy: string;
+  mobilenetV4Weights: string;
+  mobilenetV4Policy: string;
   ffmpeg: string | null;
   ffprobe: string | null;
   mediaEncoder: MediaEncoder | 'unavailable';
@@ -77,9 +77,9 @@ async function validateBundledModels(paths: ComponentPaths): Promise<void> {
   const expected = new Map([
     ['blurball_best.onnx', paths.blurballWeights],
     ['table_analyze.onnx', paths.tableAnalyzeWeights],
-    ['mobilenet_small.onnx', paths.mobilenetSmallWeights],
+    [MOBILENET_V4.onnx_filename, paths.mobilenetV4Weights],
   ]);
-  const expectedPolicies = new Map([[MOBILENET_SMALL_POLICY_FILENAME, paths.mobilenetSmallPolicy]]);
+  const expectedPolicies = new Map([[MOBILENET_V4_POLICY_FILENAME, paths.mobilenetV4Policy]]);
   if (manifest.schema_version !== 3 || manifest.opset !== 20 || manifest.models?.length !== expected.size
     || manifest.policies?.length !== expectedPolicies.size) {
     throw new Error('MODEL_MANIFEST_INVALID');
@@ -98,11 +98,11 @@ async function validateBundledModels(paths: ComponentPaths): Promise<void> {
   };
   await verify(manifest.models, expected);
   await verify(manifest.policies, expectedPolicies);
-  // The frozen rally policy is only valid for the exact student checkpoint it was fitted on.
-  const small = manifest.models.find((model) => model.filename === 'mobilenet_small.onnx');
+  // The frozen Balanced Viterbi + C3 policy is bound to the exact MobileNetV4 checkpoint.
+  const fastModel = manifest.models.find((model) => model.filename === MOBILENET_V4.onnx_filename);
   const policy = manifest.policies[0]!;
-  if (policy.sha256 !== MOBILENET_SMALL.config_sha256 || policy.bound_checkpoint_sha256 !== MOBILENET_SMALL.checkpoint_sha256
-    || small?.source_sha256 !== MOBILENET_SMALL.checkpoint_sha256) {
+  if (policy.sha256 !== MOBILENET_V4.config_sha256 || policy.bound_checkpoint_sha256 !== MOBILENET_V4.checkpoint_sha256
+    || fastModel?.source_sha256 !== MOBILENET_V4.checkpoint_sha256) {
     throw new Error('MODEL_MANIFEST_INVALID');
   }
 }
@@ -142,8 +142,8 @@ export async function resolveComponents(
     blurballWeights: process.env.TTCUT_BLURBALL_WEIGHTS || appResource('resources', 'models', 'blurball_best.onnx'),
     tracknetWeights,
     tableAnalyzeWeights: process.env.TTCUT_TABLE_ANALYZE_WEIGHTS || appResource('resources', 'models', 'table_analyze.onnx'),
-    mobilenetSmallWeights: process.env.TTCUT_MOBILENET_SMALL_WEIGHTS || appResource('resources', 'models', 'mobilenet_small.onnx'),
-    mobilenetSmallPolicy: process.env.TTCUT_MOBILENET_SMALL_POLICY || appResource('resources', 'models', MOBILENET_SMALL_POLICY_FILENAME),
+    mobilenetV4Weights: process.env.TTCUT_MOBILENET_V4_WEIGHTS || appResource('resources', 'models', MOBILENET_V4.onnx_filename),
+    mobilenetV4Policy: process.env.TTCUT_MOBILENET_V4_POLICY || appResource('resources', 'models', MOBILENET_V4_POLICY_FILENAME),
     ffmpeg: externalFfmpeg || windowsRuntime('ffmpeg', 'ffmpeg.exe'),
     ffprobe: externalFfprobe || windowsRuntime('ffmpeg', 'ffprobe.exe'),
     mediaEncoder: 'libx264',

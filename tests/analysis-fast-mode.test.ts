@@ -3,7 +3,8 @@ import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 import type { AppEvent } from '../src/shared/api';
-import workerResult from './fixtures/mobilenet-small-result-v4.json';
+import { MOBILENET_V4 } from '../src/shared/contracts';
+import workerResult from './fixtures/mobilenet-v4-result-v5.json';
 
 const state = vi.hoisted(() => ({
   spawn: vi.fn(), probe: vi.fn(), prepare: vi.fn(), log: vi.fn(), upsert: vi.fn(),
@@ -16,8 +17,9 @@ vi.mock('../src/main/probe', () => ({ probeVideo: state.probe }));
 vi.mock('../src/main/components', () => ({
   resolveUsableAnalysisComponents: vi.fn().mockResolvedValue({
     python: 'python', worker: 'worker', runtimeVariant: 'external', blurballWeights: 'blurball.onnx',
-    tableAnalyzeWeights: 'table.onnx', mobilenetSmallWeights: 'C:/models/mobilenet_small.onnx',
-    mobilenetSmallPolicy: 'C:/models/rally_decoder_v5_merged75v_ema_6fps.json',
+    tableAnalyzeWeights: 'table.onnx',
+    mobilenetV4Weights: `C:/models/${MOBILENET_V4.onnx_filename}`,
+    mobilenetV4Policy: `C:/models/${MOBILENET_V4.policy_filename}`,
   }),
   resolveUsableMediaComponents: vi.fn().mockResolvedValue({ ffmpeg: 'C:/bin/ffmpeg.exe', ffprobe: 'C:/bin/ffprobe.exe', mediaEncoder: 'libx264' }),
 }));
@@ -73,24 +75,28 @@ function capture() {
   return { events, window };
 }
 
-it('runs fast analysis without calibration through the bundled FFmpeg', async () => {
+it('runs MobileNetV4 fast analysis without calibration through the bundled FFmpeg', async () => {
   const { events, window } = capture();
   await startAnalysis(window, { videoPath: video.path, calibrationChoice: { method: 'none' }, device: 'auto',
     historyVisibility: 'visible', normalizeVariableFrameRate: false, analysisMode: 'fast' });
-  await vi.waitFor(() => expect(events.filter((event) => event.type !== "progress")).toEqual([expect.objectContaining({ type: "analysis-result" })]));
+  await vi.waitFor(() => expect(events.filter((event) => event.type !== 'progress')).toEqual([expect.objectContaining({ type: 'analysis-result' })]));
 
   expect(state.requests[0]).toMatchObject({
-    schema_version: 6, analysis_mode: 'fast', rally_recognition: { method: 'mobilenet_small' }, sampling_fps: 6,
-    video_metadata: { width: video.width, height: video.height, hdr: true },
+    schema_version: 7, analysis_mode: 'fast', rally_recognition: { method: 'mobilenet_v4' }, sampling_fps: 6,
+    video_metadata: {
+      width: video.width, height: video.height, hdr: true,
+      video_duration_seconds: video.video_duration_seconds,
+    },
   });
   expect(state.requests[0]).not.toHaveProperty('calibration_choice');
   expect(state.envs[0]).toMatchObject({
-    TTCUT_MOBILENET_SMALL_WEIGHTS: 'C:/models/mobilenet_small.onnx',
-    TTCUT_MOBILENET_SMALL_POLICY: 'C:/models/rally_decoder_v5_merged75v_ema_6fps.json',
+    TTCUT_MOBILENET_V4_WEIGHTS: `C:/models/${MOBILENET_V4.onnx_filename}`,
+    TTCUT_MOBILENET_V4_POLICY: `C:/models/${MOBILENET_V4.policy_filename}`,
     TTCUT_FFMPEG: 'C:/bin/ffmpeg.exe', TTCUT_FFPROBE: 'C:/bin/ffprobe.exe',
   });
   expect(state.envs[0]).not.toHaveProperty('TTCUT_TABLE_ANALYZE_WEIGHTS');
-  expect(state.upsert).toHaveBeenCalledWith(expect.objectContaining({ schema_version: 4 }), undefined, true);
+  expect(state.envs[0]).not.toHaveProperty('TTCUT_MOBILENET_SMALL_WEIGHTS');
+  expect(state.upsert).toHaveBeenCalledWith(expect.objectContaining({ schema_version: 5 }), undefined, true);
   const result = events.find((event) => event.type === 'analysis-result')!;
   expect(result).not.toHaveProperty('calibration');
 });

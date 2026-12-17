@@ -160,7 +160,7 @@ export function createCustomClipDraft(
   const minimumDuration = frameDuration(fps);
   const clips = orderedRallies(rallies).map((rally) => {
     const [boundedStart, boundedEnd] = clampRollToExclusions(
-      rallyLeadInStart(rally, preRollSeconds, recognitionMethod),
+      rallyLeadInStart(rally, preRollSeconds, recognitionMethod, videoDuration),
       rallyClipEnd(rally, rally.end_time_seconds, postRollSeconds, videoDuration, recognitionMethod),
       rally.start_time_seconds, rally.end_time_seconds, excluded,
     );

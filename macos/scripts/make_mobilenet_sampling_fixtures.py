@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Record the Python worker's fast-mode model inputs for macOS parity checks.
+"""Record the Python worker's MobileNetV4 fast-mode model inputs for macOS parity checks.
 
-Writes per-frame SHA-256 digests of the float32 CHW tensors produced by
+Writes per-frame SHA-256 digests of the float32 CHW (3, 255, 340) tensors produced by
 worker/ttcut_worker/mobilenet_sampling.py. ``--synthetic`` writes the small
 committed fixture; video digests stay local because the videos are not in Git:
 
@@ -30,7 +30,7 @@ SYNTHETIC = ROOT / "macos/Tests/Media/Fixtures/mobilenet-preprocessing.json"
 
 
 def synthetic_frame() -> np.ndarray:
-    y, x = np.mgrid[0:360, 0:640]
+    y, x = np.mgrid[0:mobilenet_sampling.INPUT_HEIGHT, 0:mobilenet_sampling.INPUT_WIDTH]
     channels = [(x * 7 + y * 3) % 256, (x * 2 + y * 11 + 40) % 256, ((x ^ y) * 5) % 256]
     return np.stack(channels, axis=2).astype(np.uint8)
 
@@ -42,7 +42,10 @@ def digest(tensor: np.ndarray) -> str:
 def probe(video: Path) -> dict:
     ffprobe = str(Path(os.environ["TTCUT_FFMPEG"]).with_name("ffprobe"))
     data = json.loads(subprocess.check_output([
-        ffprobe, "-v", "error", "-select_streams", "v:0", "-show_streams", "-of", "json", str(video)]))
+        ffprobe, "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=width,height,avg_frame_rate,duration,color_transfer:stream_side_data=rotation:format=duration",
+        "-of", "json", str(video),
+    ]))
     stream = data["streams"][0]
     rotation = 0
     for item in stream.get("side_data_list", []):
@@ -51,9 +54,16 @@ def probe(video: Path) -> dict:
     width, height = int(stream["width"]), int(stream["height"])
     display = (height, width) if rotation in (90, 270) else (width, height)
     num, den = map(int, stream["avg_frame_rate"].split("/"))
+    stream_dur = stream.get("duration")
+    fmt_dur = data.get("format", {}).get("duration")
+    duration = float(stream_dur or fmt_dur or 0.0)
     return {
-        "rotation": rotation, "hdr": stream.get("color_transfer") in ("smpte2084", "arib-std-b67"),
-        "fps": num / den if den else 30.0, "width": display[0], "height": display[1],
+        "rotation": rotation,
+        "hdr": stream.get("color_transfer") in ("smpte2084", "arib-std-b67"),
+        "fps": num / den if den else 30.0,
+        "width": display[0],
+        "height": display[1],
+        "duration": duration,
     }
 
 
@@ -65,10 +75,11 @@ def main() -> int:
     args = parser.parse_args()
     if args.synthetic:
         frame = synthetic_frame()
-        width = mobilenet_sampling.target_width(640, 360)
-        tensor = mobilenet_sampling.preprocess(frame, width)
+        tensor = mobilenet_sampling.preprocess(frame)
         SYNTHETIC.write_text(json.dumps({
-            "width": 640, "height": 360, "model_width": width, "sha256": digest(tensor),
+            "width": mobilenet_sampling.INPUT_WIDTH,
+            "height": mobilenet_sampling.INPUT_HEIGHT,
+            "sha256": digest(tensor),
             "samples": [[int(i), float(tensor.reshape(-1)[i])] for i in (0, 1, 777, 99_999, tensor.size - 1)],
         }, indent=2) + "\n", encoding="utf-8")
         print(SYNTHETIC)
@@ -78,9 +89,7 @@ def main() -> int:
             info = probe(video)
             frames = [digest(frame) for frame in mobilenet_sampling.sampled_frames(
                 video, info["width"], info["height"], info["hdr"])]
-            cases.append({"path": str(video.resolve()), **info,
-                          "model_width": mobilenet_sampling.target_width(info["width"], info["height"]),
-                          "frames": frames})
+            cases.append({"path": str(video.resolve()), **info, "frames": frames})
             print(f"{video.name}: {len(frames)} frames, rotation {info['rotation']}, hdr {info['hdr']}")
         args.output.write_text(json.dumps({"cases": cases}) + "\n", encoding="utf-8")
     return 0

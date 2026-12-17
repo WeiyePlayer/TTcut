@@ -1,6 +1,7 @@
 import {
   DURATION_HIGHLIGHT_SECONDS,
   hasBounceCounts,
+  isFastRecognitionMethod,
   rallyRecognitionMethod,
   type AnalysisResultV1,
   type CutGroup,
@@ -9,7 +10,7 @@ import {
   type RallyRecognitionMethod,
   usesDurationHighlights,
 } from '../shared/contracts';
-import { isSmallRally, smallClipEnd, smallClipStart } from './small-rally-policy';
+import { C3_MERGE_TOLERANCE_SECONDS, fastClipEnd, fastClipStart, isSmallRally } from './small-rally-policy';
 
 const EPSILON = 1e-9;
 export const FINAL_RALLY_TAIL_SECONDS = 1;
@@ -44,8 +45,13 @@ export function finalRallyTailSeconds(method: RallyRecognitionMethod): number {
 }
 
 /** Fast results ignore the configured rolls: their own serve-aware policy applies. */
-export function rallyLeadInStart(rally: Rally, preRollSeconds: number, method: RallyRecognitionMethod): number {
-  if (method === 'mobilenet_small' && isSmallRally(rally)) return smallClipStart(rally);
+export function rallyLeadInStart(
+  rally: Rally,
+  preRollSeconds: number,
+  method: RallyRecognitionMethod,
+  videoDuration?: number,
+): number {
+  if (isFastRecognitionMethod(method) && isSmallRally(rally)) return fastClipStart(rally, method, videoDuration);
   const boundary = method === 'continuous_visibility' && 'lead_in_start_time_seconds' in rally
     ? rally.lead_in_start_time_seconds ?? 0 : 0;
   return Math.max(0, rally.start_time_seconds - preRollSeconds, Math.min(rally.start_time_seconds, boundary));
@@ -58,14 +64,16 @@ export function rallyClipEnd(
   videoDuration: number,
   method: RallyRecognitionMethod,
 ): number {
-  if (method === 'mobilenet_small' && isSmallRally(rally)) return smallClipEnd({ ...rally, end_time_seconds: groupEnd }, videoDuration);
+  if (isFastRecognitionMethod(method) && isSmallRally(rally)) {
+    return fastClipEnd(rally, groupEnd, videoDuration, method);
+  }
   // Only bounce recognition needs the fixed tail; always apply the configured roll.
   return Math.min(videoDuration, groupEnd + finalRallyTailSeconds(method) + postRollSeconds);
 }
 
 /** Raw gaps below this are joined before rolls; fast rallies only join when their clips touch. */
 function rawMergeGapSeconds(method: RallyRecognitionMethod): number {
-  if (method === 'mobilenet_small') return 0;
+  if (isFastRecognitionMethod(method)) return 0;
   return method === 'hybrid_motion_bounce' ? 3 : 5 - EPSILON;
 }
 
@@ -154,21 +162,30 @@ export function buildCutGroups(
     }
   }
 
-  const expanded: CutGroup[] = [];
+  const expandedCandidates: CutGroup[] = [];
   for (const group of raw) {
     const firstRally = ordered.find((rally) => rally.id === group.rallyIds[0])!;
     const lastRally = ordered.find((rally) => rally.id === group.rallyIds.at(-1))!;
-    const rollStart = rallyLeadInStart(firstRally, preRollSeconds, recognitionMethod);
+    const rollStart = rallyLeadInStart(firstRally, preRollSeconds, recognitionMethod, videoDuration);
     const rollEnd = rallyClipEnd(lastRally, group.rawEnd, postRollSeconds, videoDuration, recognitionMethod);
     const [start, end] = clampRollToExclusions(rollStart, rollEnd, group.rawStart, group.rawEnd, excludedFragments);
     if (end <= start) continue;
+    expandedCandidates.push({ ...group, start, end });
+  }
+  if (recognitionMethod === 'mobilenet_v4') {
+    expandedCandidates.sort((left, right) => left.start - right.start || left.end - right.end);
+  }
+  const mergeTolerance = recognitionMethod === 'mobilenet_v4' ? C3_MERGE_TOLERANCE_SECONDS : EPSILON;
+  const expanded: CutGroup[] = [];
+  for (const group of expandedCandidates) {
     const previous = expanded.at(-1);
-    if (previous && start <= previous.end + EPSILON && !excludedBetween(previous.rawEnd, group.rawStart)) {
+    if (previous && group.start <= previous.end + mergeTolerance && !excludedBetween(previous.rawEnd, group.rawStart)) {
+      previous.rawStart = Math.min(previous.rawStart, group.rawStart);
       previous.rawEnd = Math.max(previous.rawEnd, group.rawEnd);
-      previous.end = Math.max(previous.end, end);
+      previous.end = Math.max(previous.end, group.end);
       previous.rallyIds.push(...group.rallyIds);
     } else {
-      expanded.push({ ...group, start, end });
+      expanded.push({ ...group });
     }
   }
   return expanded;

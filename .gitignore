@@ -17,7 +17,7 @@ __pycache__/
 .baseline/
 .runtime/
 resources/models/*
-!resources/models/rally_decoder_v5_merged75v_ema_6fps.json
+!resources/models/rally_decoder_v4_balanced_viterbi_ep08_6fps.json
 .tasks/
 /.scratch/
 *.partial.mp4

@@ -13,9 +13,10 @@ vi.mock('../src/main/processes', async (original) => ({
 }));
 import { inspectComponentPaths, type ComponentPaths } from '../src/main/components';
 import { ProcessExecutionError } from '../src/main/processes';
-import { MOBILENET_SMALL } from '../src/shared/contracts';
+import { MOBILENET_V4 } from '../src/shared/contracts';
 
-const POLICY = 'rally_decoder_v5_merged75v_ema_6fps.json';
+const POLICY = MOBILENET_V4.policy_filename;
+const FAST_ONNX = MOBILENET_V4.onnx_filename;
 
 let paths: ComponentPaths;
 beforeEach(async () => {
@@ -23,9 +24,9 @@ beforeEach(async () => {
   const modelRoot = path.join(mock.root, 'resources', 'models');
   await mkdir(modelRoot, { recursive: true });
   const bytes = Buffer.from('test model');
-  const models = ['blurball_best.onnx', 'table_analyze.onnx', 'mobilenet_small.onnx'].map((filename) => ({
+  const models = ['blurball_best.onnx', 'table_analyze.onnx', FAST_ONNX].map((filename) => ({
     filename, size_bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
-    ...(filename === 'mobilenet_small.onnx' ? { source_sha256: MOBILENET_SMALL.checkpoint_sha256 } : {}),
+    ...(filename === FAST_ONNX ? { source_sha256: MOBILENET_V4.checkpoint_sha256 } : {}),
   }));
   for (const { filename } of models) await writeFile(path.join(modelRoot, filename), bytes);
   const policySource = path.resolve('resources', 'models', POLICY);
@@ -35,15 +36,15 @@ beforeEach(async () => {
     schema_version: 3, opset: 20, models,
     policies: [{
       filename: POLICY, size_bytes: policy.length, sha256: createHash('sha256').update(policy).digest('hex'),
-      bound_checkpoint_sha256: MOBILENET_SMALL.checkpoint_sha256,
+      bound_checkpoint_sha256: MOBILENET_V4.checkpoint_sha256,
     }],
   }));
   paths = {
     python: path.join(mock.root, 'python.exe'), runtimeVariant: 'bundled', worker: path.join(mock.root, 'worker'),
     blurballWeights: path.join(modelRoot, 'blurball_best.onnx'), tracknetWeights: null,
     tableAnalyzeWeights: path.join(modelRoot, 'table_analyze.onnx'),
-    mobilenetSmallWeights: path.join(modelRoot, 'mobilenet_small.onnx'),
-    mobilenetSmallPolicy: path.join(modelRoot, POLICY),
+    mobilenetV4Weights: path.join(modelRoot, FAST_ONNX),
+    mobilenetV4Policy: path.join(modelRoot, POLICY),
     ffmpeg: 'ffmpeg.exe', ffprobe: 'ffprobe.exe', mediaEncoder: 'libx264',
   };
   mock.log.mockReset().mockResolvedValue(undefined);

@@ -1,0 +1,202 @@
+{
+  "schema_version": 5,
+  "video": {
+    "path": "C:/video/match.mp4",
+    "duration_seconds": 39.38333333333333,
+    "video_duration_seconds": 39.333333333333336,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30.0,
+    "variable_frame_rate": false,
+    "video_codec": "h264",
+    "audio_codec": "aac",
+    "container": "mp4",
+    "frame_count": 1180
+  },
+  "rallies": [
+    {
+      "id": "rally_001",
+      "index": 1,
+      "source_rally_id": 1,
+      "start_time_seconds": 0.0,
+      "end_time_seconds": 16.5,
+      "kind": "serve_and_play",
+      "has_serve": true,
+      "has_play": true,
+      "touches_video_start": true,
+      "touches_video_end": false,
+      "phases": [
+        {
+          "label": "serve",
+          "start_frame": 1,
+          "end_frame": 27,
+          "start_sec": 0.0,
+          "end_sec": 4.5,
+          "duration_sec": 4.5,
+          "mean_score": 0.37925097813884245
+        },
+        {
+          "label": "play",
+          "start_frame": 28,
+          "end_frame": 99,
+          "start_sec": 4.5,
+          "end_sec": 16.5,
+          "duration_sec": 12.0,
+          "mean_score": 0.5257705394927173
+        }
+      ],
+      "default_clip_start_time_seconds": 2.0,
+      "default_clip_end_time_seconds": 16.7
+    },
+    {
+      "id": "rally_002",
+      "index": 2,
+      "source_rally_id": 2,
+      "start_time_seconds": 23.5,
+      "end_time_seconds": 26.166666666666668,
+      "kind": "serve_only",
+      "has_serve": true,
+      "has_play": false,
+      "touches_video_start": false,
+      "touches_video_end": false,
+      "phases": [
+        {
+          "label": "serve",
+          "start_frame": 142,
+          "end_frame": 157,
+          "start_sec": 23.5,
+          "end_sec": 26.166666666666668,
+          "duration_sec": 2.6666666666666665,
+          "mean_score": 0.4563422450538099
+        }
+      ],
+      "default_clip_start_time_seconds": 23.666666666666668,
+      "default_clip_end_time_seconds": 26.366666666666667
+    },
+    {
+      "id": "rally_003",
+      "index": 3,
+      "source_rally_id": 3,
+      "start_time_seconds": 34.0,
+      "end_time_seconds": 37.166666666666664,
+      "kind": "play_only",
+      "has_serve": false,
+      "has_play": true,
+      "touches_video_start": false,
+      "touches_video_end": false,
+      "phases": [
+        {
+          "label": "play",
+          "start_frame": 205,
+          "end_frame": 223,
+          "start_sec": 34.0,
+          "end_sec": 37.166666666666664,
+          "duration_sec": 3.1666666666666665,
+          "mean_score": 0.6343623827685267
+        }
+      ],
+      "default_clip_start_time_seconds": 33.4,
+      "default_clip_end_time_seconds": 37.36666666666667
+    }
+  ],
+  "segments": [
+    {
+      "label": "serve",
+      "start_frame": 1,
+      "end_frame": 27,
+      "start_sec": 0.0,
+      "end_sec": 4.5,
+      "duration_sec": 4.5,
+      "mean_score": 0.37925097813884245
+    },
+    {
+      "label": "play",
+      "start_frame": 28,
+      "end_frame": 99,
+      "start_sec": 4.5,
+      "end_sec": 16.5,
+      "duration_sec": 12.0,
+      "mean_score": 0.5257705394927173
+    },
+    {
+      "label": "other",
+      "start_frame": 100,
+      "end_frame": 141,
+      "start_sec": 16.5,
+      "end_sec": 23.5,
+      "duration_sec": 7.0,
+      "mean_score": 0.7457741294894485
+    },
+    {
+      "label": "serve",
+      "start_frame": 142,
+      "end_frame": 157,
+      "start_sec": 23.5,
+      "end_sec": 26.166666666666668,
+      "duration_sec": 2.6666666666666665,
+      "mean_score": 0.4563422450538099
+    },
+    {
+      "label": "other",
+      "start_frame": 158,
+      "end_frame": 204,
+      "start_sec": 26.166666666666668,
+      "end_sec": 34.0,
+      "duration_sec": 7.833333333333333,
+      "mean_score": 0.7814618304231505
+    },
+    {
+      "label": "play",
+      "start_frame": 205,
+      "end_frame": 223,
+      "start_sec": 34.0,
+      "end_sec": 37.166666666666664,
+      "duration_sec": 3.1666666666666665,
+      "mean_score": 0.6343623827685267
+    },
+    {
+      "label": "other",
+      "start_frame": 224,
+      "end_frame": 236,
+      "start_sec": 37.166666666666664,
+      "end_sec": 39.333333333333336,
+      "duration_sec": 2.1666666666666665,
+      "mean_score": 0.6632848967192371
+    }
+  ],
+  "rally_recognition": {
+    "method": "mobilenet_v4",
+    "version": 1,
+    "model_id": "mobilenetv4_conv_medium_v2_ep08_ema",
+    "decoder_id": "E5a_sm_moving_average0.50_vit_sc0.15_m1.15_cb0.70",
+    "algorithm": "balanced_viterbi_v1",
+    "analysis_fps": 6,
+    "clip_policy": {
+      "id": "c3_v1",
+      "min_play_with_serve_seconds": 1.5,
+      "min_play_without_serve_seconds": 2.0,
+      "max_serve_lead_seconds": 2.5,
+      "fallback_lead_seconds": 0.6,
+      "post_roll_seconds": 0.2,
+      "merge_tolerance_seconds": 1e-06
+    }
+  },
+  "fast_model": {
+    "model_id": "mobilenetv4_conv_medium_v2_ep08_ema",
+    "checkpoint_sha256": "ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9",
+    "config_sha256": "76604e261f27eec042cfb1fd3f44dbee00d256a7adfff31b43877fc871562cd8",
+    "decoder_id": "E5a_sm_moving_average0.50_vit_sc0.15_m1.15_cb0.70",
+    "preprocessing": "ffmpeg_setpts_fps6_near_center4x3_bicubic_340x255_imagenet_v1",
+    "engine": "onnx",
+    "provider": "cpu",
+    "model_filename": "mobilenetv4_v2_ep08_fp32.onnx",
+    "model_sha256": "3af6b91888a7715e3a73b41c5749cdbcb0865daccf3467fc88c1d6f603b74005",
+    "runtime_version": "1.24.3",
+    "batch_size": 16,
+    "precision": "float32",
+    "sampling_fps": 6,
+    "sampling_frame_count": 236,
+    "input_width": 340,
+    "input_height": 255
+  }
+}

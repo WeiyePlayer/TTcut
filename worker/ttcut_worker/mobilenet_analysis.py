@@ -1,4 +1,4 @@
-"""Calibration-free fast analysis: 6 Hz MobileNetSmall scores and the v5 decoder."""
+"""Calibration-free fast analysis: 6 Hz MobileNetV4 + Balanced Viterbi + C3."""
 from __future__ import annotations
 
 import os
@@ -12,15 +12,22 @@ from .errors import ModelResourceError, VideoError
 from .mobilenet_decoder import (
     ALGORITHM,
     CHECKPOINT_SHA256,
-    MIN_PLAY_SECONDS,
+    CLIP_POLICY_ID,
+    DECODER_ID,
+    FALLBACK_LEAD_SECONDS,
+    MAX_SERVE_LEAD_SECONDS,
+    MERGE_TOLERANCE_SECONDS,
+    MIN_PLAY_WITH_SERVE_SECONDS,
+    MIN_PLAY_WITHOUT_SERVE_SECONDS,
     MODEL_ID,
     POLICY_SHA256,
+    POST_ROLL_SECONDS,
     load_policy,
     recognize,
     ttcut_rallies,
 )
-from .mobilenet_onnx import INPUT_HEIGHT, load_mobilenet_small
-from .mobilenet_sampling import PREPROCESSING, SAMPLING_FPS, sampled_frames, target_width
+from .mobilenet_onnx import INPUT_HEIGHT, INPUT_WIDTH, load_mobilenet_v4
+from .mobilenet_sampling import SAMPLING_FPS, center_4x3_crop_box, preprocessing_id, sampled_frames
 from .video import validate_video_path
 
 Progress = Callable[[str, int, int], None]
@@ -39,26 +46,31 @@ def _file_identity(path: Path) -> tuple[int, int]:
     return value.st_size, value.st_mtime_ns
 
 
-def analyze_mobilenet_small(request: dict, progress: Progress) -> dict:
+def analyze_mobilenet_v4(request: dict, progress: Progress) -> dict:
     metadata = request["video_metadata"]
     video = validate_video_path(request["video_path"])
     identity = _file_identity(video)
-    weights = _environment_path("TTCUT_MOBILENET_SMALL_WEIGHTS")
-    policy = load_policy(_environment_path("TTCUT_MOBILENET_SMALL_POLICY"))
+    weights = _environment_path("TTCUT_MOBILENET_V4_WEIGHTS")
+    policy = load_policy(_environment_path("TTCUT_MOBILENET_V4_POLICY"))
     width, height = metadata["width"], metadata["height"]
-    input_width = target_width(width, height)
+    hdr = bool(metadata.get("hdr", False))
+    center_4x3_crop_box(width, height)
 
     progress("load_model", 0, 1)
-    model = load_mobilenet_small(weights, request["device"], input_width)
+    model = load_mobilenet_v4(weights, request["device"])
     progress("load_model", 1, 1)
 
     duration = float(metadata["duration_seconds"])
-    total = max(1, round(duration * SAMPLING_FPS))
+    raw_video_duration = metadata.get("video_duration_seconds")
+    video_duration = float(raw_video_duration) if raw_video_duration is not None else None
+    stream_duration = min(video_duration, duration) if video_duration is not None and video_duration > 0 else duration
+
+    total = max(1, round(stream_duration * SAMPLING_FPS))
     chunks: list[np.ndarray] = []
     pending: list[np.ndarray] = []
     count = 0
     last_report = 0.0
-    frames = sampled_frames(video, width, height, bool(metadata.get("hdr", False)))
+    frames = sampled_frames(video, width, height, hdr)
     try:
         for frame in frames:
             pending.append(frame)
@@ -82,16 +94,18 @@ def analyze_mobilenet_small(request: dict, progress: Progress) -> dict:
         raise VideoError("The source video changed during analysis.")
 
     progress("postprocess", 0, 1)
-    # Reference scores are float32 Torch softmax values promoted to float64.
+    # Reference scores are float32 softmax values promoted to float64 for decoding.
     raw = np.concatenate(chunks).astype(np.float64)
     recognized = recognize(raw, float(SAMPLING_FPS), policy)
-    segments, rallies = ttcut_rallies(recognized, duration)
+    segments, rallies = ttcut_rallies(recognized, stream_duration)
     progress("postprocess", 1, 1)
-    small_model = {
+
+    fast_model = {
+        "model_id": MODEL_ID,
         "checkpoint_sha256": CHECKPOINT_SHA256,
         "config_sha256": POLICY_SHA256,
-        "decoder_id": MODEL_ID,
-        "preprocessing": PREPROCESSING,
+        "decoder_id": DECODER_ID,
+        "preprocessing": preprocessing_id(hdr),
         "engine": "onnx",
         "provider": model.provider,
         "model_filename": weights.name,
@@ -99,32 +113,50 @@ def analyze_mobilenet_small(request: dict, progress: Progress) -> dict:
         "runtime_version": model.runtime_version,
         "batch_size": model.batch_size,
         "precision": "float32",
-        "sampling_fps": float(SAMPLING_FPS),
+        "sampling_fps": SAMPLING_FPS,
         "sampling_frame_count": count,
-        "input_width": input_width,
+        "input_width": INPUT_WIDTH,
         "input_height": INPUT_HEIGHT,
     }
     if model.fallback_reason:
-        small_model["fallback_reason"] = model.fallback_reason[:2000]
+        fast_model["fallback_reason"] = model.fallback_reason[:2000]
+
+    video_payload = {
+        "path": str(video),
+        "duration_seconds": duration,
+        "width": width,
+        "height": height,
+        "fps": float(metadata["fps"]),
+        "variable_frame_rate": bool(metadata["variable_frame_rate"]),
+        "video_codec": "unknown",
+        "audio_codec": None,
+        "container": video.suffix.lower().lstrip("."),
+        "frame_count": metadata["frame_count"],
+    }
+    if video_duration is not None:
+        video_payload["video_duration_seconds"] = video_duration
+
     return {
-        "schema_version": 4,
-        "video": {
-            "path": str(video),
-            "duration_seconds": duration,
-            "width": width,
-            "height": height,
-            "fps": float(metadata["fps"]),
-            "variable_frame_rate": bool(metadata["variable_frame_rate"]),
-            "video_codec": "unknown",
-            "audio_codec": None,
-            "container": video.suffix.lower().lstrip("."),
-            "frame_count": metadata["frame_count"],
-        },
+        "schema_version": 5,
+        "video": video_payload,
         "rallies": rallies,
         "segments": segments,
         "rally_recognition": {
-            "method": "mobilenet_small", "version": 5, "model_id": MODEL_ID,
-            "algorithm": ALGORITHM, "analysis_fps": SAMPLING_FPS, "min_play_seconds": int(MIN_PLAY_SECONDS),
+            "method": "mobilenet_v4",
+            "version": 1,
+            "model_id": MODEL_ID,
+            "decoder_id": DECODER_ID,
+            "algorithm": ALGORITHM,
+            "analysis_fps": SAMPLING_FPS,
+            "clip_policy": {
+                "id": CLIP_POLICY_ID,
+                "min_play_with_serve_seconds": MIN_PLAY_WITH_SERVE_SECONDS,
+                "min_play_without_serve_seconds": MIN_PLAY_WITHOUT_SERVE_SECONDS,
+                "max_serve_lead_seconds": MAX_SERVE_LEAD_SECONDS,
+                "fallback_lead_seconds": FALLBACK_LEAD_SECONDS,
+                "post_roll_seconds": POST_ROLL_SECONDS,
+                "merge_tolerance_seconds": MERGE_TOLERANCE_SECONDS,
+            },
         },
-        "small_model": small_model,
+        "fast_model": fast_model,
     }

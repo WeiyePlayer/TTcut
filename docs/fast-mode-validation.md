@@ -1,114 +1,118 @@
-# 快速模式验证记录
+# 快速模式验证记录（MobileNetV4-Conv-Medium V2 ep08 EMA + Balanced Viterbi + C3）
 
-快速模式使用冻结的 MobileNetV3-Small 学生模型（`student_last.pt`，SHA-256
-`3ae84a10…`）和 v5 6 fps 解码策略（`rally_decoder_v5_merged75v_ema_6fps.json`，
-SHA-256 `1296809b…`）。本记录只说明两端实现与源仓库参考实现的一致性，**不**说明
-识别准确率；准确率仍以源仓库的评估为准。
+快速模式使用冻结的 **MobileNetV4-Conv-Medium V2 ep08 EMA** 模型（`mobilenetv4_v2_ep08_best_f1.pt`，
+SHA-256 `ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9`）与
+Balanced Viterbi + C3 6 fps 策略（`rally_decoder_v4_balanced_viterbi_ep08_6fps.json`，
+SHA-256 `76604e261f27eec042cfb1fd3f44dbee00d256a7adfff31b43877fc871562cd8`）。
+本记录只说明两端工程实现与冻结交付参考的一致性、性能与包体影响，**不**重新评估训练准确率；
+识别准确率以交付基线为准。旧版 `mobilenet_small` 结果 schema v4 的严格历史读取与原 2 秒剪辑语义继续保留。
 
-## 环境
+## 验证环境
 
-- 主机：Apple M5，macOS 27.0.1；分支 `feat/fast-processing-mode`（基于 `origin/develop`
-  `68a0a311` 的未提交工作树），2026-12-14。
-- Python 3.12、NumPy 2.5.1、OpenCV 4.13.0.92、ONNX Runtime 1.24.3（CPU）。
-- FFmpeg：仓库暂存的 macOS FFmpeg 9.0.1（含 zimg）。
-- Core ML：coremltools 9.0 / torch 2.7.0 转换；macOS OpenCV 4.11.0
-  （core、imgproc、imgcodecs，仅 libjpeg-turbo 3.0.3）。
-- 视频：本地测试集 `VID_*`（1080p、约 60 fps、含 VFR 与 HDR10+），以及由其派生的
-  4K、竖屏和带 90° 旋转元数据的片段。
+- **分支与基线**：`auto/replace-fast-model`（基于 `origin/develop@7ddfe7e4`），2026-12-17。
+- **主机与系统**：Apple Silicon arm64，macOS 27.0.1（最低部署要求 macOS 15.0+ arm64，与产品约束一致）。
+- **工具链与运行时**：Node v24.20.0、Swift 6.4.4、Python 3.12.13（NumPy 2.5.1、OpenCV 4.13.0、ONNX 1.19.0、ONNX Runtime 1.24.3 CPU、PyTorch 2.15.0、coremltools 9.0）、随包 macOS FFmpeg 9.0.1（含 zimg / libx264 / libx265）。
+- **资产与哈希**：
+  - 源权重 `mobilenetv4_v2_ep08_best_f1.pt`：`ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9`
+  - ONNX `mobilenetv4_v2_ep08_fp32.onnx`（33,999,886 B，opset 20，动态 `batch`，固定 `3×255×340`，`Reshape allowzero=0`）：`3af6b91888a7715e3a73b41c5749cdbcb0865daccf3467fc88c1d6f603b74005`
+  - 策略 `rally_decoder_v4_balanced_viterbi_ep08_6fps.json`（1,443 B，LF 冻结）：`76604e261f27eec042cfb1fd3f44dbee00d256a7adfff31b43877fc871562cd8`
+  - macOS Core ML `MobileNetV4.mlmodelc`（FP16 `CPU_AND_NE`，16,938,817 B，由交付 `MobileNetV4_ep08_fp16.mlpackage` 编译，`checkpoint_sha256` 绑定上述权重）
+- **独立纯 PyTorch 架构核验**：`scripts/mobilenet_v4_model.py`（零 `timm` 依赖）与 `timm.create_model("mobilenetv4_conv_medium.e500_r256_in1k")` 逐元素对照，最大绝对误差 **`0.0`**；`scripts/export-onnx-models.py` 导出检查与交付 ONNX 均通过 batch 1/4/8/16/32（概率最大误差 `≤ 1e-5`）及 free-dimension override（`ORT_DISABLE_ALL`）检查。
 
-## M1：预处理
+## 1. 同概率严格门禁（解码器 + C3 一致性）
 
-参考预处理为 `full_frame_cv2_area_height256_jpeg95_pil_rgb_imagenet_v1`：6 fps 抽帧、
-OpenCV INTER_AREA 缩放到高 256、JPEG Q95 往返、RGB、ImageNet 归一化。脚本：
-`scripts/compare-mobilenet-preprocessing.py`（开发用，需要 Pillow）。
+将 5 场馆冻结概率序列（`joplin`、`kaiqiu-purple`、`liverpool-league`、`njttc`、`whu-elite`，共 **31,802 帧**）
+直接输入 Windows Python 端口（`worker/ttcut_worker/mobilenet_decoder.py`）和 macOS Swift 端口
+（`macos/Sources/Core/MobileNetRallyDecoder.swift`）：
 
-| 视频 | 用 OpenCV 解码 JPEG | 不做 JPEG 往返（A） | FFmpeg area 缩放（B） |
-| --- | --- | --- | --- |
-| 163217 | 一致 | MAE 0.015，回合一致 | MAE 0.015，回合**不同** |
-| 165332 | 一致 | MAE 0.017，回合**不同** | 回合**不同** |
-| 160848 HDR10+ | 一致 | MAE 0.020，回合**不同** | 回合**不同** |
-| 4K 片段 | 一致 | MAE 0.016，回合**不同** | 回合**不同** |
-| 竖屏 / 旋转 | 一致 | 回合一致（均无回合） | 回合一致 |
-| 113817（VFR） | 一致 | MAE 0.010，回合**不同** | 回合**不同** |
+| 场馆 | 样本帧 | raw 回合 | C3 片段 | 导出区间 | Python vs 冻结参考 | Swift vs 冻结参考 |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| `joplin` | 5,833 | 62 | 59 | 59 | 标签/类型/ID 全一致，最大边界差 `0.0 s` | 标签/类型/ID 全一致，最大边界差 `0.0 s` |
+| `kaiqiu-purple` | 5,080 | 58 | 54 | 54 | 标签/类型/ID 全一致，最大边界差 `0.0 s` | 标签/类型/ID 全一致，最大边界差 `0.0 s` |
+| `liverpool-league` | 4,615 | 63 | 49 | 49 | 标签/类型/ID 全一致，最大边界差 `0.0 s` | 标签/类型/ID 全一致，最大边界差 `0.0 s` |
+| `njttc` | 8,190 | 100 | 82 | 82 | 标签/类型/ID 全一致，最大边界差 `0.0 s` | 标签/类型/ID 全一致，最大边界差 `0.0 s` |
+| `whu-elite` | 8,084 | 100 | 89 | 89 | 标签/类型/ID 全一致，最大边界差 `0.0 s` | 标签/类型/ID 全一致，最大边界差 `0.0 s` |
+| **合计** | **31,802** | **383** | **333**（320 `serve_and_play` / 10 `serve_only` / 3 `play_only`） | **333** | **0 差异（`0.0 s`）** | **0 差异（`0.0 s`）** |
 
-结论：用 OpenCV 解码 JPEG 与 PIL 参考的概率完全相同（MAE 0）；两种省略 JPEG 往返的
-候选都会改变回合，因此两端都保留 JPEG Q95 往返，记作
-`full_frame_cv2_area_height256_jpeg95_cv2_rgb_imagenet_v1`。
+- 仓库内提交紧凑回归固件 `macos/Tests/Core/Fixtures/mobilenet-v4-parity.json`（12 用例：5 场馆真实片段 + 7 组 C3 边界合成用例，覆盖全部三种类型），Python `test_mobilenet_decoder.py` 与 Swift `MobileNetRallyDecoderTests` 共用；设置 `TTCUT_V4_FIXTURES_DIR` 时两端测试都会执行全部 31,802 帧完整核验。
 
-HDR：同一 HDR10+ 视频直接解码与经 TTNative 相同色调映射链得到的回合边界不同，因此
-Windows 也使用 macOS 的色调映射链，请求 v6 携带 `hdr` 字段。
+## 2. 预处理与跨平台逐字节一致性
 
-**滤镜线程数**：sliced 的 zscale/swscale 输出与线程数有关（HDR 帧在 1–2 线程与 4 线程以上
-不同，平均差 0.21/255）。Python Worker 加 `-filter_threads 1`，macOS 读取器的抽样图也固定
-1 线程，结果与机器核数无关。因此上表 HDR 行（默认线程数）与下文数值不同。
+统一输入链路：`setpts=PTS-STARTPTS,fps=fps=6:start_time=0:round=near[,HDR_TONEMAP],crop={cw}:{ch}:{left}:{top},scale=340:255:flags=bicubic,format=rgb24`（单滤镜线程 `-filter_threads 1` / `nb_threads = 1`），无 OpenCV 二次缩放、无 JPEG Q95 往返，直接 RGB24 ImageNet 归一化为 `(3, 255, 340)` float32。
 
-## 解码器一致性
+通过 `macos/scripts/make_mobilenet_sampling_fixtures.py` 与 `MobileNetSamplingTests` 对比 Python Worker 与 macOS `TTNative` 输出的每帧 float32 CHW SHA-256：
 
-`macos/scripts/make_mobilenet_parity_fixtures.py` 用源仓库自己的
-`rally_detection.pipeline.recognize` 和 `ttcut_small.mobilenet_small.convert_result`
-生成 `macos/Tests/Core/Fixtures/mobilenet-v5-parity.json`：7 段真实 6 Hz 分数 +
-6 个合成边界用例（交替回合、强噪声、以回合开头、全 other、单帧、均匀分布），共
-30 个参考回合、22 个保留回合。
+| 测试视频 | 场景覆盖 | 帧数 | Python vs TTNative 逐帧 SHA-256 |
+| --- | --- | ---: | --- |
+| `joplin__FmfvUhQHQWU.mp4` | 常规 16:9（640×360，偶数裁剪 `left=80`） | 5,833 | **5,833 / 5,833 逐字节一致** |
+| `njttc__8CmsTQq1NcA.mp4` | 奇数裁剪偏移（854×480，`left=107`） | 8,190 | **8,190 / 8,190 逐字节一致** |
+| `rot_90.mp4` / `rot_180.mp4` / `rot_270.mp4` | 旋转 90° / 180° / 270° 元数据 | 108（36×3） | **108 / 108 逐字节一致** |
+| `nonzero_pts_njttc.mp4` | 非零起始 PTS（+3.25 s）+ 奇数裁剪 | 36 | **36 / 36 逐字节一致** |
+| `vfr_real_pts.mp4` / `VID_20241020_113817.mp4` | 合成 VFR + 实拍手机 VFR 1080p60 | 393（33+360） | **393 / 393 逐字节一致** |
+| `VID_20241019_161550.mp4` | 实拍竖屏旋转 270° | 22 | **22 / 22 逐字节一致** |
+| `VID_20241019_160848_HDR10PLUS.mp4` | HDR10+（启用 Hable 色调映射） | 139 | **139 / 139 逐字节一致** |
+| **合计（含合成帧 `mobilenet-preprocessing.json`）** | 11 组真实/压力视频 + 合成归一化 | **14,722 帧** | **100% 逐字节一致（0 帧偏差）** |
 
-- Windows：`worker/tests/test_mobilenet_decoder.py` 要求段落、回合与 TTcut 过滤结果完全相等。
-- macOS：`MobileNetRallyDecoderTests` 要求帧号、时间和标签完全相等；仅 `mean_score`
-  允许 1e-12（矩阵乘法求和顺序）。Swift 端复刻 NumPy 的 pairwise 求和，3000 组随机
-  数组上与 `np.mean` 逐位相同。
-- 两端都拒绝哈希不同的策略字节（含 CRLF）。
+## 3. Core ML FP16 vs FP32 与 ONNX CPU 精度及性能对照
 
-## macOS 输入逐字节一致
+### 5 场馆 SDR 完整基准（31,802 帧，固定 `batch=16`）
 
-`macos/scripts/make_mobilenet_sampling_fixtures.py` 记录 Python Worker 每帧模型输入
-（float32 CHW）的 SHA-256；`MobileNetSamplingTests` 用 TTNative 读取同一视频比较。
+| 场馆（帧数） | 引擎 | 推理耗时 / 吞吐 | 最大概率差 | 平均概率差 | Top-1 一致率 | 标签差异帧 | C3 片段与最大边界差 |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| `joplin` (5,833) | ONNX CPU FP32 | 155.2 s (37.6 fps) | `8.0e-7` | `1.0e-7` | 100.00% | 0 | 59/59 (`0.0 s`) |
+| `joplin` (5,833) | Core ML FP32 CPU | 77.9 s (74.8 fps) | `1.0e-6` | `1.0e-7` | 100.00% | 0 | 59/59 (`0.0 s`) |
+| `joplin` (5,833) | **Core ML FP16 CPU+NE** | **16.5 s (352.8 fps)** | `1.26e-3` | `1.06e-4` | 99.98% | **0** | **59/59 (`0.0 s`)** |
+| `kaiqiu-purple` (5,080) | ONNX CPU FP32 | 135.3 s (37.5 fps) | `1.0e-6` | `1.0e-7` | 100.00% | 0 | 54/54 (`0.0 s`) |
+| `kaiqiu-purple` (5,080) | Core ML FP32 CPU | 67.3 s (75.5 fps) | `1.3e-6` | `1.0e-7` | 100.00% | 0 | 54/54 (`0.0 s`) |
+| `kaiqiu-purple` (5,080) | **Core ML FP16 CPU+NE** | **15.2 s (335.3 fps)** | `1.52e-3` | `1.23e-4` | 99.96% | **0** | **54/54 (`0.0 s`)** |
+| `liverpool-league` (4,615) | ONNX CPU FP32 | 117.9 s (39.1 fps) | `1.0e-6` | `1.0e-7` | 100.00% | 0 | 49/49 (`0.0 s`) |
+| `liverpool-league` (4,615) | Core ML FP32 CPU | 60.5 s (76.3 fps) | `1.0e-6` | `1.0e-7` | 100.00% | 0 | 49/49 (`0.0 s`) |
+| `liverpool-league` (4,615) | **Core ML FP16 CPU+NE** | **11.7 s (396.1 fps)** | `1.27e-3` | `1.21e-4` | 100.00% | **0** | **49/49 (`0.0 s`)** |
+| `njttc` (8,190) | ONNX CPU FP32 | 237.8 s (34.4 fps) | `9.0e-7` | `1.0e-7` | 100.00% | 0 | 82/82 (`0.0 s`) |
+| `njttc` (8,190) | Core ML FP32 CPU | 180.0 s (45.5 fps) | `9.0e-7` | `1.0e-7` | 100.00% | 0 | 82/82 (`0.0 s`) |
+| `njttc` (8,190) | **Core ML FP16 CPU+NE** | **27.2 s (301.2 fps)** | `1.83e-3` | `1.15e-4` | 99.99% | **0** | **82/82 (`0.0 s`)** |
+| `whu-elite` (8,084) | ONNX CPU FP32 | 250.6 s (32.3 fps) | `1.1e-6` | `1.0e-7` | 100.00% | 0 | 89/89 (`0.0 s`) |
+| `whu-elite` (8,084) | Core ML FP32 CPU | 159.3 s (50.7 fps) | `1.6e-6` | `1.0e-7` | 100.00% | 0 | 89/89 (`0.0 s`) |
+| `whu-elite` (8,084) | **Core ML FP16 CPU+NE** | **35.6 s (227.3 fps)** | `2.29e-3` | `1.26e-4` | 99.99% | **0** | **89/89 (`0.0 s`)** |
 
-结果：7 段视频（163217、160848 HDR10+、161136 HDR10+、113817 VFR、4K、竖屏、
-旋转 90°）共 1702 帧，帧数与每帧输入全部逐字节相同。合成帧的 JPEG 预处理固定为
-已提交的 `mobilenet-preprocessing.json`。
+- **批尾一致性**（`batch = 1, 3, 7, 15` 对比 `batch = 16` 切片）：ONNX CPU、Core ML FP32、Core ML FP16 `CPU_AND_NE` 与 `ALL` 概率最大差均 `≤ 1e-7`。
+- **精度结论**：macOS 随包锁定 **Core ML FP16（`CPU_AND_NE`）**——全部 5 场馆 31,802 帧 **0 帧标签差异、333/333 C3 片段与导出区间 `0.0 s` 完全一致**，吞吐达 227–396 fps（较 FP32 CPU 快 3.6×–6.6×），编译体积 16.94 MB（约为 FP32 的一半）。
 
-## Core ML 精度门禁
+### HDR10+ 单独对照（不外推 SDR 一致性结论）
 
-`macos/scripts/verify_mobilenet_coreml.py` 用同一输入比较 ONNX CPU 与 Core ML，再经
-同一解码器比较回合（10 段视频，含 2 段 HDR10+、4K、竖屏、旋转）。
-
-| 配置 | 概率最大误差 | 回合完全一致 |
+| 视频（帧数） | 同预处理下 Core ML FP16 vs ONNX CPU | Hable 色调映射 vs 无色调映射（ONNX CPU） |
 | --- | --- | --- |
-| FP32，CPU | ≤ 2.0e-6 | 10/10 |
-| FP16，CPU + 神经网络引擎 | ≤ 0.043 | 8/10（160848 HDR10+、4K 边界移动 1–2 帧） |
+| `VID_20241019_160848_HDR10PLUS.mp4` (139) | Hable 链与无映射链均 **1/1 片段 `0.0 s` 一致**（最大概率差 `1.47e-3`） | 最大概率差 `0.2315`，Top-1 85.61%，片段由无映射 `play_only [12.9, 20.2]` 变为 Hable `serve_and_play [13.167, 20.533]` |
+| `VID_20241019_161136_HDR10PLUS.mp4` (213) | Hable 链与无映射链均 **4/4 片段 `0.0 s` 一致**（最大概率差 `6.83e-4`） | 最大概率差 `0.4172`，Top-1 94.84%，4/4 片段类型一致，1 处起点偏移 `0.333 s` |
 
-结论：macOS 随包 FP32 CPU 版本；暂存脚本拒绝 FP16 或绑定其他权重的模型。
-转换脚本的 6 种形状张量检查（宽 64–1024、批 1–16）FP32 概率最大误差 1.3e-6。
+- 两端保持相同的单线程 Hable 色调映射链以保证 Windows/macOS 在 HDR 输入上一致，并在 `fast_model.preprocessing` 中显式区分 `ffmpeg_setpts_fps6_near_hable_center4x3_bicubic_340x255_imagenet_v1`。
 
-## 端到端
+## 4. 发布态端到端性能、内存与包体变化（vs 旧版 MobileNetV3-Small）
 
-- Windows Python Worker（macOS 上以 CPU 运行，DirectML 不可用并记录回退原因）：
-  113817 得到 `[0, 6.833] [16.667, 26.0] [48.667, 53.833]`，与参考相同。
-- macOS `TTcutWorker analyze_fast`（debug 构建）：113817、161136 HDR10+、160848 HDR10+、
-  4K、旋转片段的回合与 ONNX 参考完全一致。60 秒 1080p60 视频约 10 秒。
+| 指标 | 旧版 V3（参考） | 新版 V4（实测） | 变化 / 备注 |
+| --- | --- | --- | --- |
+| macOS `joplin` (16.2 min, 5,833 帧) 端到端 | — | 首次冷启动 1.56 s，总计 **28.18 s**（207.0 fps），峰值 RSS **171.0 MB** | 59/59 片段 `0.0 s` 偏差（34.5× 实时） |
+| macOS `njttc` (22.75 min, 8,190 帧) 端到端 | — | 温启动 0.055 s，总计 **32.75 s**（250.1 fps），峰值 RSS **187.0 MB** | 82/82 片段 `0.0 s` 偏差（41.7× 实时） |
+| macOS `VID_20241020_113817.mp4` (60 s 1080p60 VFR) | ~10 s（debug FP32） | 发布态 **14.22 s**（峰值 RSS 168.1 MB），与 Python CPU `15.42 s` 4/4 片段 `0.0 s` 一致 | 含 1080p60 软解 + 中心裁剪 |
+| macOS 模型编译包体 | `MobileNetSmall.mlmodelc` 6.17 MB（FP32） | `MobileNetV4.mlmodelc` **16.94 MB**（FP16） | **+10.77 MB**（策略 JSON −11.1 KB） |
+| Windows ONNX 模型包体 | `mobilenet_small.onnx` 6.36 MB | `mobilenetv4_v2_ep08_fp32.onnx` **34.00 MB** | **+27.64 MB**（策略 JSON −11.1 KB） |
+| **Windows CPU 回退耗时风险** | 较轻量 | Apple Silicon ORT CPU 仅 **32–39 fps**（22 分钟视频推理约 4 分钟） | **Windows 上必须优先跑通 DirectML GPU；无 DirectML 回退 CPU 时长视频耗时明显增加** |
 
-## Windows x64 实测（2026-12-15）
+## 5. 自动化测试与 macOS 打包实机验收
 
-基于 `698e40d` 和本地 Windows WPD 改动。随包模型 SHA-256 与清单一致
-（`d7f0b74a…`）。本机证据目录为 `output/windows-698e40d-1797317404582/`。
+- `npm run typecheck`：0 错误。
+- `npm test`（Vitest 全量）：`102 passed / 891 passed`（含 `analysis-fast-mode`、`small-rally-policy` 新旧双版本、`component-inspection`、`macos-runtime`、`app-workflow`、`multi-task-page`）。
+- `pytest worker/tests`（含 `TTCUT_V4_FIXTURES_DIR` 全 5 场馆）：`296 passed`。
+- `TTCUT_NATIVE_TESTS=1 swift test --package-path macos`（全量含标准模式 + 全 5 场馆 Swift 解码器 + 11 组视频逐字节采样）：全部通过，0 失败。
+- `npm run package:mac` + `scripts/verify-macos-bundle.py`：`out/TTcut-darwin-arm64/TTcut.app` 通过 32 个 arm64 Mach-O 文件、签名、最小系统 15.0 与依赖隔离审计。
+- 打包产物 Electron 实机验证：覆盖设置切换、跳过标定、单任务 v5 识别（含 `serve_only` / `serve_and_play` / `play_only`）、整片导出、纯发球自定义调整与独立片段/XML 导出、v5 与旧 v4 历史重开不重算及旧 2 秒语义保持、批量导出、分析中途取消清理并重试、以及标准模式全流程回归（`verify-electron-macos.mjs`）。
 
-- 使用随包 NumPy 2.5.1，快速模式 Python 测试 31 项通过。系统 NumPy 1.26.4 在
-  9 个对照中仅有 `mean_score` 的末位差异，最大 2.22×10⁻¹⁶。
-- `test1.mp4`（1920×1080，HLG，37.134 秒）得到 223 个样本。DirectML 以
-  455×256、批次 32 连续探测 3 次通过。CPU 批次 16。两端回合边界相同，分别为
-  0–11.667、15.167–24.333、24.667–37.134 秒。段落与回合中仅平均分数有差异，
-  最大 1.57×10⁻⁷。注入 DirectML 推理异常后只回退一次，结果与 CPU 完全一致。
-  见 `directml.json`、`cpu.json`、`fallback.json`。
-- 随包 FFmpeg 对上述视频、DV 8.1 和 DV 8.4 样片分别生成 223、1579、1579 帧输入，
-  逐帧哈希见 `sampling.json`。没有相同样片的 macOS 哈希，无法判定逐像素一致。
-- 打包后通过 Electron 实测设置快速模式、跳过标定、识别、导出，28.023 秒成片
-  完整解码通过。Redmi K70 导入后自动快速分析并预选原手机，回传成片与本地 SHA-256
-  一致。见 `app.json`、`phone.json`、`send.json`。
-- `npm.cmd run test:e2e -- --max-failures=1` 打包成功，旧组件导入用例等待
-  「导入组件」超时，另 10 项未执行。现行设置页显示内置组件。见 `e2e.log`。
+## 6. 未验证项（待 Windows 实机验收）
 
-## 未验证
+本机为 macOS arm64，以下 Windows 实机项目**尚未执行，不可外推为通过**：
 
-- Windows 与 macOS 同源 HDR 逐像素对照、完整 E2E 套件、安装器与签名。
-- macOS：Electron 端到端（`verify:mac`）、发布构建打包与签名。
-- `scripts/export-onnx-models.py` 需在 Windows 正式构建环境重跑以写入完整清单（本机
-  导出的 `mobilenet_small.onnx` 使用 torch 2.15.0，仅用于开发验证）。
-- 识别准确率：未在本仓库重新评估。
+- Windows x64 真机 DirectML 探测（32/16/8/4/2/1）、实际执行、尾批补零裁剪、注入失败后单次 CPU 回退及取消清理；
+- Windows x64 CPU 回退真实吞吐与长视频耗时评估；
+- Windows 正式构建环境运行 `scripts/export-onnx-models.py`、`scripts/verify-model-assets.mjs`、`scripts/stage-windows-resources.mjs`、`scripts/verify-release.mjs` 与 NSIS 安装包构建/签名；
+- Windows 与 macOS 双机同源 HDR 逐像素哈希对照；
+- 识别准确率重新评估（沿用交付包验收结论）。

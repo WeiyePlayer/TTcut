@@ -2,7 +2,7 @@ import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import { app, type BrowserWindow } from 'electron';
-import { analysisResultSchema, calibrationSchema, tableAnalysisSchema, MOBILENET_SMALL, SOURCE_TIME_RALLY_TIMEBASE, type Calibration, type TableAnalysis, type AnalysisResultV1 } from '../../shared/contracts';
+import { analysisResultSchema, calibrationSchema, tableAnalysisSchema, MOBILENET_V4, SOURCE_TIME_RALLY_TIMEBASE, type Calibration, type TableAnalysis, type AnalysisResultV1 } from '../../shared/contracts';
 import type { NativeEvent } from '../../shared/native-contracts';
 import type { AppEvent } from '../../shared/api';
 import { IPC } from '../../shared/ipc';
@@ -111,24 +111,35 @@ function failure(taskId: string, error: unknown, cancelled: boolean, kind: strin
   const code = cancelled ? `${kind}_CANCELLED` : error instanceof Error && 'code' in error ? String(error.code) : `${kind}_FAILED`;
   return { type: 'error', taskId, code, message: error instanceof Error ? error.message : String(error) };
 }
-/** Fast mode: Core ML MobileNetSmall scores and the shared v5 decoder; no table calibration. */
+/** Fast mode: Core ML MobileNetV4 scores and Balanced Viterbi + C3; no table calibration. */
 function fastResult(result: NativeEvent, video: AnalysisResultV1['video'], source: AnalysisResultV1['video'],
   processing: NonNullable<AnalysisResultV1['processing']>, modelSha256: string): AnalysisResultV1 {
-  if (!result.smallRallies || !result.smallSegments || !result.smallModel) throw new Error('NATIVE_ANALYSIS_RESULT_MISSING');
-  const model = result.smallModel;
+  if (!result.fastRallies || !result.fastSegments || !result.fastModel) throw new Error('NATIVE_ANALYSIS_RESULT_MISSING');
+  const model = result.fastModel;
   return analysisResultSchema.parse({
-    schema_version: 4, video, source_video: source, processing,
-    rallies: result.smallRallies, segments: result.smallSegments,
+    schema_version: 5, video, source_video: source, processing,
+    rallies: result.fastRallies, segments: result.fastSegments,
     rally_recognition: {
-      method: 'mobilenet_small', version: 5, model_id: MOBILENET_SMALL.model_id, algorithm: MOBILENET_SMALL.algorithm,
-      analysis_fps: MOBILENET_SMALL.analysis_fps, min_play_seconds: MOBILENET_SMALL.min_play_seconds,
+      method: 'mobilenet_v4', version: 1, model_id: MOBILENET_V4.model_id,
+      decoder_id: MOBILENET_V4.decoder_id, algorithm: MOBILENET_V4.algorithm,
+      analysis_fps: MOBILENET_V4.analysis_fps,
+      clip_policy: {
+        id: MOBILENET_V4.clip_policy_id,
+        min_play_with_serve_seconds: MOBILENET_V4.min_play_with_serve_seconds,
+        min_play_without_serve_seconds: MOBILENET_V4.min_play_without_serve_seconds,
+        max_serve_lead_seconds: MOBILENET_V4.max_serve_lead_seconds,
+        fallback_lead_seconds: MOBILENET_V4.fallback_lead_seconds,
+        post_roll_seconds: MOBILENET_V4.post_roll_seconds,
+        merge_tolerance_seconds: MOBILENET_V4.merge_tolerance_seconds,
+      },
     },
-    small_model: {
-      checkpoint_sha256: MOBILENET_SMALL.checkpoint_sha256, config_sha256: MOBILENET_SMALL.config_sha256,
-      decoder_id: MOBILENET_SMALL.model_id, preprocessing: MOBILENET_SMALL.preprocessing,
-      engine: 'coreml', provider: model.computeUnits, model_filename: 'MobileNetSmall.mlmodelc', model_sha256: modelSha256,
+    fast_model: {
+      model_id: MOBILENET_V4.model_id,
+      checkpoint_sha256: MOBILENET_V4.checkpoint_sha256, config_sha256: MOBILENET_V4.config_sha256,
+      decoder_id: MOBILENET_V4.decoder_id, preprocessing: model.preprocessing,
+      engine: 'coreml', provider: model.computeUnits, model_filename: 'MobileNetV4.mlmodelc', model_sha256: modelSha256,
       runtime_version: `macOS ${model.osVersion}`, batch_size: model.batchSize, precision: model.precision,
-      sampling_fps: MOBILENET_SMALL.analysis_fps, sampling_frame_count: model.samplingFrameCount,
+      sampling_fps: MOBILENET_V4.analysis_fps, sampling_frame_count: model.samplingFrameCount,
       input_width: model.inputWidth, input_height: model.inputHeight,
     },
   });
@@ -150,8 +161,8 @@ export async function startMacAnalysis(window: BrowserWindow, value: AnalysisOpt
         fps: source.fps, frameCount: source.frame_count,
         variableFrameRate: source.variable_frame_rate,
         calibrationMethod: value.calibrationChoice.method, analysisMode: fast ? 'fast' : 'full',
-        rallyRecognitionMethod: fast ? 'mobilenet_small' : 'continuous_visibility',
-        ...(fast ? { samplingFps: MOBILENET_SMALL.analysis_fps } : { confidenceThreshold: 0.30 }),
+        rallyRecognitionMethod: fast ? 'mobilenet_v4' : 'continuous_visibility',
+        ...(fast ? { samplingFps: MOBILENET_V4.analysis_fps } : { confidenceThreshold: 0.30 }),
         normalizeVariableFrameRate: value.normalizeVariableFrameRate,
       })}`).catch(() => undefined);
       let calibration: Calibration | undefined; let table: TableAnalysis | undefined;
@@ -250,8 +261,8 @@ export async function startMacAnalysis(window: BrowserWindow, value: AnalysisOpt
       const record = await getHistoryStore().upsert(data, calibration, value.historyVisibility === 'visible' || data.rallies.length === 0); saved = true;
       await logLine(taskId, 'INFO', `Analysis saved: ${JSON.stringify({
         decodedFrames: video.frame_count, rallyCount: data.rallies.length, calibration,
-        model: fast ? 'mobilenet_small' : 'blurball_v1', modelInput: data.model_provenance?.main_input,
-        smallModel: 'small_model' in data ? data.small_model : undefined,
+        model: fast ? 'mobilenet_v4' : 'blurball_v1', modelInput: data.model_provenance?.main_input,
+        fastModel: 'fast_model' in data ? data.fast_model : undefined,
         analysisRoi: data.model_provenance?.roi, processingMode: processing.mode,
         recognition: 'rally_recognition' in data ? data.rally_recognition : 'bounce_events',
       })}`).catch(() => undefined);
