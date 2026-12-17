@@ -66,20 +66,20 @@
       }
     },
     {
-      "model_id": "mobilenet_small_rally",
-      "identifier": "student_last",
-      "filename": "mobilenet_small.onnx",
-      "size_bytes": 6363940,
-      "sha256": "d7f0b74a16ca2280d33407109530de76f5f8d617dfcbf6de99bb7144ac7e695e",
-      "source_filename": "student_last.pt",
-      "source_sha256": "3ae84a103f1ba6a7e1662c465a17ab2899f4764d5b4380a189da82774f4f459a",
+      "model_id": "mobilenet_v4_rally",
+      "identifier": "mobilenetv4_conv_medium_v2_ep08_ema",
+      "filename": "mobilenetv4_v2_ep08_fp32.onnx",
+      "size_bytes": 33999886,
+      "sha256": "3af6b91888a7715e3a73b41c5749cdbcb0865daccf3467fc88c1d6f603b74005",
+      "source_filename": "mobilenetv4_v2_ep08_best_f1.pt",
+      "source_sha256": "ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9",
       "input": {
         "name": "input",
         "shape": [
           "batch",
           3,
-          256,
-          "width"
+          255,
+          340
         ],
         "dtype": "float32"
       },
@@ -95,12 +95,13 @@
   ],
   "policies": [
     {
-      "policy_id": "rally_decoder_v5",
-      "model_id": "54429b3382cb9e85-6fps-merged75v-ema-refit-v5",
-      "filename": "rally_decoder_v5_merged75v_ema_6fps.json",
-      "size_bytes": 12547,
-      "sha256": "1296809b240496f31e4df6e7c1a12ae3dfc44a6330f48c5ab9471f828a92cf5f",
-      "bound_checkpoint_sha256": "3ae84a103f1ba6a7e1662c465a17ab2899f4764d5b4380a189da82774f4f459a"
+      "policy_id": "rally_decoder_v4_balanced_viterbi",
+      "model_id": "mobilenetv4_conv_medium_v2_ep08_ema",
+      "decoder_id": "E5a_sm_moving_average0.50_vit_sc0.15_m1.15_cb0.70",
+      "filename": "rally_decoder_v4_balanced_viterbi_ep08_6fps.json",
+      "size_bytes": 1513,
+      "sha256": "07818555c062683faa71f0caf2b6713168d269a00bb055454eedc9a86a66e9c1",
+      "bound_checkpoint_sha256": "ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9"
     }
   ]
 }

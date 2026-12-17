@@ -30,7 +30,7 @@ def _positive_integer(value: object) -> bool:
 
 
 def validate_fast_request(value: dict) -> dict:
-    """Schema v6: calibration-free MobileNetSmall analysis."""
+    """Schema v7: calibration-free MobileNetV4 + Balanced Viterbi + C3 analysis."""
     if set(value) != FAST_REQUEST_FIELDS:
         raise InvalidRequestError("Unsupported analysis request schema fields.")
     try:
@@ -40,17 +40,24 @@ def validate_fast_request(value: dict) -> dict:
         if (not isinstance(value["video_path"], str)
                 or Path(value["video_path"]).suffix.lower() not in {".mp4", ".mov"}):
             raise ValueError("video_path")
-        if value["analysis_mode"] != "fast" or value["rally_recognition"] != {"method": "mobilenet_small"}:
+        if value["analysis_mode"] != "fast" or value["rally_recognition"] != {"method": "mobilenet_v4"}:
             raise ValueError("analysis_mode")
         if type(value["sampling_fps"]) is not int or value["sampling_fps"] != 6:
             raise ValueError("sampling_fps")
         metadata = value["video_metadata"]
-        if not isinstance(metadata, dict) or set(metadata) != {
+        required_metadata = {
             "duration_seconds", "fps", "frame_count", "variable_frame_rate", "width", "height", "hdr",
-        }:
+        }
+        if not isinstance(metadata, dict) or set(metadata) not in (
+            required_metadata,
+            required_metadata | {"video_duration_seconds"},
+        ):
             raise ValueError("video_metadata")
         if not _positive_number(metadata["duration_seconds"]) or not _positive_number(metadata["fps"]):
             raise ValueError("duration_seconds")
+        video_duration = metadata.get("video_duration_seconds")
+        if video_duration is not None and not _positive_number(video_duration):
+            raise ValueError("video_duration_seconds")
         if metadata["frame_count"] is not None and not _positive_integer(metadata["frame_count"]):
             raise ValueError("frame_count")
         if not _positive_integer(metadata["width"]) or not _positive_integer(metadata["height"]):
@@ -63,7 +70,7 @@ def validate_fast_request(value: dict) -> dict:
 
 
 def validate_request(value: object) -> dict:
-    if isinstance(value, dict) and value.get("schema_version") == 6:
+    if isinstance(value, dict) and value.get("schema_version") == 7:
         return validate_fast_request(value)
     base_fields = {
         "schema_version",

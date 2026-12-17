@@ -162,53 +162,65 @@ def select_configuration(
     return {"provider": "cpu", "batch_size": 4, "reason": reason}
 
 
-MOBILENET_SMALL_BATCHES = (32, 16, 8, 4, 2, 1)
-MOBILENET_SMALL_CPU_BATCH = 16
+MOBILENET_V4_BATCHES = (32, 16, 8, 4, 2, 1)
+MOBILENET_V4_CPU_BATCH = 16
 
 
-def select_mobilenet_small_configuration(model: str | Path, width: int, *, retain_session: bool = False) -> dict:
-    """Probe the fast-mode student for this video's fixed input width.
+def select_mobilenet_v4_configuration(model: str | Path, *, retain_session: bool = False) -> dict:
+    """Probe fast-mode MobileNetV4 at its fixed 340x255 spatial input.
 
-    The cache file is keyed by the model hash, so these entries never mix
-    with BlurBall's. Each width has its own largest passing DirectML batch.
+    The cache file is keyed by ``model_sha256``, isolating V4 probe results from
+    BlurBall and legacy MobileNetV3-Small entries.
     """
-    from .mobilenet_onnx import LoadedMobileNetSmall, INPUT_HEIGHT
+    from .mobilenet_onnx import INPUT_HEIGHT, INPUT_WIDTH, LoadedMobileNetV4
 
     model = Path(model)
     path = cache_path(model)
     cached = read_cache(path)
-    shape = f"{width}x{INPUT_HEIGHT}"
+    shape = f"{INPUT_WIDTH}x{INPUT_HEIGHT}"
     if cached.get("provider") == "cpu":
-        return {"provider": "cpu", "batch_size": MOBILENET_SMALL_CPU_BATCH,
+        return {"provider": "cpu", "batch_size": MOBILENET_V4_CPU_BATCH,
                 "reason": str(cached.get("reason", "Cached DirectML failure"))}
     batches = cached.get("shapes", {})
     batches = batches if isinstance(batches, dict) else {}
-    candidates = MOBILENET_SMALL_BATCHES
-    if batches.get(shape) in MOBILENET_SMALL_BATCHES:
+    candidates = MOBILENET_V4_BATCHES
+    if batches.get(shape) in MOBILENET_V4_BATCHES:
         if not retain_session:
             return {"provider": "directml", "batch_size": batches[shape], "reason": ""}
-        candidates = MOBILENET_SMALL_BATCHES[MOBILENET_SMALL_BATCHES.index(batches[shape]):]
+        candidates = MOBILENET_V4_BATCHES[MOBILENET_V4_BATCHES.index(batches[shape]):]
     failures = []
     write_cache(path, {"provider": "cpu", "reason": "DirectML probe did not complete"})
     for batch in candidates:
         loaded = inputs = output = None
         try:
-            loaded = LoadedMobileNetSmall(
-                create_session(model, "directml", input_shape=(batch, 3, INPUT_HEIGHT, width)), "directml", model, batch_size=batch,
+            loaded = LoadedMobileNetV4(
+                create_session(model, "directml", input_shape=(batch, 3, INPUT_HEIGHT, INPUT_WIDTH)),
+                "directml",
+                model,
+                batch_size=batch,
             )
-            sample = np.linspace(-2.0, 2.5, 3 * INPUT_HEIGHT * width, dtype=np.float32).reshape(1, 3, INPUT_HEIGHT, width)
+            sample = np.linspace(-2.0, 2.5, 3 * INPUT_HEIGHT * INPUT_WIDTH, dtype=np.float32).reshape(
+                1, 3, INPUT_HEIGHT, INPUT_WIDTH
+            )
             inputs = np.repeat(sample, batch, axis=0)
             for iteration in range(3):
                 if iteration:
                     inputs = np.roll(inputs, 1, axis=-1)
                 output = loaded.run(inputs)
                 if output.shape != (batch, 3):
-                    raise DirectMLFallbackRequired(f"Unexpected MobileNetSmall output shape: {output.shape}", retry_smaller_batch=False)
+                    raise DirectMLFallbackRequired(
+                        f"Unexpected MobileNetV4 output shape: {output.shape}",
+                        retry_smaller_batch=False,
+                    )
                 output = None
             write_cache(path, {"provider": "directml", "shapes": {**batches, shape: batch}})
-            print(f"DirectML MobileNetSmall probe passed: {shape}, batch={batch}, runs=3", file=sys.stderr)
-            return {"provider": "directml", "batch_size": batch, "reason": "; ".join(failures),
-                    **({"session": loaded.session} if retain_session else {})}
+            print(f"DirectML MobileNetV4 probe passed: {shape}, batch={batch}, runs=3", file=sys.stderr)
+            return {
+                "provider": "directml",
+                "batch_size": batch,
+                "reason": "; ".join(failures),
+                **({"session": loaded.session} if retain_session else {}),
+            }
         except (DirectMLFallbackRequired, MemoryError) as error:
             failures.append(f"DirectML batch {batch}: {error}; cause={error.__cause__}")
             print(failures[-1], file=sys.stderr)
@@ -218,4 +230,4 @@ def select_mobilenet_small_configuration(model: str | Path, width: int, *, retai
             del loaded, inputs, output
     reason = "; ".join(failures)
     write_cache(path, {"provider": "cpu", "reason": reason})
-    return {"provider": "cpu", "batch_size": MOBILENET_SMALL_CPU_BATCH, "reason": reason}
+    return {"provider": "cpu", "batch_size": MOBILENET_V4_CPU_BATCH, "reason": reason}

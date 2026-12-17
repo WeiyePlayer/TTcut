@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert BlurBall to FP16 CPU/NE, Table and MobileNetSmall to FP32 CPU; screen fixed inputs."""
+"""Convert BlurBall & MobileNetV4 to FP16 CPU/NE, Table to FP32 CPU; screen fixed inputs."""
 from __future__ import annotations
 import argparse
 import hashlib
@@ -18,7 +18,7 @@ from ttcut_worker.table_model import FixedTableModel
 import ttcut_worker.table_model as table_module
 from coreml_table_adapter import matching
 sys.path.insert(0, str(ROOT / "scripts"))
-from mobilenet_small_model import CHECKPOINT_SHA256 as MOBILENET_SMALL_SHA256, load_student
+from mobilenet_v4_model import CHECKPOINT_SHA256 as MOBILENET_V4_SHA256, load_student
 
 torch.set_num_threads(4)
 torch.manual_seed(42)
@@ -111,47 +111,47 @@ def convert(name: str, verify_only: bool):
         raise RuntimeError(f"{name} numerical comparison failed; inspect report")
     print(f"Verified {name}", flush=True)
 
-MOBILENET_SMALL_SHAPES = [(1, 3, 256, 455), (16, 3, 256, 455), (4, 3, 256, 144), (2, 3, 256, 341), (1, 3, 256, 1024), (8, 3, 256, 64)]
+MOBILENET_V4_SHAPES = [(1, 3, 255, 340), (4, 3, 255, 340), (7, 3, 255, 340), (16, 3, 255, 340), (32, 3, 255, 340)]
 
 
-def convert_mobilenet_small(verify_only: bool, precision: str):
-    """Fast mode: full-frame logits for any width at height 256.
+def convert_mobilenet_v4(verify_only: bool, precision: str):
+    """Fast mode: center-4:3 340x255 MobileNetV4-Conv-Medium V2 ep08 EMA logits.
 
-    FP32 on the CPU is the shipping profile: the v5 decoder turns small score
-    changes into different rally boundaries (docs/fast-mode-validation.md).
+    FP16 on CPU/Neural Engine is the shipping profile: verified 0 label mismatches
+    and 0.0 s boundary diff across all 5 validation venues (docs/fast-mode-validation.md).
     """
-    weights = ROOT / "resources/models/student_last.pt"
+    weights = ROOT / "resources/models/mobilenetv4_v2_ep08_best_f1.pt"
     model = load_student(weights)
     destination = ROOT / "macos/Resources/Models"
     destination.mkdir(parents=True, exist_ok=True)
-    package = destination / ("MobileNetSmall.mlpackage" if precision == "float32" else f"MobileNetSmall-{precision}.mlpackage")
-    units = ct.ComputeUnit.CPU_ONLY if precision == "float32" else ct.ComputeUnit.CPU_AND_NE
+    package = destination / ("MobileNetV4.mlpackage" if precision == "float16" else f"MobileNetV4-{precision}.mlpackage")
+    units = ct.ComputeUnit.CPU_AND_NE if precision == "float16" else ct.ComputeUnit.CPU_ONLY
     if not verify_only:
-        example = torch.rand((1, 3, 256, 455), dtype=torch.float32)
+        example = torch.rand((1, 3, 255, 340), dtype=torch.float32)
         with torch.inference_mode():
             traced = torch.jit.trace(model, example, check_trace=False)
         converted = ct.convert(
             traced,
             inputs=[ct.TensorType(name="frames", dtype=np.float32,
-                                  shape=(ct.RangeDim(1, 32, 16), 3, 256, ct.RangeDim(64, 1024, 455)))],
+                                  shape=(ct.RangeDim(1, 32, 16), 3, 255, 340))],
             outputs=[ct.TensorType(name="logits", dtype=np.float32)],
             convert_to="mlprogram", minimum_deployment_target=ct.target.macOS15,
-            compute_precision=ct.precision.FLOAT32 if precision == "float32" else ct.precision.FLOAT16,
+            compute_precision=ct.precision.FLOAT16 if precision == "float16" else ct.precision.FLOAT32,
             compute_units=units,
         )
-        converted.short_description = f"TTcut fast-mode MobileNetV3-Small (serve, play, other logits), {precision}"
-        converted.user_defined_metadata["checkpoint_sha256"] = MOBILENET_SMALL_SHA256
+        converted.short_description = f"TTcut fast-mode MobileNetV4-Conv-Medium ep08 EMA (serve, play, other logits), {precision}"
+        converted.user_defined_metadata["checkpoint_sha256"] = MOBILENET_V4_SHA256
         converted.user_defined_metadata["compute_precision"] = precision
         converted.save(str(package))
     else:
         converted = ct.models.MLModel(str(package), compute_units=units)
-    if converted.user_defined_metadata.get("checkpoint_sha256") != MOBILENET_SMALL_SHA256:
-        raise RuntimeError("MobileNetSmall package is bound to a different checkpoint")
-    report = {"model": package.stem, "checkpoint_sha256": MOBILENET_SMALL_SHA256, "torch": torch.__version__,
+    if converted.user_defined_metadata.get("checkpoint_sha256") != MOBILENET_V4_SHA256:
+        raise RuntimeError("MobileNetV4 package is bound to a different checkpoint")
+    report = {"model": package.stem, "checkpoint_sha256": MOBILENET_V4_SHA256, "torch": torch.__version__,
               "coremltools": ct.__version__, "precision": precision, "compute_units": str(units), "comparisons": []}
     limit = 1e-4 if precision == "float32" else 2e-2
     report["probability_max_abs_limit"] = limit
-    for case_shape in MOBILENET_SMALL_SHAPES:
+    for case_shape in MOBILENET_V4_SHAPES:
         inputs = np.random.default_rng(42).uniform(-2, 2, case_shape).astype(np.float32)
         with torch.inference_mode():
             expected = model(torch.from_numpy(inputs)).numpy()
@@ -172,19 +172,19 @@ def convert_mobilenet_small(verify_only: bool, precision: str):
     report_path.mkdir(parents=True, exist_ok=True)
     (report_path / f"{package.stem}-conversion.json").write_text(json.dumps(report, indent=2) + "\n")
     if not report["passed"]:
-        raise RuntimeError("MobileNetSmall numerical comparison failed; inspect report")
+        raise RuntimeError("MobileNetV4 numerical comparison failed; inspect report")
     print(f"Verified {package.stem}", flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("model", choices=["BlurBall", "Table", "MobileNetSmall", "all"])
+    parser.add_argument("model", choices=["BlurBall", "Table", "MobileNetV4", "all"])
     parser.add_argument("--verify-only", action="store_true")
-    parser.add_argument("--mobilenet-precision", choices=["float32", "float16"], default="float32",
-                        help="float16 only for the precision experiment; the runtime ships float32")
+    parser.add_argument("--mobilenet-precision", choices=["float16", "float32"], default="float16",
+                        help="float32 for parity comparison; the runtime ships float16 CPU/NE")
     args = parser.parse_args()
-    for name in (["BlurBall", "Table", "MobileNetSmall"] if args.model == "all" else [args.model]):
-        if name == "MobileNetSmall":
-            convert_mobilenet_small(args.verify_only, args.mobilenet_precision)
+    for name in (["BlurBall", "Table", "MobileNetV4"] if args.model == "all" else [args.model]):
+        if name == "MobileNetV4":
+            convert_mobilenet_v4(args.verify_only, args.mobilenet_precision)
         else:
             convert(name, args.verify_only)

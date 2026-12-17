@@ -9,14 +9,15 @@ STAGE = ROOT / '.runtime/macos'
 ball_metadata = json.loads((NATIVE / 'Resources/Models/compiled/BlurBall.mlmodelc/metadata.json').read_text())
 if len(ball_metadata) != 1 or 'Float16' not in ball_metadata[0].get('computePrecision', ''):
  raise RuntimeError('BlurBall must be converted and compiled as FP16; see macos/ELECTRON.md')
-# Fast mode ships FP32 only: FP16 moved rally boundaries on real videos.
-FAST_CHECKPOINT = '3ae84a103f1ba6a7e1662c465a17ab2899f4764d5b4380a189da82774f4f459a'
-FAST_POLICY = ROOT / 'resources/models/rally_decoder_v5_merged75v_ema_6fps.json'
-FAST_POLICY_SHA256 = '1296809b240496f31e4df6e7c1a12ae3dfc44a6330f48c5ab9471f828a92cf5f'
-fast_metadata = json.loads((NATIVE / 'Resources/Models/compiled/MobileNetSmall.mlmodelc/metadata.json').read_text())
-if (len(fast_metadata) != 1 or 'Float16' in fast_metadata[0].get('computePrecision', '')
+# Fast mode ships FP16 (CPU + Neural Engine): verified 0 label mismatches and 0.0 s boundary diff
+# across all 5 validation venues (31,802 frames, 333 C3 clips); see docs/fast-mode-validation.md.
+FAST_CHECKPOINT = 'ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9'
+FAST_POLICY = ROOT / 'resources/models/rally_decoder_v4_balanced_viterbi_ep08_6fps.json'
+FAST_POLICY_SHA256 = '07818555c062683faa71f0caf2b6713168d269a00bb055454eedc9a86a66e9c1'
+fast_metadata = json.loads((NATIVE / 'Resources/Models/compiled/MobileNetV4.mlmodelc/metadata.json').read_text())
+if (len(fast_metadata) != 1 or 'Float16' not in fast_metadata[0].get('computePrecision', '')
   or fast_metadata[0].get('userDefinedMetadata', {}).get('checkpoint_sha256') != FAST_CHECKPOINT):
- raise RuntimeError('MobileNetSmall must be the FP32 conversion of student_last.pt; see macos/ELECTRON.md')
+ raise RuntimeError('MobileNetV4 must be the FP16 conversion of mobilenetv4_v2_ep08_best_f1.pt; see macos/ELECTRON.md')
 if hashlib.sha256(FAST_POLICY.read_bytes()).hexdigest() != FAST_POLICY_SHA256:
  raise RuntimeError(f'Fast-mode decoder policy changed: {FAST_POLICY}')
 def run(*args): return subprocess.check_output(list(map(str,args)),text=True).strip()
@@ -49,7 +50,7 @@ for p in (NATIVE/'Vendor/native/lib').glob('*.dylib'):
  dst=STAGE/'lib'/p.name
  if p.is_symlink(): dst.symlink_to(p.resolve().name)
  else: shutil.copy2(p,dst)
-for name in ['BlurBall','Table','MobileNetSmall']: shutil.copytree(NATIVE/'Resources/Models/compiled'/(name+'.mlmodelc'),STAGE/'Models'/(name+'.mlmodelc'))
+for name in ['BlurBall','Table','MobileNetV4']: shutil.copytree(NATIVE/'Resources/Models/compiled'/(name+'.mlmodelc'),STAGE/'Models'/(name+'.mlmodelc'))
 shutil.copy2(FAST_POLICY,STAGE/'Policies'/FAST_POLICY.name)
 for p in list((STAGE/'lib').glob('*.dylib'))+list((STAGE/'bin').iterdir()):
  if p.is_symlink(): continue
@@ -60,10 +61,11 @@ for p in list((STAGE/'lib').glob('*.dylib'))+list((STAGE/'bin').iterdir()):
   if dep.startswith(str(NATIVE/'Vendor/native')): run('install_name_tool','-change',dep,'@rpath/'+Path(dep).name,p)
   elif dep.startswith('/Users/') or dep.startswith('/opt/homebrew/'): raise RuntimeError(f'External dependency: {dep}')
  if p.parent.name=='lib': run('install_name_tool','-id','@rpath/'+p.name,p)
- for rpath in re.findall(r'cmd LC_RPATH\s+cmdsize \d+\s+path (.*?) \(offset',run('otool','-l',p)):
+ rpaths = re.findall(r'cmd LC_RPATH\s+cmdsize \d+\s+path (.*?) \(offset',run('otool','-l',p))
+ for rpath in rpaths:
   if rpath.startswith('/Users/') or rpath.startswith('/opt/homebrew'): run('install_name_tool','-delete_rpath',rpath,p)
  expected='@loader_path' if p.parent.name=='lib' else '@loader_path/../lib'
- run('install_name_tool','-add_rpath',expected,p)
+ if expected not in rpaths: run('install_name_tool','-add_rpath',expected,p)
  run('codesign','--force','--sign','-',p)
 files=[dict(path=str(p.relative_to(STAGE)),bytes=p.stat().st_size,sha256=digest(p)) for p in sorted(STAGE.rglob('*')) if p.is_file() and not p.is_symlink() and p.name!='manifest.json']
 (STAGE/'manifest.json').write_text(json.dumps(dict(schema_version=1,architecture='arm64',minimum_os='15.0',files=files),indent=2)+'\n')

@@ -286,39 +286,61 @@ final class Worker {
     }
     return points
   }
-  /// Fast mode: 6 Hz full-frame MobileNetV3-Small scores and the frozen v5 decoder.
-  /// Sampling and preprocessing match the Python worker byte for byte; FP32 Core ML on
-  /// the CPU reproduces its ONNX rallies (docs/fast-mode-validation.md).
+  /// Fast mode: 6 Hz center-4:3 340x255 MobileNetV4-Conv-Medium + Balanced Viterbi + C3.
+  /// Sampling and preprocessing match worker/ttcut_worker/mobilenet_sampling.py byte for byte.
   func runFast() throws {
     guard let runtime = request.runtimeDirectory else { throw TTError("INVALID_REQUEST") }
+    let video = request.video
+    let unit = min(video.width / 4, video.height / 3)
+    guard unit > 0 else {
+      throw TTError("INVALID_VIDEO", "Video dimensions are too small for 4:3 center crop")
+    }
     progress("load_model", 0, 1)
     let decoder = try MobileNetRallyDecoder(
       policyURL: URL(fileURLWithPath: runtime).appendingPathComponent("Policies")
         .appendingPathComponent(MobileNetRallyDecoder.policyFilename))
     let config = MLModelConfiguration()
-    config.computeUnits = .cpuOnly
-    let compiled = URL(fileURLWithPath: request.modelsDirectory).appendingPathComponent("MobileNetSmall.mlmodelc")
+    config.computeUnits = .cpuAndNeuralEngine
+    let compiled = URL(fileURLWithPath: request.modelsDirectory).appendingPathComponent("MobileNetV4.mlmodelc")
     guard FileManager.default.fileExists(atPath: compiled.path) else { throw TTError("MODEL_MISSING", compiled.path) }
     let model = try MLModel(contentsOf: compiled, configuration: config)
     progress("load_model", 1, 1)
-    let video = request.video
-    let width = max(1, MobileNetRallyDecoder.pyRound(Double(video.width) * 256 / Double(video.height)))
-    guard width <= 1024 else { throw TTError("VIDEO_ASPECT_UNSUPPORTED", "Video is too wide for fast mode") }
     guard
       let reader = tt_reader_open_sampled(video.path, Int32(video.rotation), video.hdr == .sdr ? 0 : 1, video.fps, 6)
     else { throw nativeError() }
     defer { tt_reader_close(reader) }
     let batchSize = 16
-    let frameValues = 3 * 256 * width
-    let total = max(1, Int(ceil(video.duration * MobileNetRallyDecoder.analysisFPS)))
+    let inputWidth = MobileNetRallyDecoder.inputWidth
+    let inputHeight = MobileNetRallyDecoder.inputHeight
+    let planeSize = inputHeight * inputWidth
+    let frameValues = 3 * planeSize
+    let streamDuration = (video.videoDuration ?? 0) > 0 ? min(video.videoDuration!, video.duration) : video.duration
+    let total = max(1, Int(ceil(streamDuration * MobileNetRallyDecoder.analysisFPS)))
     var scores: [[Double]] = []
     var pending: [Float] = []
     var pendingCount = 0
     func flush() throws {
       guard pendingCount > 0 else { return }
-      let input = try MLMultiArray(shape: [pendingCount, 3, 256, width].map(NSNumber.init), dataType: .float32)
-      pending.withUnsafeBufferPointer {
-        input.dataPointer.copyMemory(from: $0.baseAddress!, byteCount: pending.count * 4)
+      let input = try MLMultiArray(shape: [pendingCount, 3, inputHeight, inputWidth].map(NSNumber.init), dataType: .float32)
+      let inputStrides = input.strides.map(\.intValue)
+      if inputStrides == [frameValues, planeSize, inputWidth, 1] {
+        pending.withUnsafeBufferPointer {
+          input.dataPointer.copyMemory(from: $0.baseAddress!, byteCount: pending.count * MemoryLayout<Float>.size)
+        }
+      } else {
+        let dst = input.dataPointer.assumingMemoryBound(to: Float.self)
+        for b in 0..<pendingCount {
+          let base = b * frameValues
+          for c in 0..<3 {
+            for y in 0..<inputHeight {
+              let srcRow = base + c * planeSize + y * inputWidth
+              let dstRow = b * inputStrides[0] + c * inputStrides[1] + y * inputStrides[2]
+              for x in 0..<inputWidth {
+                dst[dstRow + x * inputStrides[3]] = pending[srcRow + x]
+              }
+            }
+          }
+        }
       }
       let features = try MLDictionaryFeatureProvider(dictionary: ["frames": MLFeatureValue(multiArray: input)])
       guard let logits: MLMultiArray = try model.prediction(from: features).featureValue(for: "logits")?.multiArrayValue,
@@ -329,11 +351,17 @@ final class Worker {
       for row in 0..<pendingCount {
         let values = (0..<3).map { pointer[row * strides[0] + $0 * strides[1]] }
         guard values.allSatisfy({ $0.isFinite }) else { throw TTError("INFERENCE_ERROR", "Non-finite fast-mode scores") }
-        // Float32 softmax, as the Python worker.
+        // Single float32 softmax in fixed order [serve, play, other], matching Python worker.
         let top = values.max()!
         let exponent = values.map { expf($0 - top) }
         let sum = exponent[0] + exponent[1] + exponent[2]
-        scores.append(exponent.map { Double($0 / sum) })
+        guard sum.isFinite, sum > 0 else { throw TTError("INFERENCE_ERROR", "Invalid fast-mode softmax sum") }
+        let probs = exponent.map { Double($0 / sum) }
+        let probSum = probs[0] + probs[1] + probs[2]
+        guard probs.allSatisfy({ $0.isFinite }), abs(probSum - 1.0) <= 1e-4 else {
+          throw TTError("INFERENCE_ERROR", "Invalid fast-mode probabilities")
+        }
+        scores.append(probs)
       }
       pending.removeAll(keepingCapacity: true)
       pendingCount = 0
@@ -345,7 +373,7 @@ final class Worker {
       let status = tt_reader_next(reader, &frame)
       if status < 0 { throw nativeError() }
       if status == 0 { break }
-      guard tt_prepare_mobilenet_small(&frame, Int32(width), &buffer) == 0 else { throw nativeError() }
+      guard tt_prepare_mobilenet_v4(&frame, &buffer) == 0 else { throw nativeError() }
       pending.append(contentsOf: buffer)
       pendingCount += 1
       if pendingCount == batchSize { try autoreleasepool { try flush() } }
@@ -354,15 +382,17 @@ final class Worker {
     guard !scores.isEmpty else { throw TTError("VIDEO_NO_FRAMES", "No frames were decoded") }
     progress("postprocess", 0, 1)
     let recognized = try decoder.recognize(scores, fps: MobileNetRallyDecoder.analysisFPS)
-    let (segments, rallies) = MobileNetRallyDecoder.ttcutRallies(recognized, duration: video.duration)
+    let (segments, rallies) = MobileNetRallyDecoder.ttcutRallies(recognized, duration: streamDuration)
     progress("postprocess", 1, 1)
     var event = WorkerEvent(type: "result", taskID: request.taskID)
-    event.smallSegments = segments
-    event.smallRallies = rallies
+    event.fastSegments = segments
+    event.fastRallies = rallies
     let os = ProcessInfo.processInfo.operatingSystemVersion
-    event.smallModel = SmallModelInfo(
-      computeUnits: "cpuOnly", precision: "float32", batchSize: batchSize, samplingFrameCount: scores.count,
-      inputWidth: width, inputHeight: 256, osVersion: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)")
+    event.fastModel = FastModelInfo(
+      computeUnits: "cpuAndNeuralEngine", precision: "float16", batchSize: batchSize,
+      samplingFrameCount: scores.count, inputWidth: inputWidth, inputHeight: inputHeight,
+      osVersion: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
+      preprocessing: video.hdr == .sdr ? MobileNetRallyDecoder.preprocessing : MobileNetRallyDecoder.hdrPreprocessing)
     emit(event)
   }
   func run() async throws {
