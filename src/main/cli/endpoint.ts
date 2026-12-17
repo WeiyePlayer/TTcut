@@ -7,7 +7,7 @@ import { cliEndpointDescriptorSchema, type CliEndpointDescriptor } from '../../s
 
 /** Each profile (packaged, beta, development, test user-data-dir) gets its own endpoint. */
 function profileHash(userData: string, platform: NodeJS.Platform): string {
-  const normalized = platform === 'win32' ? path.win32.resolve(userData).toLowerCase() : path.resolve(userData);
+  const normalized = platform === 'win32' ? path.win32.resolve(userData).toLowerCase() : path.posix.resolve(userData);
   return createHash('sha256').update(normalized).digest('hex').slice(0, 16);
 }
 
@@ -18,7 +18,7 @@ function profileHash(userData: string, platform: NodeJS.Platform): string {
 export function cliEndpointAddress(userData: string, platform: NodeJS.Platform = process.platform, temporaryDirectory = tmpdir()): { transport: 'pipe' | 'unix'; address: string } {
   const hash = profileHash(userData, platform);
   if (platform === 'win32') return { transport: 'pipe', address: `\\\\.\\pipe\\ttcut-cli-${hash}` };
-  return { transport: 'unix', address: path.join(temporaryDirectory, `ttcut-cli-${hash}.sock`) };
+  return { transport: 'unix', address: path.posix.join(temporaryDirectory, `ttcut-cli-${hash}.sock`) };
 }
 
 export function cliDescriptorPath(userData: string): string {

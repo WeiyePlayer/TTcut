@@ -3,7 +3,7 @@ import type { CoverFrame } from './video-cover';
 
 /** Longest edge of a decoded cover; acceptThumbnail allows up to MAX_THUMBNAIL_EDGE. */
 const COVER_EDGE = 512;
-const DECODE_TIMEOUT_MS = 5_000;
+const DECODE_TIMEOUT_MS = 4_000;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 
 const ROTATE: Record<CoverFrame['rotation'], string | null> = {
@@ -22,8 +22,8 @@ export function decodeCoverFrame(ffmpeg: string, frame: CoverFrame): Promise<Buf
     .filter(Boolean).join(',');
   return new Promise((resolve) => {
     const child = spawn(ffmpeg, [
-      '-hide_banner', '-v', 'error', '-nostdin', '-f', frame.codec, '-i', 'pipe:0',
-      '-frames:v', '1', '-vf', filters, '-pix_fmt', 'yuvj420p', '-c:v', 'mjpeg', '-q:v', '5',
+      '-hide_banner', '-v', 'error', '-nostdin', '-filter_threads', '1', '-threads', '1', '-f', frame.codec, '-i', 'pipe:0',
+      '-frames:v', '1', '-vf', filters, '-pix_fmt', 'yuvj420p', '-c:v', 'mjpeg', '-threads', '1', '-q:v', '5',
       '-f', 'image2pipe', 'pipe:1',
     ], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
     const chunks: Buffer[] = [];
