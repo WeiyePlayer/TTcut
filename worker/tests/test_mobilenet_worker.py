@@ -284,6 +284,8 @@ def test_analysis_produces_schema_v5_result_and_cross_batch_matches(monkeypatch,
         "analysis_fps": 6,
         "clip_policy": {
             "id": CLIP_POLICY_ID,
+            "keep_serve_only": False,
+            "split_merge_max_gap_seconds": 1.5,
             "min_play_with_serve_seconds": 1.5,
             "min_play_without_serve_seconds": 2.0,
             "max_serve_lead_seconds": 2.5,

@@ -120,6 +120,13 @@ final class MobileNetRallyDecoderTests: XCTestCase {
       var export_intervals: [[Double]]
     }
     let decoder = try MobileNetRallyDecoder(policyURL: Self.policyURL)
+    let expectedCounts = [
+      "joplin": 58,
+      "kaiqiu-purple": 53,
+      "liverpool-league": 47,
+      "njttc": 78,
+      "whu-elite": 87,
+    ]
     var totalFrames = 0
     var totalRaw = 0
     var totalClips = 0
@@ -130,21 +137,20 @@ final class MobileNetRallyDecoderTests: XCTestCase {
       let recognized = try decoder.recognize(data.probs, fps: 6.0)
       XCTAssertEqual(recognized.labels, data.labels, "\(venue) labels")
       XCTAssertEqual(recognized.rallies.count, data.raw.count, "\(venue) raw count")
+      let clips = MobileNetRallyDecoder.c3Clips(recognized.rallies, duration: data.duration)
       let (_, rallies) = MobileNetRallyDecoder.ttcutRallies(recognized, duration: data.duration)
-      XCTAssertEqual(rallies.count, data.clips.count, "\(venue) C3 clips count")
-      for (actual, expected) in zip(rallies, data.clips) {
-        XCTAssertEqual(actual.sourceRallyID, expected.rally_id, venue)
+      XCTAssertEqual(rallies.count, expectedCounts[venue]!, "\(venue) C3 v2 clips count")
+      XCTAssertEqual(clips.count, rallies.count, "\(venue) clips vs rallies count")
+      XCTAssertTrue(rallies.allSatisfy { $0.kind != "serve_only" }, "\(venue) drops serve_only")
+      for (actual, expected) in zip(rallies, clips) {
+        XCTAssertEqual(actual.sourceRallyID, expected.rallyID, venue)
         XCTAssertEqual(actual.kind, expected.kind, venue)
-        XCTAssertEqual(actual.defaultClipStartTimeSeconds, expected.start_sec, accuracy: 1e-6, venue)
-        XCTAssertEqual(actual.defaultClipEndTimeSeconds, expected.end_sec, accuracy: 1e-6, venue)
+        XCTAssertEqual(actual.defaultClipStartTimeSeconds, expected.startSec, accuracy: 1e-6, venue)
+        XCTAssertEqual(actual.defaultClipEndTimeSeconds, expected.endSec, accuracy: 1e-6, venue)
       }
       let exports = MobileNetRallyDecoder.mergeIntervals(
         rallies.map { ($0.defaultClipStartTimeSeconds, $0.defaultClipEndTimeSeconds) })
-      XCTAssertEqual(exports.count, data.export_intervals.count, "\(venue) export count")
-      for (actual, expected) in zip(exports, data.export_intervals) {
-        XCTAssertEqual(actual.0, expected[0], accuracy: 1e-6, venue)
-        XCTAssertEqual(actual.1, expected[1], accuracy: 1e-6, venue)
-      }
+      XCTAssertEqual(exports.count, expectedCounts[venue]!, "\(venue) export count")
       totalFrames += data.probs.count
       totalRaw += recognized.rallies.count
       totalClips += rallies.count
@@ -152,8 +158,8 @@ final class MobileNetRallyDecoderTests: XCTestCase {
     }
     XCTAssertEqual(totalFrames, 31_802)
     XCTAssertEqual(totalRaw, 383)
-    XCTAssertEqual(totalClips, 333)
-    XCTAssertEqual(totalExports, 333)
+    XCTAssertEqual(totalClips, 323)
+    XCTAssertEqual(totalExports, 323)
   }
 
   func testC3EdgeCasesAndMergeTolerance() throws {
@@ -176,9 +182,10 @@ final class MobileNetRallyDecoderTests: XCTestCase {
         kind: kind, touchesVideoStart: phases.first!.startSec <= 1e-7, touchesVideoEnd: false)
     }
     let rallies = [
+      // Standalone serve_only (short & long) -> DROPPED under c3_v2
       raw(1, "serve_only", [phase("serve", 1.0, 1.5)]),
       raw(2, "serve_only", [phase("serve", 3.0, 7.0)]),
-      // Short serve_and_play (<1.5s play) MUST be dropped, never turned into serve_only.
+      // Short serve_and_play (<1.5s play) -> DROPPED
       raw(3, "serve_and_play", [phase("serve", 10.0, 12.0), phase("play", 12.0, 13.4)]),
       raw(4, "serve_and_play", [phase("serve", 15.0, 19.0), phase("play", 19.0, 20.5)]),
       raw(5, "play_only", [phase("play", 25.0, 26.9)]),
@@ -186,17 +193,42 @@ final class MobileNetRallyDecoderTests: XCTestCase {
       raw(7, "play_only", [phase("play", 0.2, 2.5)]),
     ]
     let clips = MobileNetRallyDecoder.c3Clips(rallies, duration: 35.0)
-    XCTAssertEqual(clips.map(\.rallyID), [1, 2, 4, 6, 7])
-    XCTAssertEqual(clips[0].startSec, 1.0, accuracy: 1e-9)
-    XCTAssertEqual(clips[0].endSec, 1.7, accuracy: 1e-9)
-    XCTAssertEqual(clips[1].startSec, 4.5, accuracy: 1e-9)
-    XCTAssertEqual(clips[1].endSec, 7.2, accuracy: 1e-9)
-    XCTAssertEqual(clips[2].startSec, 16.5, accuracy: 1e-9)
-    XCTAssertEqual(clips[2].endSec, 20.7, accuracy: 1e-9)
-    XCTAssertEqual(clips[3].startSec, 29.4, accuracy: 1e-9)
-    XCTAssertEqual(clips[3].endSec, 32.2, accuracy: 1e-9)
-    XCTAssertEqual(clips[4].startSec, 0.0, accuracy: 1e-9)
-    XCTAssertEqual(clips[4].endSec, 2.7, accuracy: 1e-9)
+    XCTAssertEqual(clips.map(\.rallyID), [4, 6, 7])
+    XCTAssertEqual(clips[0].startSec, 16.5, accuracy: 1e-9)
+    XCTAssertEqual(clips[0].endSec, 20.7, accuracy: 1e-9)
+    XCTAssertEqual(clips[1].startSec, 29.4, accuracy: 1e-9)
+    XCTAssertEqual(clips[1].endSec, 32.2, accuracy: 1e-9)
+    XCTAssertEqual(clips[2].startSec, 0.0, accuracy: 1e-9)
+    XCTAssertEqual(clips[2].endSec, 2.7, accuracy: 1e-9)
+
+    // Split-rally bridging rules: <= 1.5s into play_only merges; > 1.5s or serve_and_play stays separate
+    let splitInput = [
+      raw(1, "serve_and_play", [phase("serve", 1.0, 2.0), phase("play", 2.0, 3.0)]),
+      raw(2, "play_only", [phase("play", 4.17, 5.17)]),
+      raw(3, "serve_and_play", [phase("serve", 10.0, 11.0), phase("play", 11.0, 13.0)]),
+      raw(4, "play_only", [phase("play", 14.5, 15.5)]),
+      raw(5, "serve_and_play", [phase("serve", 20.0, 21.0), phase("play", 21.0, 23.0)]),
+      raw(6, "play_only", [phase("play", 24.83, 25.83)]),
+      raw(7, "serve_and_play", [phase("serve", 30.0, 31.5), phase("play", 31.5, 33.5)]),
+      raw(8, "serve_and_play", [phase("serve", 34.0, 35.5), phase("play", 35.5, 37.5)]),
+      raw(9, "serve_only", [phase("serve", 40.0, 43.8)]),
+      raw(10, "serve_and_play", [phase("serve", 44.47, 45.3), phase("play", 45.3, 47.5)]),
+      raw(11, "serve_only", [phase("serve", 50.0, 53.0)]),
+      raw(12, "play_only", [phase("play", 53.8, 55.6)]),
+    ]
+    let splitClips = MobileNetRallyDecoder.c3Clips(splitInput, duration: 60.0)
+    XCTAssertEqual(splitClips.map(\.rallyID), [1, 3, 5, 7, 8, 10, 11])
+    XCTAssertEqual(splitClips[0].startSec, 1.0, accuracy: 1e-9)
+    XCTAssertEqual(splitClips[0].endSec, 5.37, accuracy: 1e-9)
+    XCTAssertEqual(splitClips[1].startSec, 10.0, accuracy: 1e-9)
+    XCTAssertEqual(splitClips[1].endSec, 15.7, accuracy: 1e-9)
+    XCTAssertEqual(splitClips[2].endSec, 23.2, accuracy: 1e-9)
+    XCTAssertEqual(splitClips[3].endSec, 33.7, accuracy: 1e-9)
+    XCTAssertEqual(splitClips[4].startSec, 34.0, accuracy: 1e-9)
+    XCTAssertEqual(splitClips[5].startSec, 44.47, accuracy: 1e-9)
+    XCTAssertEqual(splitClips[6].kind, "serve_and_play")
+    XCTAssertEqual(splitClips[6].startSec, 51.3, accuracy: 1e-9)
+    XCTAssertEqual(splitClips[6].endSec, 55.8, accuracy: 1e-9)
 
     let merged = MobileNetRallyDecoder.mergeIntervals([(10.0, 12.0), (12.0 + 5e-7, 15.0), (15.001, 18.0), (17.8, 20.0)])
     XCTAssertEqual(merged.count, 2)

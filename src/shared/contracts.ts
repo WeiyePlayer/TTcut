@@ -39,14 +39,16 @@ export const MOBILENET_SMALL = {
 } as const;
 export const MOBILENET_V4 = {
   checkpoint_sha256: 'ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9',
-  config_sha256: '76604e261f27eec042cfb1fd3f44dbee00d256a7adfff31b43877fc871562cd8',
+  config_sha256: '07818555c062683faa71f0caf2b6713168d269a00bb055454eedc9a86a66e9c1',
   model_id: 'mobilenetv4_conv_medium_v2_ep08_ema',
   decoder_id: 'E5a_sm_moving_average0.50_vit_sc0.15_m1.15_cb0.70',
   algorithm: 'balanced_viterbi_v1',
-  clip_policy_id: 'c3_v1',
+  clip_policy_id: 'c3_v2',
   analysis_fps: 6,
   input_width: 340,
   input_height: 255,
+  keep_serve_only: false,
+  split_merge_max_gap_seconds: 1.5,
   min_play_with_serve_seconds: 1.5,
   min_play_without_serve_seconds: 2.0,
   max_serve_lead_seconds: 2.5,
@@ -544,7 +546,7 @@ export const mobilenetV4RallySchema = z.object({
   source_rally_id: z.number().int().positive(),
   start_time_seconds: finiteNumber.nonnegative(),
   end_time_seconds: finiteNumber.positive(),
-  kind: z.enum(['serve_and_play', 'serve_only', 'play_only']),
+  kind: z.enum(['serve_and_play', 'play_only']),
   has_serve: z.boolean(),
   has_play: z.boolean(),
   touches_video_start: z.boolean(),
@@ -1007,6 +1009,8 @@ export const mobilenetV4AnalysisResultV5Schema = analysisResultBaseSchema.extend
     analysis_fps: z.literal(MOBILENET_V4.analysis_fps),
     clip_policy: z.object({
       id: z.literal(MOBILENET_V4.clip_policy_id),
+      keep_serve_only: z.literal(MOBILENET_V4.keep_serve_only),
+      split_merge_max_gap_seconds: z.literal(MOBILENET_V4.split_merge_max_gap_seconds),
       min_play_with_serve_seconds: z.literal(MOBILENET_V4.min_play_with_serve_seconds),
       min_play_without_serve_seconds: z.literal(MOBILENET_V4.min_play_without_serve_seconds),
       max_serve_lead_seconds: z.literal(MOBILENET_V4.max_serve_lead_seconds),
@@ -1095,13 +1099,11 @@ export const mobilenetV4AnalysisResultV5Schema = analysisResultBaseSchema.extend
       }
       const firstPlay = rally.phases.find((phase) => phase.label === 'play')!;
       expectedDefaultStart = Math.max(rally.start_time_seconds, firstPlay.start_sec - MOBILENET_V4.max_serve_lead_seconds);
-    } else if (rally.kind === 'play_only') {
+    } else {
       if (playSeconds + 1e-9 < MOBILENET_V4.min_play_without_serve_seconds) {
         invalid('Play-only rallies require at least 2.0 seconds of play');
       }
       expectedDefaultStart = Math.max(0, rally.start_time_seconds - MOBILENET_V4.fallback_lead_seconds);
-    } else {
-      expectedDefaultStart = Math.max(rally.start_time_seconds, rally.end_time_seconds - MOBILENET_V4.max_serve_lead_seconds);
     }
     if (Math.abs(rally.default_clip_start_time_seconds - expectedDefaultStart) > SMALL_EPSILON) {
       invalid('Default clip start must match C3 policy');

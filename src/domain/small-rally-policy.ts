@@ -14,7 +14,9 @@ export const SMALL_MIN_PLAY_SECONDS = MOBILENET_SMALL.min_play_seconds;
 export const SMALL_SERVE_LEAD_SECONDS = 0.6;
 export const SMALL_POST_ROLL_SECONDS = 0.2;
 
-/** MobileNetV4 Balanced Viterbi + C3 clip policy constants. */
+/** MobileNetV4 Balanced Viterbi + C3 v2 clip policy constants. */
+export const C3_KEEP_SERVE_ONLY = MOBILENET_V4.keep_serve_only;
+export const C3_SPLIT_MERGE_MAX_GAP_SECONDS = MOBILENET_V4.split_merge_max_gap_seconds;
 export const C3_MIN_PLAY_WITH_SERVE_SECONDS = MOBILENET_V4.min_play_with_serve_seconds;
 export const C3_MIN_PLAY_WITHOUT_SERVE_SECONDS = MOBILENET_V4.min_play_without_serve_seconds;
 export const C3_MAX_SERVE_LEAD_SECONDS = MOBILENET_V4.max_serve_lead_seconds;
@@ -45,7 +47,7 @@ export function keepsC3Rally(
   const start = Math.max(0, rally.start_time_seconds);
   const end = videoDuration !== undefined ? Math.min(videoDuration, rally.end_time_seconds) : rally.end_time_seconds;
   if (end <= start) return false;
-  if (rally.kind === 'serve_only') return true;
+  if (rally.kind === 'serve_only') return C3_KEEP_SERVE_ONLY;
   const playSeconds = smallPlayDuration({
     phases: rally.phases,
     start_time_seconds: start,

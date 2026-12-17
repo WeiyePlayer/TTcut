@@ -42,7 +42,7 @@ MOBILENET_V4_SHAPES = (
 )
 MOBILENET_V4_PROBABILITY_MAX_ABS = 1e-5
 POLICY_FILENAME = "rally_decoder_v4_balanced_viterbi_ep08_6fps.json"
-POLICY_SHA256 = "76604e261f27eec042cfb1fd3f44dbee00d256a7adfff31b43877fc871562cd8"
+POLICY_SHA256 = "07818555c062683faa71f0caf2b6713168d269a00bb055454eedc9a86a66e9c1"
 
 
 class BlurBallScaleZero(nn.Module):

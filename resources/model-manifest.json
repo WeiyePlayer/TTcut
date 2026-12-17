@@ -99,8 +99,8 @@
       "model_id": "mobilenetv4_conv_medium_v2_ep08_ema",
       "decoder_id": "E5a_sm_moving_average0.50_vit_sc0.15_m1.15_cb0.70",
       "filename": "rally_decoder_v4_balanced_viterbi_ep08_6fps.json",
-      "size_bytes": 1443,
-      "sha256": "76604e261f27eec042cfb1fd3f44dbee00d256a7adfff31b43877fc871562cd8",
+      "size_bytes": 1513,
+      "sha256": "07818555c062683faa71f0caf2b6713168d269a00bb055454eedc9a86a66e9c1",
       "bound_checkpoint_sha256": "ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9"
     }
   ]

@@ -26,32 +26,59 @@ OUTPUT = ROOT / "macos/Tests/Core/Fixtures/mobilenet-v4-parity.json"
 FPS = 6.0
 
 
-def reference_c3_clips(raw_rallies: list[dict], duration_sec: float) -> tuple[list[dict], list[list[float]]]:
-    clips: list[dict] = []
+def merge_split_rallies(raw_rallies: list[dict], max_gap_sec: float = 1.5) -> list[dict]:
+    merged: list[dict] = []
     for r in raw_rallies:
+        copy = {**r, "phases": [dict(p) for p in r["phases"]]}
+        if (
+            max_gap_sec > 0.0
+            and merged
+            and copy["kind"] == "play_only"
+            and -1e-9 <= float(copy["start_sec"]) - float(merged[-1]["end_sec"]) <= max_gap_sec + 1e-9
+        ):
+            prev = merged[-1]
+            prev["end_sec"] = float(copy["end_sec"])
+            prev["duration_sec"] = float(prev["end_sec"]) - float(prev["start_sec"])
+            prev["phases"].extend(copy["phases"])
+            prev["has_play"] = True
+            prev["kind"] = "serve_and_play" if prev["has_serve"] else "play_only"
+            prev["touches_video_end"] = bool(copy["touches_video_end"])
+            continue
+        merged.append(copy)
+    return merged
+
+
+def reference_c3_clips(raw_rallies: list[dict], duration_sec: float) -> tuple[list[dict], list[list[float]]]:
+    duration = float(duration_sec)
+    in_bounds = [r for r in raw_rallies if float(r["start_sec"]) < duration]
+    clips: list[dict] = []
+    for r in merge_split_rallies(in_bounds, max_gap_sec=1.5):
         start = max(0.0, float(r["start_sec"]))
-        end = min(float(duration_sec), float(r["end_sec"]))
+        end = min(duration, float(r["end_sec"]))
         if end <= start:
             continue
         kind = r["kind"]
-        play_phases = [p for p in r["phases"] if p["label"] == "play"]
+        if kind == "serve_only":
+            continue
+        play_phases = [
+            p for p in r["phases"]
+            if p["label"] == "play" and min(end, float(p["end_sec"])) > max(start, float(p["start_sec"]))
+        ]
         play_dur = sum(
-            max(0.0, min(end, float(p["end_sec"])) - max(start, float(p["start_sec"])))
+            min(end, float(p["end_sec"])) - max(start, float(p["start_sec"]))
             for p in play_phases
         )
-        if kind == "serve_only":
-            clip_start = max(start, end - 2.5)
-        elif kind == "serve_and_play":
-            if play_dur + 1e-9 < 1.5:
+        if kind == "serve_and_play":
+            if not play_phases or play_dur + 1e-9 < 1.5:
                 continue
-            clip_start = max(start, float(play_phases[0]["start_sec"]) - 2.5)
+            clip_start = max(start, max(start, float(play_phases[0]["start_sec"])) - 2.5)
         elif kind == "play_only":
             if play_dur + 1e-9 < 2.0:
                 continue
             clip_start = max(0.0, start - 0.6)
         else:
             raise ValueError(kind)
-        clip_end = min(float(duration_sec), end + 0.2)
+        clip_end = min(duration, end + 0.2)
         clips.append({
             "rally_id": int(r["rally_id"]),
             "kind": kind,
@@ -99,6 +126,15 @@ def synthetic_cases() -> list[tuple[str, np.ndarray, float]]:
         ("synthetic-boundaries-and-overlap",
          blocks([(1, 18), (2, 3), (0, 6), (1, 15), (0, 12), (1, 12)], 0.15),
          66 / FPS - 0.1),
+        # Split rally bridging (<= 1.5 s into play_only merges; > 1.5 s and serve_and_play do NOT)
+        ("synthetic-split-rally-merge",
+         blocks([
+             (2, 12), (0, 6), (1, 6), (2, 7), (1, 8),  # 1.17s gap -> merges (1.0+1.33=2.33s >= 1.5s)
+             (2, 18), (0, 12), (1, 12), (2, 11), (1, 15),  # 1.83s gap > 1.5s -> stays separate
+             (2, 12), (0, 12), (1, 12), (2, 4), (0, 12), (1, 12),  # 0.67s gap into serve_and_play -> stays separate
+             (2, 12),
+         ], 0.15),
+         173 / FPS),
         # Single frame & uniform probabilities
         ("synthetic-single-frame", blocks([(1, 1)], 0.1), 1 / FPS),
         ("synthetic-uniform", np.full((24, 3), 1 / 3, dtype=np.float32), 24 / FPS),

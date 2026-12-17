@@ -13,7 +13,7 @@ if len(ball_metadata) != 1 or 'Float16' not in ball_metadata[0].get('computePrec
 # across all 5 validation venues (31,802 frames, 333 C3 clips); see docs/fast-mode-validation.md.
 FAST_CHECKPOINT = 'ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9'
 FAST_POLICY = ROOT / 'resources/models/rally_decoder_v4_balanced_viterbi_ep08_6fps.json'
-FAST_POLICY_SHA256 = '76604e261f27eec042cfb1fd3f44dbee00d256a7adfff31b43877fc871562cd8'
+FAST_POLICY_SHA256 = '07818555c062683faa71f0caf2b6713168d269a00bb055454eedc9a86a66e9c1'
 fast_metadata = json.loads((NATIVE / 'Resources/Models/compiled/MobileNetV4.mlmodelc/metadata.json').read_text())
 if (len(fast_metadata) != 1 or 'Float16' not in fast_metadata[0].get('computePrecision', '')
   or fast_metadata[0].get('userDefinedMetadata', {}).get('checkpoint_sha256') != FAST_CHECKPOINT):

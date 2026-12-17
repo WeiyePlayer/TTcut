@@ -20,14 +20,16 @@ CLASSES = ("serve", "play", "other")
 SERVE, PLAY, OTHER = 0, 1, 2
 
 POLICY_FILENAME = "rally_decoder_v4_balanced_viterbi_ep08_6fps.json"
-POLICY_SHA256 = "76604e261f27eec042cfb1fd3f44dbee00d256a7adfff31b43877fc871562cd8"
+POLICY_SHA256 = "07818555c062683faa71f0caf2b6713168d269a00bb055454eedc9a86a66e9c1"
 CHECKPOINT_SHA256 = "ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9"
 MODEL_ID = "mobilenetv4_conv_medium_v2_ep08_ema"
 DECODER_ID = "E5a_sm_moving_average0.50_vit_sc0.15_m1.15_cb0.70"
 ALGORITHM = "balanced_viterbi_v1"
-CLIP_POLICY_ID = "c3_v1"
+CLIP_POLICY_ID = "c3_v2"
 ANALYSIS_FPS = 6.0
 
+KEEP_SERVE_ONLY = False
+SPLIT_MERGE_MAX_GAP_SECONDS = 1.5
 MIN_PLAY_WITH_SERVE_SECONDS = 1.5
 MIN_PLAY_WITHOUT_SERVE_SECONDS = 2.0
 MAX_SERVE_LEAD_SECONDS = 2.5
@@ -56,6 +58,8 @@ REQUIRED_DECODER_FIELDS = {
 
 REQUIRED_CLIP_POLICY_FIELDS = {
     "id",
+    "keep_serve_only",
+    "split_merge_max_gap_seconds",
     "min_play_with_serve_seconds",
     "min_play_without_serve_seconds",
     "max_serve_lead_seconds",
@@ -114,6 +118,8 @@ def validate_policy(policy: object) -> None:
             raise ValueError("clip_policy")
         if (
             clip_policy["id"] != CLIP_POLICY_ID
+            or clip_policy["keep_serve_only"] is not KEEP_SERVE_ONLY
+            or float(clip_policy["split_merge_max_gap_seconds"]) != SPLIT_MERGE_MAX_GAP_SECONDS
             or float(clip_policy["min_play_with_serve_seconds"]) != MIN_PLAY_WITH_SERVE_SECONDS
             or float(clip_policy["min_play_without_serve_seconds"]) != MIN_PLAY_WITHOUT_SERVE_SECONDS
             or float(clip_policy["max_serve_lead_seconds"]) != MAX_SERVE_LEAD_SECONDS
@@ -458,33 +464,72 @@ def merge_intervals(
     return merged
 
 
-def c3_clips(raw_rallies: list[dict], duration_sec: float) -> list[dict]:
-    """Apply C3 filtering and default clip boundaries to raw rallies."""
-    clips: list[dict] = []
+def merge_split_rallies(
+    raw_rallies: list[dict],
+    max_gap_sec: float = SPLIT_MERGE_MAX_GAP_SECONDS,
+) -> list[dict]:
+    """Bridge short mid-rally ``other`` gaps when play resumes without a new serve."""
+    if not raw_rallies:
+        return []
+    merged: list[dict] = []
     for rally in raw_rallies:
+        copy = {
+            **rally,
+            "phases": [dict(phase) for phase in rally["phases"]],
+        }
+        if (
+            max_gap_sec > 0.0
+            and merged
+            and copy["kind"] == "play_only"
+            and -1e-9 <= float(copy["start_sec"]) - float(merged[-1]["end_sec"]) <= max_gap_sec + 1e-9
+        ):
+            previous = merged[-1]
+            previous["end_sec"] = float(copy["end_sec"])
+            previous["duration_sec"] = float(previous["end_sec"]) - float(previous["start_sec"])
+            previous["phases"].extend(copy["phases"])
+            previous["has_play"] = True
+            previous["kind"] = "serve_and_play" if previous["has_serve"] else "play_only"
+            previous["touches_video_end"] = bool(copy["touches_video_end"])
+            continue
+        merged.append(copy)
+    return merged
+
+
+def c3_clips(raw_rallies: list[dict], duration_sec: float) -> list[dict]:
+    """Apply C3 v2 split-rally merge, filtering, and default clip boundaries."""
+    duration = float(duration_sec)
+    in_bounds = [rally for rally in raw_rallies if float(rally["start_sec"]) < duration]
+    clips: list[dict] = []
+    for rally in merge_split_rallies(in_bounds, max_gap_sec=SPLIT_MERGE_MAX_GAP_SECONDS):
         start = max(0.0, float(rally["start_sec"]))
-        end = min(float(duration_sec), float(rally["end_sec"]))
+        end = min(duration, float(rally["end_sec"]))
         if end <= start:
             continue
         kind = rally["kind"]
-        play = [phase for phase in rally["phases"] if phase["label"] == "play"]
+        play = [
+            phase for phase in rally["phases"]
+            if phase["label"] == "play"
+            and min(end, float(phase["end_sec"])) > max(start, float(phase["start_sec"]))
+        ]
         play_seconds = sum(
-            max(0.0, min(end, float(phase["end_sec"])) - max(start, float(phase["start_sec"])))
+            min(end, float(phase["end_sec"])) - max(start, float(phase["start_sec"]))
             for phase in play
         )
         if kind == "serve_only":
+            if not KEEP_SERVE_ONLY:
+                continue
             clip_start = max(start, end - MAX_SERVE_LEAD_SECONDS)
         elif kind == "serve_and_play":
-            if play_seconds + 1e-9 < MIN_PLAY_WITH_SERVE_SECONDS:
+            if not play or play_seconds + 1e-9 < MIN_PLAY_WITH_SERVE_SECONDS:
                 continue
-            clip_start = max(start, float(play[0]["start_sec"]) - MAX_SERVE_LEAD_SECONDS)
+            clip_start = max(start, max(start, float(play[0]["start_sec"])) - MAX_SERVE_LEAD_SECONDS)
         elif kind == "play_only":
             if play_seconds + 1e-9 < MIN_PLAY_WITHOUT_SERVE_SECONDS:
                 continue
             clip_start = max(0.0, start - FALLBACK_LEAD_SECONDS)
         else:
             raise ValueError(f"Unsupported rally kind: {kind}")
-        clip_end = min(float(duration_sec), end + POST_ROLL_SECONDS)
+        clip_end = min(duration, end + POST_ROLL_SECONDS)
         clips.append({
             "rally_id": int(rally["rally_id"]),
             "kind": kind,
@@ -496,7 +541,7 @@ def c3_clips(raw_rallies: list[dict], duration_sec: float) -> list[dict]:
 
 
 def ttcut_rallies(recognized: dict, duration: float) -> tuple[list[dict], list[dict]]:
-    """Clip raw segments to ``duration`` and apply C3 filtering + default bounds."""
+    """Clip raw segments to ``duration`` and apply C3 v2 merge, filtering, and default bounds."""
     duration = float(duration)
 
     def clipped(values: list[dict], lower: float = 0.0, upper: float = duration) -> list[dict]:
@@ -516,22 +561,23 @@ def ttcut_rallies(recognized: dict, duration: float) -> tuple[list[dict], list[d
                     })
         return output
 
+    in_bounds = [rally for rally in recognized["rallies"] if float(rally["start_sec"]) < duration]
     rallies = []
-    for source in recognized["rallies"]:
+    for source in merge_split_rallies(in_bounds, max_gap_sec=SPLIT_MERGE_MAX_GAP_SECONDS):
         start = max(0.0, float(source["start_sec"]))
         end = min(duration, float(source["end_sec"]))
         if end <= start:
             continue
         kind = source["kind"]
-        play_phases = [phase for phase in source["phases"] if phase["label"] == "play"]
-        play_duration = sum(
-            max(0.0, min(end, float(phase["end_sec"])) - max(start, float(phase["start_sec"])))
-            for phase in play_phases
-        )
+        retained_phases = clipped(source["phases"], lower=start, upper=end)
+        play_phases = [phase for phase in retained_phases if phase["label"] == "play"]
+        play_duration = sum(float(phase["duration_sec"]) for phase in play_phases)
         if kind == "serve_only":
+            if not KEEP_SERVE_ONLY:
+                continue
             clip_start = max(start, end - MAX_SERVE_LEAD_SECONDS)
         elif kind == "serve_and_play":
-            if play_duration + 1e-9 < MIN_PLAY_WITH_SERVE_SECONDS:
+            if not play_phases or play_duration + 1e-9 < MIN_PLAY_WITH_SERVE_SECONDS:
                 continue
             clip_start = max(start, float(play_phases[0]["start_sec"]) - MAX_SERVE_LEAD_SECONDS)
         elif kind == "play_only":
@@ -541,7 +587,6 @@ def ttcut_rallies(recognized: dict, duration: float) -> tuple[list[dict], list[d
         else:
             raise ValueError(f"Unsupported rally kind: {kind}")
         clip_end = min(duration, end + POST_ROLL_SECONDS)
-        retained_phases = clipped(source["phases"], lower=start, upper=end)
         index = len(rallies) + 1
         rallies.append({
             "id": f"rally_{index:03d}",

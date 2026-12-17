@@ -125,6 +125,8 @@ function fastResult(result: NativeEvent, video: AnalysisResultV1['video'], sourc
       analysis_fps: MOBILENET_V4.analysis_fps,
       clip_policy: {
         id: MOBILENET_V4.clip_policy_id,
+        keep_serve_only: MOBILENET_V4.keep_serve_only,
+        split_merge_max_gap_seconds: MOBILENET_V4.split_merge_max_gap_seconds,
         min_play_with_serve_seconds: MOBILENET_V4.min_play_with_serve_seconds,
         min_play_without_serve_seconds: MOBILENET_V4.min_play_without_serve_seconds,
         max_serve_lead_seconds: MOBILENET_V4.max_serve_lead_seconds,

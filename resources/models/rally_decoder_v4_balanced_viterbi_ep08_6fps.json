@@ -10,7 +10,7 @@
   "model_id": "mobilenetv4_conv_medium_v2_ep08_ema",
   "decoder_id": "E5a_sm_moving_average0.50_vit_sc0.15_m1.15_cb0.70",
   "algorithm": "balanced_viterbi_v1",
-  "clip_policy_id": "c3_v1",
+  "clip_policy_id": "c3_v2",
   "preprocessing": "ffmpeg_setpts_fps6_near_center4x3_bicubic_340x255_imagenet_v1",
   "decoder": {
     "serve_bias": 0.0,
@@ -51,7 +51,9 @@
     "post_lookback": null
   },
   "clip_policy": {
-    "id": "c3_v1",
+    "id": "c3_v2",
+    "keep_serve_only": false,
+    "split_merge_max_gap_seconds": 1.5,
     "min_play_with_serve_seconds": 1.5,
     "min_play_without_serve_seconds": 2.0,
     "max_serve_lead_seconds": 2.5,

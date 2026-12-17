@@ -12,7 +12,7 @@ if (manifest.schema_version !== 3 || manifest.opset !== 20 || !Array.isArray(man
 }
 
 const FAST_CHECKPOINT_SHA256 = 'ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9';
-const FAST_POLICY_SHA256 = '76604e261f27eec042cfb1fd3f44dbee00d256a7adfff31b43877fc871562cd8';
+const FAST_POLICY_SHA256 = '07818555c062683faa71f0caf2b6713168d269a00bb055454eedc9a86a66e9c1';
 const expectedNames = new Set(['table_analyze.onnx', 'blurball_best.onnx', 'mobilenetv4_v2_ep08_fp32.onnx']);
 const modelsDirectory = path.join(root, 'resources', 'models');
 const forbiddenLocalTestWeights = new Set(['analyze.pt', 'tracknet_best.pt']);

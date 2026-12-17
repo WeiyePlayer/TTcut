@@ -2,8 +2,8 @@
 
 快速模式使用冻结的 **MobileNetV4-Conv-Medium V2 ep08 EMA** 模型（`mobilenetv4_v2_ep08_best_f1.pt`，
 SHA-256 `ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9`）与
-Balanced Viterbi + C3 6 fps 策略（`rally_decoder_v4_balanced_viterbi_ep08_6fps.json`，
-SHA-256 `76604e261f27eec042cfb1fd3f44dbee00d256a7adfff31b43877fc871562cd8`）。
+Balanced Viterbi + C3 v2 6 fps 策略（`rally_decoder_v4_balanced_viterbi_ep08_6fps.json`，
+SHA-256 `07818555c062683faa71f0caf2b6713168d269a00bb055454eedc9a86a66e9c1`）。
 本记录只说明两端工程实现与冻结交付参考的一致性、性能与包体影响，**不**重新评估训练准确率；
 识别准确率以交付基线为准。旧版 `mobilenet_small` 结果 schema v4 的严格历史读取与原 2 秒剪辑语义继续保留。
 
@@ -15,7 +15,7 @@ SHA-256 `76604e261f27eec042cfb1fd3f44dbee00d256a7adfff31b43877fc871562cd8`）。
 - **资产与哈希**：
   - 源权重 `mobilenetv4_v2_ep08_best_f1.pt`：`ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9`
   - ONNX `mobilenetv4_v2_ep08_fp32.onnx`（33,999,886 B，opset 20，动态 `batch`，固定 `3×255×340`，`Reshape allowzero=0`）：`3af6b91888a7715e3a73b41c5749cdbcb0865daccf3467fc88c1d6f603b74005`
-  - 策略 `rally_decoder_v4_balanced_viterbi_ep08_6fps.json`（1,443 B，LF 冻结）：`76604e261f27eec042cfb1fd3f44dbee00d256a7adfff31b43877fc871562cd8`
+  - 策略 `rally_decoder_v4_balanced_viterbi_ep08_6fps.json`（1,513 B，LF 冻结）：`07818555c062683faa71f0caf2b6713168d269a00bb055454eedc9a86a66e9c1`（`c3_v2`：不再保留独立 `serve_only`，并在 C3 过滤前桥接 `≤ 1.5 s` 且续接 `play_only` 的回合中段遮挡/高球切分）
   - macOS Core ML `MobileNetV4.mlmodelc`（FP16 `CPU_AND_NE`，16,938,817 B，由交付 `MobileNetV4_ep08_fp16.mlpackage` 编译，`checkpoint_sha256` 绑定上述权重）
 - **独立纯 PyTorch 架构核验**：`scripts/mobilenet_v4_model.py`（零 `timm` 依赖）与 `timm.create_model("mobilenetv4_conv_medium.e500_r256_in1k")` 逐元素对照，最大绝对误差 **`0.0`**；`scripts/export-onnx-models.py` 导出检查与交付 ONNX 均通过 batch 1/4/8/16/32（概率最大误差 `≤ 1e-5`）及 free-dimension override（`ORT_DISABLE_ALL`）检查。
 
@@ -25,16 +25,16 @@ SHA-256 `76604e261f27eec042cfb1fd3f44dbee00d256a7adfff31b43877fc871562cd8`）。
 直接输入 Windows Python 端口（`worker/ttcut_worker/mobilenet_decoder.py`）和 macOS Swift 端口
 （`macos/Sources/Core/MobileNetRallyDecoder.swift`）：
 
-| 场馆 | 样本帧 | raw 回合 | C3 片段 | 导出区间 | Python vs 冻结参考 | Swift vs 冻结参考 |
-| --- | ---: | ---: | ---: | ---: | --- | --- |
-| `joplin` | 5,833 | 62 | 59 | 59 | 标签/类型/ID 全一致，最大边界差 `0.0 s` | 标签/类型/ID 全一致，最大边界差 `0.0 s` |
-| `kaiqiu-purple` | 5,080 | 58 | 54 | 54 | 标签/类型/ID 全一致，最大边界差 `0.0 s` | 标签/类型/ID 全一致，最大边界差 `0.0 s` |
-| `liverpool-league` | 4,615 | 63 | 49 | 49 | 标签/类型/ID 全一致，最大边界差 `0.0 s` | 标签/类型/ID 全一致，最大边界差 `0.0 s` |
-| `njttc` | 8,190 | 100 | 82 | 82 | 标签/类型/ID 全一致，最大边界差 `0.0 s` | 标签/类型/ID 全一致，最大边界差 `0.0 s` |
-| `whu-elite` | 8,084 | 100 | 89 | 89 | 标签/类型/ID 全一致，最大边界差 `0.0 s` | 标签/类型/ID 全一致，最大边界差 `0.0 s` |
-| **合计** | **31,802** | **383** | **333**（320 `serve_and_play` / 10 `serve_only` / 3 `play_only`） | **333** | **0 差异（`0.0 s`）** | **0 差异（`0.0 s`）** |
+| 场馆 | 样本帧 | raw 回合（Balanced Viterbi） | C3 v2 片段 | 导出区间 | Python vs Swift（及参考解码） |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `joplin` | 5,833 | 62 | 58 | 58 | 标签/raw 与冻结参考 `0.0 s` 一致；C3 v2 两端 `0.0 s` 一致（去 1 条 `serve_only`，合并 `#47` 挑高球扣杀断尾） |
+| `kaiqiu-purple` | 5,080 | 58 | 53 | 53 | 标签/raw 与冻结参考 `0.0 s` 一致；C3 v2 两端 `0.0 s` 一致（去 1 条开场 `serve_only`） |
+| `liverpool-league` | 4,615 | 63 | 47 | 47 | 标签/raw 与冻结参考 `0.0 s` 一致；C3 v2 两端 `0.0 s` 一致（去片头字幕与片尾黑屏 2 条 `serve_only`） |
+| `njttc` | 8,190 | 100 | 78 | 78 | 标签/raw 与冻结参考 `0.0 s` 一致；C3 v2 两端 `0.0 s` 一致（去 4 条捡球/垫球 `serve_only`） |
+| `whu-elite` | 8,084 | 100 | 87 | 87 | 标签/raw 与冻结参考 `0.0 s` 一致；C3 v2 两端 `0.0 s` 一致（去 2 条 `serve_only`，合并 `#2` 路人遮挡后半段） |
+| **合计** | **31,802** | **383** | **323**（320 `serve_and_play` / 0 `serve_only` / 3 `play_only`） | **323** | **0 差异（`0.0 s`）** |
 
-- 仓库内提交紧凑回归固件 `macos/Tests/Core/Fixtures/mobilenet-v4-parity.json`（12 用例：5 场馆真实片段 + 7 组 C3 边界合成用例，覆盖全部三种类型），Python `test_mobilenet_decoder.py` 与 Swift `MobileNetRallyDecoderTests` 共用；设置 `TTCUT_V4_FIXTURES_DIR` 时两端测试都会执行全部 31,802 帧完整核验。
+- 仓库内提交紧凑回归固件 `macos/Tests/Core/Fixtures/mobilenet-v4-parity.json`（13 用例：5 场馆真实片段 + 8 组 C3 v2 边界与切分合并合成用例），Python `test_mobilenet_decoder.py` 与 Swift `MobileNetRallyDecoderTests` 共用；设置 `TTCUT_V4_FIXTURES_DIR` 时两端测试都会执行全部 31,802 帧完整核验。
 
 ## 2. 预处理与跨平台逐字节一致性
 
@@ -102,10 +102,10 @@ SHA-256 `76604e261f27eec042cfb1fd3f44dbee00d256a7adfff31b43877fc871562cd8`）。
 
 - `npm run typecheck`：0 错误。
 - `npm test`（Vitest 全量）：`102 passed / 891 passed`（含 `analysis-fast-mode`、`small-rally-policy` 新旧双版本、`component-inspection`、`macos-runtime`、`app-workflow`、`multi-task-page`）。
-- `pytest worker/tests`（含 `TTCUT_V4_FIXTURES_DIR` 全 5 场馆）：`296 passed`。
+- `pytest worker/tests`（含 `TTCUT_V4_FIXTURES_DIR` 全 5 场馆）：`298 passed`。
 - `TTCUT_NATIVE_TESTS=1 swift test --package-path macos`（全量含标准模式 + 全 5 场馆 Swift 解码器 + 11 组视频逐字节采样）：全部通过，0 失败。
 - `npm run package:mac` + `scripts/verify-macos-bundle.py`：`out/TTcut-darwin-arm64/TTcut.app` 通过 32 个 arm64 Mach-O 文件、签名、最小系统 15.0 与依赖隔离审计。
-- 打包产物 Electron 实机验证：覆盖设置切换、跳过标定、单任务 v5 识别（含 `serve_only` / `serve_and_play` / `play_only`）、整片导出、纯发球自定义调整与独立片段/XML 导出、v5 与旧 v4 历史重开不重算及旧 2 秒语义保持、批量导出、分析中途取消清理并重试、以及标准模式全流程回归（`verify-electron-macos.mjs`）。
+- 打包产物实机验证：在原 `c3_v1` 上完成 Electron 全流程及标准模式回归（`verify-electron-macos.mjs`）；升级 `c3_v2` 后完成全量 TypeScript / Python / Swift 自动化回归及打包产物真实视频核验（含 `杜比视界.mp4` 与 5 场馆同概率门禁）。
 
 ## 6. 未验证项（待 Windows 实机验收）
 

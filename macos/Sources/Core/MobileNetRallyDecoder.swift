@@ -76,15 +76,17 @@ public struct C3Clip: Equatable, Sendable {
 /// Swift port of worker/ttcut_worker/mobilenet_decoder.py (Balanced Viterbi + C3).
 public struct MobileNetRallyDecoder: Sendable {
   public static let policyFilename = "rally_decoder_v4_balanced_viterbi_ep08_6fps.json"
-  public static let policySHA256 = "76604e261f27eec042cfb1fd3f44dbee00d256a7adfff31b43877fc871562cd8"
+  public static let policySHA256 = "07818555c062683faa71f0caf2b6713168d269a00bb055454eedc9a86a66e9c1"
   public static let checkpointSHA256 = "ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9"
   public static let modelID = "mobilenetv4_conv_medium_v2_ep08_ema"
   public static let decoderID = "E5a_sm_moving_average0.50_vit_sc0.15_m1.15_cb0.70"
   public static let algorithm = "balanced_viterbi_v1"
-  public static let clipPolicyID = "c3_v1"
+  public static let clipPolicyID = "c3_v2"
   public static let analysisFPS = 6.0
   public static let inputWidth = 340
   public static let inputHeight = 255
+  public static let keepServeOnly = false
+  public static let splitMergeMaxGapSeconds = 1.5
   public static let minPlayWithServeSeconds = 1.5
   public static let minPlayWithoutServeSeconds = 2.0
   public static let maxServeLeadSeconds = 2.5
@@ -120,6 +122,8 @@ public struct MobileNetRallyDecoder: Sendable {
     }
     struct ClipPolicy: Decodable {
       var id: String
+      var keep_serve_only: Bool
+      var split_merge_max_gap_seconds: Double
       var min_play_with_serve_seconds: Double
       var min_play_without_serve_seconds: Double
       var max_serve_lead_seconds: Double
@@ -171,6 +175,8 @@ public struct MobileNetRallyDecoder: Sendable {
       policy.decoder.transition_cost.count == 3,
       policy.decoder.transition_cost.allSatisfy({ row in row.count == 3 && row.allSatisfy({ $0.isFinite && $0 >= 0 }) }),
       policy.clip_policy.id == Self.clipPolicyID,
+      policy.clip_policy.keep_serve_only == Self.keepServeOnly,
+      policy.clip_policy.split_merge_max_gap_seconds == Self.splitMergeMaxGapSeconds,
       policy.clip_policy.min_play_with_serve_seconds == Self.minPlayWithServeSeconds,
       policy.clip_policy.min_play_without_serve_seconds == Self.minPlayWithoutServeSeconds,
       policy.clip_policy.max_serve_lead_seconds == Self.maxServeLeadSeconds,
@@ -559,25 +565,60 @@ public struct MobileNetRallyDecoder: Sendable {
     return RecognizedTimeline(labels: labels, segments: phases, rallies: rallies)
   }
 
-  /// C3 filtering and default clip intervals matching `reference/v4_student/c3_policy.py`.
-  public static func c3Clips(_ rawRallies: [RecognizedRally], duration: Double) -> [C3Clip] {
-    var clips: [C3Clip] = []
+  /// Bridge short mid-rally `other` gaps when play resumes without a new serve.
+  public static func mergeSplitRallies(
+    _ rawRallies: [RecognizedRally],
+    maxGapSeconds: Double = splitMergeMaxGapSeconds
+  ) -> [RecognizedRally] {
+    guard !rawRallies.isEmpty else { return [] }
+    var merged: [RecognizedRally] = []
+    merged.reserveCapacity(rawRallies.count)
     for rally in rawRallies {
+      if maxGapSeconds > 0.0,
+        !merged.isEmpty,
+        rally.kind == "play_only"
+      {
+        let gap = rally.startSec - merged[merged.count - 1].endSec
+        if gap >= -1e-9 && gap <= maxGapSeconds + 1e-9 {
+          var previous = merged[merged.count - 1]
+          previous.endSec = rally.endSec
+          previous.durationSec = previous.endSec - previous.startSec
+          previous.phases.append(contentsOf: rally.phases)
+          previous.hasPlay = true
+          previous.kind = previous.hasServe ? "serve_and_play" : "play_only"
+          previous.touchesVideoEnd = rally.touchesVideoEnd
+          merged[merged.count - 1] = previous
+          continue
+        }
+      }
+      merged.append(rally)
+    }
+    return merged
+  }
+
+  /// C3 v2 split-rally merge, filtering, and default clip intervals.
+  public static func c3Clips(_ rawRallies: [RecognizedRally], duration: Double) -> [C3Clip] {
+    let inBounds = rawRallies.filter { $0.startSec < duration }
+    var clips: [C3Clip] = []
+    for rally in mergeSplitRallies(inBounds, maxGapSeconds: splitMergeMaxGapSeconds) {
       let start = max(0.0, rally.startSec)
       let end = min(duration, rally.endSec)
       guard end > start else { continue }
-      let playPhases = rally.phases.filter { $0.label == "play" }
+      let playPhases = rally.phases.filter {
+        $0.label == "play" && min(end, $0.endSec) > max(start, $0.startSec)
+      }
       var playSeconds = 0.0
       for phase in playPhases {
-        playSeconds += max(0.0, min(end, phase.endSec) - max(start, phase.startSec))
+        playSeconds += min(end, phase.endSec) - max(start, phase.startSec)
       }
       let clipStart: Double
       switch rally.kind {
       case "serve_only":
+        guard keepServeOnly else { continue }
         clipStart = max(start, end - maxServeLeadSeconds)
       case "serve_and_play":
         guard playSeconds + 1e-9 >= minPlayWithServeSeconds, let firstPlay = playPhases.first else { continue }
-        clipStart = max(start, firstPlay.startSec - maxServeLeadSeconds)
+        clipStart = max(start, max(start, firstPlay.startSec) - maxServeLeadSeconds)
       case "play_only":
         guard playSeconds + 1e-9 >= minPlayWithoutServeSeconds else { continue }
         clipStart = max(0.0, start - fallbackLeadSeconds)
@@ -613,7 +654,7 @@ public struct MobileNetRallyDecoder: Sendable {
     return merged
   }
 
-  /// Clip raw segments to media duration and apply C3 filtering + default clip bounds.
+  /// Clip raw segments to media duration and apply C3 v2 merge, filtering, and default clip bounds.
   public static func ttcutRallies(
     _ recognized: RecognizedTimeline,
     duration: Double
@@ -632,19 +673,22 @@ public struct MobileNetRallyDecoder: Sendable {
       }
     }
 
+    let inBounds = recognized.rallies.filter { $0.startSec < duration }
     var rallies: [FastRally] = []
-    for source in recognized.rallies {
+    for source in mergeSplitRallies(inBounds, maxGapSeconds: splitMergeMaxGapSeconds) {
       let start = max(0.0, source.startSec)
       let end = min(duration, source.endSec)
       guard end > start else { continue }
-      let playPhases = source.phases.filter { $0.label == "play" }
+      let phases = clipped(source.phases, lower: start, upper: end)
+      let playPhases = phases.filter { $0.label == "play" }
       var playSeconds = 0.0
       for phase in playPhases {
-        playSeconds += max(0.0, min(end, phase.endSec) - max(start, phase.startSec))
+        playSeconds += phase.durationSec
       }
       let clipStart: Double
       switch source.kind {
       case "serve_only":
+        guard keepServeOnly else { continue }
         clipStart = max(start, end - maxServeLeadSeconds)
       case "serve_and_play":
         guard playSeconds + 1e-9 >= minPlayWithServeSeconds, let firstPlay = playPhases.first else { continue }
@@ -656,7 +700,6 @@ public struct MobileNetRallyDecoder: Sendable {
         continue
       }
       let clipEnd = min(duration, end + postRollSeconds)
-      let phases = clipped(source.phases, lower: start, upper: end)
       let index = rallies.count + 1
       rallies.append(FastRally(
         id: String(format: "rally_%03d", index),
