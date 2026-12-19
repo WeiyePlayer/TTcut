@@ -64,10 +64,10 @@ try {
     await expect.poll(async () => Number(await page.locator('.timeline-playhead').getAttribute('aria-valuenow'))).toBe(3);
     for (const language of ['zh-CN', 'en']) {
       await page.evaluate(language => window.guideFixture.setLanguage(language), language);
-      await expect(page.getByRole('button', { name: language === 'en' ? 'Custom editing guide' : '自定义操作指南', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: language === 'en' ? 'More' : '更多', exact: true })).toBeVisible();
       await page.locator('.custom-workspace').screenshot({ path: path.join(root, 'src/renderer/assets', language === 'en' ? 'custom-guide-en.png' : 'custom-guide-zh.png'), scale: 'device', animations: 'disabled' });
     }
-    const selectors = ['.custom-list-selection', '.custom-monitor', '.timeline-playhead', '.timeline-tool:nth-child(2)', '.timeline-tool:nth-child(4)', '.custom-scoreboard', '.playback-mode-toggle', '.timeline-tool:nth-child(8)', '.floating-launch-start'];
+    const selectors = ['.custom-list-selection', '.custom-monitor', '.timeline-playhead', '.timeline-tool:nth-child(2)', '.timeline-tool:nth-child(4)', '.custom-scoreboard', '.playback-mode-toggle', '.tool-undo', '.floating-launch-start'];
     const coordinates = await page.locator('.custom-workspace').evaluate((workspace, selectors) => {
       const outer = workspace.getBoundingClientRect();
       return selectors.map(selector => { const element = workspace.querySelector(selector); const box = element.getBoundingClientRect(); return { selector, x: (box.x + box.width / 2 - outer.x) / outer.width * 100, y: (box.y + box.height / 2 - outer.y) / outer.height * 100 }; });
@@ -89,7 +89,7 @@ try {
       await page.keyboard.press('Tab'); await expect(page.getByRole('button', { name: '关闭操作指南' })).toBeFocused();
       await page.keyboard.press('Space'); await expect(guide()).toHaveCount(0);
       assert.equal(await page.evaluate(() => localStorage.getItem('ttcut.customEditingGuide.seen.v1')), '1');
-      await expect(page.getByRole('button', { name: '自定义操作指南', exact: true })).toBeFocused();
+      await expect(page.getByRole('button', { name: '更多', exact: true })).toBeFocused();
       await page.reload(); await page.waitForFunction(() => Boolean(window.guideFixture)); await expect(guide()).toHaveCount(0);
     });
     await check('manual open pauses ongoing decoded playback without moving time or changing the draft', async () => {
@@ -98,6 +98,7 @@ try {
       await expect.poll(() => monitor.evaluate(video => video.currentTime)).toBeGreaterThan(3.15);
       await page.getByRole('button', { name: '剃刀工具' }).click();
       const before = await snapshot(); const time = await monitor.evaluate(video => video.currentTime);
+      await page.getByRole('button', { name: '更多', exact: true }).click();
       await page.getByRole('button', { name: '自定义操作指南', exact: true }).click();
       await expect(guide()).toBeVisible(); assert.equal(await monitor.evaluate(video => video.paused), true);
       assert.ok(Math.abs(await monitor.evaluate(video => video.currentTime) - time) < .25); assert.deepEqual(await snapshot(), before);
@@ -105,6 +106,7 @@ try {
       await expect(page.getByRole('button', { name: '剃刀工具' })).toHaveAttribute('aria-pressed', 'false');
     });
     await check('numbered marker scrolls and focuses its explanation; screenshots load locally', async () => {
+      await page.getByRole('button', { name: '更多', exact: true }).click();
       await page.getByRole('button', { name: '自定义操作指南', exact: true }).click();
       assert.equal(await guide().locator('img').evaluate(image => image.complete && image.naturalWidth > 0), true);
       await page.getByRole('button', { name: '6. 记分牌与比分红点' }).click();
@@ -115,6 +117,7 @@ try {
     });
     await check('minimum window keeps header/footer visible, one-column explanations and no horizontal overflow', async () => {
       await instance.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(840, 520));
+      await page.getByRole('button', { name: '更多', exact: true }).click();
       await page.getByRole('button', { name: '自定义操作指南', exact: true }).click();
       const dimensions = await guide().evaluate(dialog => { const box = dialog.getBoundingClientRect(); const body = dialog.querySelector('.custom-guide-body'); return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, viewportWidth: innerWidth, viewportHeight: innerHeight, overflow: body.scrollWidth > body.clientWidth, columns: getComputedStyle(dialog.querySelector('.custom-guide-sections')).gridTemplateColumns.split(' ').length }; });
       assert.ok(dimensions.left >= 24 && dimensions.top >= 24 && dimensions.right <= dimensions.viewportWidth - 24 && dimensions.bottom <= dimensions.viewportHeight - 24);
@@ -127,16 +130,18 @@ try {
     await check('English guide, screenshot and native platform shortcut table', async () => {
       await instance.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1180, 760));
       await page.evaluate(() => window.guideFixture.setLanguage('en'));
+      await page.getByRole('button', { name: 'More', exact: true }).click();
       await page.getByRole('button', { name: 'Custom editing guide', exact: true }).click();
       await expect(guide().locator('img')).toHaveAttribute('src', /custom-guide-en/);
       await guide().locator('img').evaluate(async image => { await image.decode(); await new Promise(requestAnimationFrame); });
-      assert.equal(await guide().locator('img').evaluate(image => image.complete && image.naturalWidth === 2220), true);
+      assert.equal(await guide().locator('img').evaluate(image => image.complete && image.naturalWidth === 2280), true);
       await expect(guide().getByText(process.platform === 'darwin' ? '⌘Z' : 'Ctrl+Z', { exact: true })).toBeVisible();
       await page.locator('.custom-guide-body').evaluate(element => { element.scrollTop = 0; });
       await page.screenshot({ path: path.join(run, 'guide-en-desktop.png') });
       await page.getByRole('button', { name: 'Got it', exact: true }).click(); await expect(guide()).toHaveCount(0);
     });
     await check('a later application modal suspends the guide and resumes it without a dismissal', async () => {
+      await page.getByRole('button', { name: 'More', exact: true }).click();
       await page.getByRole('button', { name: 'Custom editing guide', exact: true }).click();
       await page.evaluate(() => window.guideFixture.setAllowed(false)); await expect(guide()).toHaveCount(0);
       await page.evaluate(() => window.guideFixture.setAllowed(true)); await expect(guide()).toBeVisible();

@@ -1,3 +1,4 @@
+import { Icon } from './Icon';
 import { useId, useLayoutEffect, useRef, type RefObject } from 'react';
 import type { Language, Messages } from './i18n';
 import chineseScreenshot from './assets/custom-guide-zh.png';
@@ -7,13 +8,13 @@ import englishScreenshot from './assets/custom-guide-en.png';
 const topics = [
   { key: 'selection', x: 18, y: 10 },
   { key: 'preview', x: 90, y: 6 },
-  { key: 'boundaries', x: 32.8, y: 76 },
-  { key: 'tools', x: 26.8, y: 90.5 },
-  { key: 'zoom', x: 34.35, y: 90.5 },
-  { key: 'scoreboard', x: 54.5, y: 8.6 },
-  { key: 'modes', x: 41.9, y: 90.5 },
-  { key: 'history', x: 51.4, y: 90.5 },
-  { key: 'export', x: 93.9, y: 90.5 },
+  { key: 'boundaries', x: 29, y: 78 },
+  { key: 'tools', x: 25.8, y: 90.2 },
+  { key: 'zoom', x: 33.4, y: 90.2 },
+  { key: 'scoreboard', x: 52, y: 8.2 },
+  { key: 'modes', x: 40, y: 66.5 },
+  { key: 'history', x: 42, y: 90.2 },
+  { key: 'export', x: 92, y: 90.2 },
 ] as const;
 
 export function CustomEditingGuide({ copy, language, platform, onClose, returnFocus }: {
@@ -81,7 +82,7 @@ export function CustomEditingGuide({ copy, language, platform, onClose, returnFo
       }}>
       <header className="custom-guide-header">
         <div><span className="custom-guide-eyebrow">TTcut · {copy.eyebrow}</span><h2 id={`${id}-title`}>{copy.title}</h2></div>
-        <button ref={closeRef} type="button" className="custom-guide-close" aria-label={copy.close} onClick={onClose}>×</button>
+        <button ref={closeRef} type="button" className="custom-guide-close" aria-label={copy.close} onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
       <div className="custom-guide-body">
         <p id={`${id}-intro`} className="custom-guide-intro">{copy.intro}</p>

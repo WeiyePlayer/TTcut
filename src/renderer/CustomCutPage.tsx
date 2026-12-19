@@ -1,3 +1,5 @@
+import { ButtonHint, Icon } from './Icon';
+import { Modal } from './Modal';
 import { CompatibleVideo } from './CompatibleVideo';
 import { NativePreviewSurface } from './NativePreviewSurface';
 import { ScoreboardFields } from './ScoreboardFields';
@@ -97,41 +99,6 @@ export function calculateRallyScrollbar(scrollTop: number, clientHeight: number,
   return { visible: true, height, top, maximumScroll };
 }
 
-function PlusIcon() {
-  return <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" /></svg>;
-}
-
-function TrashIcon() {
-  return <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h16M10 11v6m4-6v6M9 7l.8-2h4.4l.8 2M6.5 7l.8 12h9.4l.8-12" /></svg>;
-}
-
-function RazorIcon() {
-  return <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m9 3 12 12-6 6L3 9ZM9 8l7 7M8 9l7 7M6 6l2 2m8 8 2 2" /></svg>;
-}
-
-function HistoryIcon({ redo = false }: { redo?: boolean }) {
-  return <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" style={redo ? { transform: 'scaleX(-1)' } : undefined}><path d="m8 5-5 5 5 5M3 10h10a7 7 0 0 1 7 7v2" /></svg>;
-}
-
-function ZoomIcon() {
-  return <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="6" /><path d="m14.5 14.5 5.5 5.5M7 10h6M10 7v6" /></svg>;
-}
-
-function PlaybackModeIcon({ mode }: { mode: CustomPlaybackMode }) {
-  if (mode === 'source') return <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 5h18m-3-3 3 3-3 3M2 12h18m-3-3 3 3-3 3M2 19h18m-3-3 3 3-3 3" /></svg>;
-  if (mode === 'rallies') return <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 5h7M6 2l3 3-3 3m3 4h7m-3-3 3 3-3 3m3 4h6m-3-3 3 3-3 3" /></svg>;
-  return <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 10a8 8 0 1 0-2 7M18 17l1-9-3 3M12 8v8" /></svg>;
-}
-
-function ScoreboardIcon() {
-  return (
-    <svg className="scoreboard-tool-icon" viewBox="0 0 28 24" aria-hidden="true" focusable="false">
-      <path d="M3 6h3a3 3 0 0 1 0 6H4m2 0a3 3 0 0 1 0 6H3M21 8l3-2v12" />
-      <circle cx="15" cy="9" r="1" fill="currentColor" stroke="none" /><circle cx="15" cy="15" r="1" fill="currentColor" stroke="none" />
-    </svg>
-  );
-}
-
 function customClipId(prefix: 'manual' | 'split'): string | null {
   if (typeof globalThis.crypto?.randomUUID === 'function') return `${prefix}_${globalThis.crypto.randomUUID()}`;
   if (typeof globalThis.crypto?.getRandomValues !== 'function') return null;
@@ -194,6 +161,8 @@ function RallyScrollbar({ scrollRef, contentRef }: { scrollRef: React.RefObject<
 }
 
 export function CustomCutPage({
+  resumeClip,
+  onResumed,
   video,
   analysis,
   clips,
@@ -221,6 +190,8 @@ export function CustomCutPage({
   onEditStart,
   onEditEnd,
 }: {
+  resumeClip?: string | null;
+  onResumed?(): void;
   video: SelectedVideo;
   analysis: AnalysisResultV1;
   clips: readonly CustomRallyClip[];
@@ -259,7 +230,10 @@ export function CustomCutPage({
   const multiSelectButtonRef = useRef<HTMLButtonElement>(null);
   const guideButtonRef = useRef<HTMLButtonElement>(null);
   const multiSelectId = useId();
-  const exportCloseTimerRef = useRef<number | null>(null);
+  const exportButtonRef = useRef<HTMLButtonElement>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [onlySelected, setOnlySelected] = useState(false);
   const playbackCueTimerRef = useRef<number | null>(null);
   const playbackScrollFrameRef = useRef<number | null>(null);
   const playbackScrollTimeoutRef = useRef<number | null>(null);
@@ -294,7 +268,7 @@ export function CustomCutPage({
   const [resetConfirmation, setResetConfirmation] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const selectedCount = clips.filter((clip) => clip.selected).length;
-  const visibleClips = clips;
+  const visibleClips = useMemo(() => onlySelected ? clips.filter(clip => clip.selected) : clips, [onlySelected, clips]);
   const selectedScores = useMemo(() => resolvedSelectedClipScores(clips), [clips]);
   const selectedScoreClips = clips.filter((clip) => clip.selected);
   const activeScoreClip = selectedScoreClips.find((clip) => currentTime >= clip.start && currentTime < clip.end);
@@ -321,10 +295,7 @@ export function CustomCutPage({
     videoRef.current?.pause();
     setToolMode(null);
     setMultiSelectOpen(false);
-    if (exportCloseTimerRef.current !== null) {
-      window.clearTimeout(exportCloseTimerRef.current);
-      exportCloseTimerRef.current = null;
-    }
+    setMoreOpen(false);
     setExportOptionsOpen(false);
     setGuideOpen(true);
   }, [preview.getPlaybackIntent, preview.seekTo]);
@@ -502,23 +473,19 @@ export function CustomCutPage({
     onModeChange: onPlaybackModeChange, onTime: updatePlaybackTime, onLocate: locatePlaybackClip,
   });
   playbackTickRef.current = () => playback.tick(false);
-  nativePreview.onFrame.current = (event) => { playback.tick(); if (event.ended) playback.ended(); };
+  nativePreview.onFrame.current = (event) => { setPlaying(!event.paused && !event.ended); playback.tick(); if (event.ended) playback.ended(); };
 
-  const cancelExportClose = useCallback(() => {
-    if (exportCloseTimerRef.current === null) return;
-    window.clearTimeout(exportCloseTimerRef.current);
-    exportCloseTimerRef.current = null;
-  }, []);
-
-  const scheduleExportClose = useCallback(() => {
-    cancelExportClose();
-    exportCloseTimerRef.current = window.setTimeout(() => {
-      exportCloseTimerRef.current = null;
-      setExportOptionsOpen(false);
-    }, 160);
-  }, [cancelExportClose]);
-
-  useEffect(() => () => cancelExportClose(), [cancelExportClose]);
+  useEffect(() => {
+    if (!moreOpen && !exportOptionsOpen) return;
+    const dismiss = (event: PointerEvent) => {
+      if (event.target instanceof Element && !event.target.closest('.tool-menu, .custom-export-launcher')) {
+        setMoreOpen(false);
+        setExportOptionsOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', dismiss);
+    return () => window.removeEventListener('pointerdown', dismiss);
+  }, [moreOpen, exportOptionsOpen]);
 
   useEffect(() => () => {
     stopVideoFrameTracking();
@@ -532,6 +499,12 @@ export function CustomCutPage({
   }, [cancelPlaybackLocation, clips, playbackCue]);
 
   const { seek, togglePlayback, playClip } = playback;
+  useEffect(() => {
+    if (!resumeClip) return;
+    const clip = clips.find(candidate => candidate.clipId === resumeClip);
+    if (clip) seek(clip.start, 'commit');
+    onResumed?.();
+  }, [resumeClip, clips, seek, onResumed]);
 
   useEffect(() => {
     setCurrentEditingClipId((clipId) => (
@@ -587,7 +560,19 @@ export function CustomCutPage({
 
   useEffect(() => {
     const handleEditShortcut = (event: KeyboardEvent) => {
+      if ((moreOpen || exportOptionsOpen) && event.key === 'Escape') {
+        event.preventDefault();
+        (moreOpen ? guideButtonRef : exportButtonRef).current?.focus();
+        setMoreOpen(false);
+        setExportOptionsOpen(false);
+        return;
+      }
       if (guideOpen || !autoGuideAllowed || resetConfirmation || event.isComposing || event.repeat || event.altKey || isEditableShortcutTarget(event.target)) return;
+      if (event.key === '?' && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault();
+        openGuide();
+        return;
+      }
       if (event.key === 'Escape' && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
         setToolMode(null);
         return;
@@ -603,12 +588,12 @@ export function CustomCutPage({
     };
     window.addEventListener('keydown', handleEditShortcut, true);
     return () => window.removeEventListener('keydown', handleEditShortcut, true);
-  }, [onUndo, onRedo, resetConfirmation, guideOpen, autoGuideAllowed]);
+  }, [onUndo, onRedo, resetConfirmation, guideOpen, autoGuideAllowed, moreOpen, exportOptionsOpen, openGuide]);
 
   useEffect(() => {
     const handleSpace = (event: KeyboardEvent) => {
       if (guideOpen || !autoGuideAllowed || resetConfirmation) return;
-      if (event.target instanceof HTMLElement && event.target.closest('.custom-scoreboard input')) return;
+      if (event.target instanceof HTMLElement && event.target.closest('.custom-scoreboard input, .custom-export-launcher, .tool-menu, .custom-multi-select-card, select, dialog')) return;
       if (event.isComposing || (event.code !== 'Space' && event.key !== ' ')) return;
       // Own Space before row handlers and native button/checkbox activation.
       // Consume keyup and repeats too: neither should activate a focused tool.
@@ -653,8 +638,6 @@ export function CustomCutPage({
   };
 
   const updateExportOutputs = (nextOutputs: NonNullable<ExportRequest['outputs']>) => {
-    cancelExportClose();
-    setExportOptionsOpen(true);
     onOutputsChange({ ...nextOutputs, combined_video: !nextOutputs.rally_videos && !nextOutputs.premiere_xml });
   };
 
@@ -708,8 +691,15 @@ export function CustomCutPage({
     });
   };
 
+  const mac = window.ttcut?.platform === 'darwin';
+  const combined = !outputs.rally_videos && !outputs.premiere_xml;
+  const exportLabel = combined ? translations.exportVideo
+    : outputs.rally_videos && outputs.premiere_xml ? translations.exportBoth
+    : outputs.rally_videos ? translations.exportClips : translations.exportXml;
+  const modeLabels = { source: translations.sourcePlayback, rallies: translations.rallyPlayback, loop: translations.loopPlayback };
+  const toolHints = { add: translations.addManualRally, delete: translations.deleteRally, razor: translations.razorTool, zoom: translations.zoomTimeline };
   return (
-    <div className="custom-cut-page">
+    <div className={`custom-cut-page${nativeEnabled ? ' native-monitor' : ''}`}>
       {saveError && <div className="notice" role="alert">{translations.customSaveFailed}<button className="text-button" type="button" onClick={onRetrySave}>{translations.retry}</button></div>}
       <div className="custom-workspace" onContextMenu={(event) => { event.preventDefault(); setToolMode(null); }}>
         <section className="custom-rally-list" aria-label={translations.rally}>
@@ -717,7 +707,7 @@ export function CustomCutPage({
             <div className="custom-list-selection"><strong>{`${selectedCount} / ${clips.length}`}</strong><span>{translations.rally}</span></div>
             <div className="custom-list-actions">
               <div ref={multiSelectRef} className="custom-multi-select" onBlur={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setMultiSelectOpen(false);
+                if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setMultiSelectOpen(false);
               }} onKeyDown={(event) => {
                 if (event.key !== 'Escape') return;
                 event.preventDefault();
@@ -732,6 +722,11 @@ export function CustomCutPage({
                     setMultiSelectOpen(false);
                     multiSelectButtonRef.current?.focus();
                   }}>{translations.selectAll}</button>
+                  <label className="export-checkbox">
+                    <input type="checkbox" checked={onlySelected} onChange={event => setOnlySelected(event.target.checked)} />
+                    <span className="export-checkbox-control" aria-hidden="true" />
+                    <span className="export-checkbox-text">{translations.onlySelected}</span>
+                  </label>
                   <form className="custom-bounce-filter" onSubmit={(event) => { event.preventDefault(); applyBounceFilter(); }}>
                     <label><span>{translations.threshold}</span><span aria-hidden="true">≥</span><input type="text" inputMode="numeric" pattern="([1-9]|10)" maxLength={2} required aria-label={translations.bounceFilterInput} aria-describedby={`${multiSelectId}-hint`} placeholder="1–10" value={bounceFilterValue} disabled={!showBounceCounts} onChange={(event) => {
                       const value = event.currentTarget.value;
@@ -745,16 +740,17 @@ export function CustomCutPage({
                   </form>
                 </div>}
               </div>
-              <button className="text-button" type="button" onClick={() => { setMultiSelectOpen(false); onToggleAll(false); }}>{translations.clearAll}</button>
+              <button className="text-button" type="button" onClick={() => { setMultiSelectOpen(false); setOnlySelected(false); onToggleAll(false); }}>{translations.clearAll}</button>
             </div>
           </div>
+          {onlySelected && <button type="button" className="filter-pill" onClick={() => setOnlySelected(false)}>{translations.onlySelected}<Icon name="close" size={14} /></button>}
           <div className="custom-rally-scroll-shell">
             <div ref={rallyScrollRef} id="custom-rally-scroll" className="table-scroll">
               <table ref={rallyTableRef} className="custom-rally-table"><tbody>{visibleClips.map((clip) => (
                 <tr
                   key={clip.clipId}
                   ref={(row) => { if (row) rallyRowRefs.current.set(clip.clipId, row); else rallyRowRefs.current.delete(clip.clipId); }}
-                  className={[playbackMode === 'loop' && playback.loopClipId === clip.clipId ? 'is-loop-target' : '', playbackCue?.clipId === clip.clipId ? `is-playback-cue playback-cue-${playbackCue.sequence % 2 === 0 ? 'even' : 'odd'}` : ''].filter(Boolean).join(' ') || undefined}
+                  className={[currentEditingClipId === clip.clipId ? 'current-preview' : '', playbackMode === 'loop' && playback.loopClipId === clip.clipId ? 'is-loop-target' : '', playbackCue?.clipId === clip.clipId ? `is-playback-cue playback-cue-${playbackCue.sequence % 2 === 0 ? 'even' : 'odd'}` : ''].filter(Boolean).join(' ') || undefined}
                   data-playback-cue={playbackCue?.clipId === clip.clipId ? 'true' : undefined}
                   data-loop-target={playbackMode === 'loop' && playback.loopClipId === clip.clipId ? 'true' : undefined}
                   tabIndex={0}
@@ -775,7 +771,7 @@ export function CustomCutPage({
                       </div>
                       <div>
                         <div className="custom-rally-meta"><strong>{translations.rally} {clip.rallyIndex}</strong>{showBounceCounts && <span title={clip.bounceCount === null ? translations.manualBounceUnavailable : undefined}>{translations.strokes} {clip.bounceCount ?? '—'}</span>}</div>
-                        <div className="custom-rally-times"><span>{formatCustomClipTime(clip.start)}</span><div className="custom-rally-duration"><strong>{formatCustomClipDuration(clip.start, clip.end)}</strong><i /></div><span>{formatCustomClipTime(clip.end)}</span></div>
+                        <div className="custom-rally-times"><span>{formatCustomClipTime(clip.start)}</span><span>{formatCustomClipDuration(clip.start, clip.end)}</span><span>{formatCustomClipTime(clip.end)}</span></div>
                       </div>
                     </div>
                   </td>
@@ -799,7 +795,7 @@ export function CustomCutPage({
                 else updateScore(clipId, field === 'leftGames' ? 'left_games' : field === 'rightGames' ? 'right_games' : field, Number(value));
               }}
               onPosition={value => onScoreboardChange({ ...scoreboard, ...value })} />
-              : <CompatibleVideo hdr={Boolean(analysis.video.native_video && analysis.video.native_video.hdr !== 'sdr')} ref={videoRef} src={preview.url} controls={false} preload={preview.url === video.mediaUrl ? 'metadata' : 'auto'} playsInline tabIndex={0} aria-label={translations.togglePlayback} onClick={togglePlayback} onLoadedMetadata={() => { lastPlaybackClipIdRef.current = null; playback.tick(); }} onPlay={() => { playback.tick(); startVideoFrameTracking(); }} onPause={stopVideoFrameTracking} onEnded={() => { stopVideoFrameTracking(); playback.ended(); }} onTimeUpdate={() => playback.tick()} onSeeked={() => playback.tick()} />}
+              : <CompatibleVideo hdr={Boolean(analysis.video.native_video && analysis.video.native_video.hdr !== 'sdr')} ref={videoRef} src={preview.url} controls={false} preload={preview.url === video.mediaUrl ? 'metadata' : 'auto'} playsInline tabIndex={0} aria-label={translations.togglePlayback} onClick={togglePlayback} onLoadedMetadata={() => { lastPlaybackClipIdRef.current = null; playback.tick(); }} onPlay={() => { setPlaying(true); playback.tick(); startVideoFrameTracking(); }} onPause={() => { setPlaying(false); stopVideoFrameTracking(); }} onEnded={() => { setPlaying(false); stopVideoFrameTracking(); playback.ended(); }} onTimeUpdate={() => playback.tick()} onSeeked={() => playback.tick()} />}
             {!nativeEnabled && scoreboard.enabled && <div ref={scoreboardPlaneRef} className="custom-scoreboard-plane" style={{ '--source-aspect': String(previewAspect) } as React.CSSProperties}>
               <div className={`custom-scoreboard is-${scoreboardStyle}`} role="button" tabIndex={0} aria-label={translations.dragScoreboard} title={translations.dragScoreboard} style={{ '--scoreboard-aspect': scoreboardAspectRatio(scoreboardStyle), '--scoreboard-games-color': scoreboardGamesColor(scoreboardStyle), '--scoreboard-width': `${scoreboardBaseWidth * 100}%`, left: `${scoreboard.x * 100}%`, top: `${scoreboard.y * 100}%`, transform: `scale(${scoreboardScale})` } as React.CSSProperties} onClick={(event) => event.stopPropagation()} onPointerDown={(event) => {
                 event.preventDefault(); event.stopPropagation(); (event.target as HTMLElement).setPointerCapture(event.pointerId);
@@ -814,12 +810,11 @@ export function CustomCutPage({
                 else return;
                 event.preventDefault(); event.stopPropagation(); onScoreboardChange(next);
               }}>
-                <ScoreboardFields key={currentScoreClip?.clipId ?? 'gap'} style={scoreboardStyle} names={[leftName, rightName]} score={currentScore ?? { left: 0, right: 0 }} winner={currentScoreClip?.winner} enabled={Boolean(currentScoreClip)} winnerEnabled={Boolean(activeScoreClip)}
-                  labels={{ name: translations.scoreboardEditName, games: translations.scoreboardGames, points: translations.scoreboardPoints, winner: translations.scoreboardWinner }}
+                <ScoreboardFields key={currentScoreClip?.clipId ?? 'gap'} style={scoreboardStyle} names={[leftName, rightName]} score={currentScore ?? { left: 0, right: 0 }} enabled={Boolean(currentScoreClip)}
+                  labels={{ name: translations.scoreboardEditName, games: translations.scoreboardGames, points: translations.scoreboardPoints }}
                   onEditStart={() => preview.seekTo(currentTimeRef.current, false)}
                   onName={(side, value) => onScoreboardChange({ ...scoreboard, [`${side}_name`]: value })}
-                  onScore={(field, value) => { if (currentScoreClip) updateScore(currentScoreClip.clipId, field, value); }}
-                  onWinner={side => { if (currentScoreClip) updateWinner(currentScoreClip.clipId, side); }} />
+                  onScore={(field, value) => { if (currentScoreClip) updateScore(currentScoreClip.clipId, field, value); }} />
                 {(['top-left', 'top-right', 'bottom-left', 'bottom-right'] as const).map((corner) => <span key={corner} className={`custom-scoreboard-resize-handle is-${corner}`} role="button" tabIndex={-1} aria-label={`${translations.resizeScoreboard} ${corner}`} onPointerDown={(event) => {
                   event.preventDefault(); event.stopPropagation(); event.currentTarget.setPointerCapture(event.pointerId);
                   scoreboardDragRef.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, x: scoreboard.x, y: scoreboard.y, scale: scoreboardScale, corner };
@@ -828,27 +823,80 @@ export function CustomCutPage({
             </div>}
           </div></div>
 
-          <CustomTimeline clips={clips} duration={analysis.video.duration_seconds} fps={analysis.video.fps} currentTime={currentTime} currentEditingClipId={currentEditingClipId} timelineLabel={translations.timeline} resizeStartLabel={translations.resizeStart} resizeEndLabel={translations.resizeEnd} toolMode={toolMode} onSeek={seek} onScrubCancel={playback.cancelScrub} onPlayClip={playClip} onAddAt={addManualAt} onDeleteClip={(clipId) => onClipsChange(deleteCustomClip(clips, clipId))} onResize={resizeClipAt} onSplitClip={splitClipAt} onEditStart={onEditStart} onEditEnd={onEditEnd} scoreAnnotationLabel={translations.scoreAnnotated} />
+          <div className="transport">
+            <button type="button" className="timeline-tool play-button" aria-label={translations.togglePlayback} aria-keyshortcuts="Space" aria-pressed={playing} onClick={togglePlayback}>
+              <Icon name={playing ? 'pause' : 'play'} size={18} />
+              <ButtonHint label={translations.togglePlayback} keys="Space" />
+            </button>
+            <span className="transport-time">{formatCustomClipTime(currentTime)}<span> / {formatCustomClipTime(analysis.video.duration_seconds)}</span></span>
+            <div className="playback-choice">
+              <button className="playback-mode-toggle" type="button" title={playbackMode === 'source' ? translations.switchToRallyPlayback : playbackMode === 'rallies' ? translations.switchToLoopPlayback : translations.switchToSourcePlayback} onClick={() => playback.switchMode()}>{modeLabels[playbackMode]}</button>
+              <label><Icon name="down" size={14} />
+                <select aria-label={translations.playMode} value={playbackMode} onChange={event => playback.switchMode(event.target.value as CustomPlaybackMode)}>
+                  {Object.entries(modeLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+              </label>
+            </div>
+            {scoreboard.enabled && !nativeEnabled && <div className="transport-winner" role="group" aria-label={translations.winnerTitle}>
+              <span>{translations.winnerTitle}</span>
+              {(['left', 'right'] as const).map(side => {
+                const name = side === 'left' ? leftName : rightName;
+                return <button type="button" className="custom-scoreboard-winner" key={side} disabled={!activeScoreClip} title={name}
+                  aria-label={`${name} ${translations.scoreboardWinner}`} aria-pressed={activeScoreClip?.winner === side}
+                  onClick={() => activeScoreClip && updateWinner(activeScoreClip.clipId, side)}>
+                  {activeScoreClip?.winner === side && <Icon name="check" size={14} />}<span>{name}</span>
+                </button>;
+              })}
+            </div>}
+          </div>
+          <CustomTimeline fitLabel={translations.fitTimeline} rallyLabel={translations.rally} clips={clips} duration={analysis.video.duration_seconds} fps={analysis.video.fps} currentTime={currentTime} currentEditingClipId={currentEditingClipId} timelineLabel={translations.timeline} resizeStartLabel={translations.resizeStart} resizeEndLabel={translations.resizeEnd} toolMode={toolMode} onSeek={seek} onScrubCancel={playback.cancelScrub} onPlayClip={playClip} onAddAt={addManualAt} onDeleteClip={(clipId) => onClipsChange(deleteCustomClip(clips, clipId))} onResize={resizeClipAt} onSplitClip={splitClipAt} onEditStart={onEditStart} onEditEnd={onEditEnd} scoreAnnotationLabel={translations.scoreAnnotated} />
 
           <div className="custom-timeline-actions">
             <div className="timeline-tool-buttons" role="group" aria-label={translations.timelineTools}>
-              <button className={`timeline-tool${toolMode === 'add' ? ' is-active' : ''}`} type="button" aria-label={translations.addManualRally} title={translations.addManualRally} aria-pressed={toolMode === 'add'} onClick={() => toggleTool('add')}><PlusIcon /></button>
-              <button className={`timeline-tool${toolMode === 'razor' ? ' is-active' : ''}`} type="button" aria-label={translations.razorTool} title={translations.razorToolHint} aria-pressed={toolMode === 'razor'} onClick={() => toggleTool('razor')}><RazorIcon /></button>
-              <button className={`timeline-tool${toolMode === 'delete' ? ' is-active' : ''}`} type="button" aria-label={translations.deleteRally} title={translations.deleteRally} aria-pressed={toolMode === 'delete'} onClick={() => toggleTool('delete')}><TrashIcon /></button>
-              <button className={`timeline-tool${toolMode === 'zoom' ? ' is-active' : ''}`} type="button" aria-label={translations.zoomTimeline} title={translations.zoomTimelineHint} aria-pressed={toolMode === 'zoom'} onClick={() => toggleTool('zoom')}><ZoomIcon /></button>
-              <button className={`timeline-tool scoreboard-tool${scoreboard.enabled ? ' is-active' : ''}`} type="button" aria-label={translations.addScoreboard} aria-pressed={scoreboard.enabled} title={translations.addScoreboard} onClick={() => onScoreboardChange({ ...scoreboard, enabled: !scoreboard.enabled })}><ScoreboardIcon /></button>
-              <button className="timeline-tool playback-mode-toggle" type="button" aria-label={playbackMode === 'source' ? translations.sourcePlayback : playbackMode === 'rallies' ? translations.rallyPlayback : translations.loopPlayback} title={playbackMode === 'source' ? translations.switchToRallyPlayback : playbackMode === 'rallies' ? translations.switchToLoopPlayback : translations.switchToSourcePlayback} onClick={playback.switchMode}><PlaybackModeIcon mode={playbackMode} /></button>
-              <button className="timeline-tool" type="button" aria-label={translations.undoClipEdit} title={`${translations.undoClipEdit} (${window.ttcut?.platform === 'darwin' ? '⌘Z' : 'Ctrl+Z'})`} disabled={!canUndo} onClick={onUndo}><HistoryIcon /></button>
-              <button className="timeline-tool" type="button" aria-label={translations.redoClipEdit} title={`${translations.redoClipEdit} (${window.ttcut?.platform === 'darwin' ? '⌘⇧Z' : 'Ctrl+Y / Ctrl+Shift+Z'})`} disabled={!canRedo} onClick={onRedo}><HistoryIcon redo /></button>
-              {onReset && <button className="timeline-tool" type="button" aria-label={translations.resetCustomEdits} title={translations.resetCustomEdits} onClick={() => setResetConfirmation(true)}>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2.3 5.7" /></svg>
-              </button>}
-              <button ref={guideButtonRef} className="timeline-tool custom-guide-trigger" type="button" aria-label={translations.customGuide.title} title={translations.customGuide.title} aria-haspopup="dialog" onClick={openGuide}>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v6" /><circle cx="12" cy="7.5" r="1" fill="currentColor" stroke="none" /></svg>
+              {(['add', 'razor', 'delete', 'zoom'] as const).map(tool =>
+                <button key={tool} className={`timeline-tool tool-${tool}${toolMode === tool ? ' is-active' : ''}`}
+                  type="button" aria-label={toolHints[tool]} aria-pressed={toolMode === tool} onClick={() => toggleTool(tool)}>
+                  <Icon name={tool === 'delete' ? 'del' : tool === 'razor' ? 'split' : tool} />
+                  <ButtonHint label={toolHints[tool]} keys={tool === 'zoom' ? (mac ? '⌘' : 'Ctrl') + (language === 'zh-CN' ? '+滚轮' : '+Scroll') : tool === 'add' && toolMode === tool ? 'A' : undefined} />
+                </button>)}
+              <button className={`timeline-tool scoreboard-tool${scoreboard.enabled ? ' is-active' : ''}`} type="button" aria-label={translations.addScoreboard} aria-pressed={scoreboard.enabled} onClick={() => onScoreboardChange({ ...scoreboard, enabled: !scoreboard.enabled })}>
+                <Icon name="score" /><ButtonHint label={translations.addScoreboard} />
               </button>
+              <button className="timeline-tool tool-undo" type="button" aria-label={translations.undoClipEdit} aria-keyshortcuts={mac ? 'Meta+Z' : 'Control+Z'} disabled={!canUndo} onClick={onUndo}>
+                <Icon name="undo" /><ButtonHint label={translations.undoClipEdit} keys={mac ? '⌘Z' : 'Ctrl+Z'} />
+              </button>
+              <button className="timeline-tool" type="button" aria-label={translations.redoClipEdit} aria-keyshortcuts={mac ? 'Meta+Shift+Z' : 'Control+Y Control+Shift+Z'} disabled={!canRedo} onClick={onRedo}>
+                <Icon name="redo" /><ButtonHint label={translations.redoClipEdit} keys={mac ? '⌘⇧Z' : 'Ctrl+Y'} />
+              </button>
+              <div className="tool-menu" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMoreOpen(false); }}>
+                <button ref={guideButtonRef} type="button" className="timeline-tool" aria-expanded={moreOpen} aria-label={translations.moreTools}
+                  onClick={() => { setExportOptionsOpen(false); setMoreOpen(!moreOpen); }}>
+                  <Icon name="more" />{!moreOpen && <ButtonHint label={translations.moreTools} />}
+                </button>
+                {moreOpen && <div className="more-panel">
+                  <button type="button" className="custom-guide-trigger" aria-label={translations.customGuide.title} aria-haspopup="dialog" onClick={openGuide}><Icon name="guide" size={16} />{translations.customGuide.title}<kbd>?</kbd></button>
+                  {onReset && <button type="button" onClick={() => { guideButtonRef.current?.focus(); setMoreOpen(false); setResetConfirmation(true); }}>
+                    <Icon name="history" size={16} />{translations.resetCustomEdits}
+                  </button>}
+                </div>}
+              </div>
             </div>
-            <div className={`custom-export-launcher floating-launcher${exportOptionsOpen ? ' is-open' : ''}`} onPointerLeave={scheduleExportClose}>
-              <div className="custom-export-options floating-launch-options" role="group" aria-label={translations.customExportOptions} onPointerEnter={cancelExportClose} onPointerLeave={scheduleExportClose}>
+            {toolMode && <span className="tool-instruction">{toolHints[toolMode]} · {language === 'zh-CN' ? 'Esc 或右键退出' : 'Esc or right-click to exit'}</span>}
+            <div className="custom-export-launcher" onBlur={event => {
+              // Clicking label text blurs the trigger before the checkbox receives focus.
+              if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setExportOptionsOpen(false);
+            }}>
+              <button className="primary floating-launch-start" type="button" disabled={!selectedCount || (combined && !mediaAvailable)} onClick={() => onExport({ combined_video: combined, rally_videos: outputs.rally_videos, premiere_xml: outputs.premiere_xml })}>{exportLabel}</button>
+              <button type="button" className="primary export-toggle" aria-label={translations.outputMenu} aria-expanded={exportOptionsOpen} ref={exportButtonRef}
+                onClick={() => { setMoreOpen(false); setExportOptionsOpen(!exportOptionsOpen); }}>
+                <Icon name="down" size={18} />
+              </button>
+              {exportOptionsOpen && <div className="custom-export-options" role="group" aria-label={translations.customExportOptions}>
+                <label className="export-checkbox">
+                  <input type="checkbox" checked={combined} disabled={!mediaAvailable} onChange={() => updateExportOutputs({ combined_video: true, rally_videos: false, premiere_xml: false })} />
+                  <span className="export-checkbox-control" aria-hidden="true" />
+                  <span className="export-checkbox-text">{translations.mergedVideo}</span>
+                </label>
                 <label className="export-checkbox">
                   <input type="checkbox" checked={outputs.rally_videos} disabled={!mediaAvailable && !outputs.rally_videos} onChange={(event) => updateExportOutputs({ combined_video: false, rally_videos: event.currentTarget.checked, premiere_xml: outputs.premiere_xml })} />
                   <span className="export-checkbox-control" aria-hidden="true"><span className="export-checkbox-gloss" /></span>
@@ -859,21 +907,23 @@ export function CustomCutPage({
                   <span className="export-checkbox-control" aria-hidden="true"><span className="export-checkbox-gloss" /></span>
                   <span className="export-checkbox-text">{translations.exportPremiereXml}</span>
                 </label>
-                <PhoneSaveOption copy={translations.android} compact />
-              </div>
-              <button className="primary floating-launch-start" type="button" disabled={!selectedCount || (!outputs.premiere_xml && !outputs.rally_videos && !mediaAvailable)} onPointerEnter={() => { cancelExportClose(); setExportOptionsOpen(true); }} onFocus={() => { cancelExportClose(); setExportOptionsOpen(true); }} onClick={() => onExport({ combined_video: !outputs.rally_videos && !outputs.premiere_xml, rally_videos: outputs.rally_videos, premiere_xml: outputs.premiere_xml })}>{outputs.rally_videos ? translations.exportClips : outputs.premiere_xml ? translations.exportXml : translations.exportVideo}</button>
+                {(combined || outputs.rally_videos) && <PhoneSaveOption copy={translations.android} compact />}
+                <div className="export-summary" aria-live="polite">
+                  {combined ? `1 × ${translations.mergedVideo}` : [outputs.rally_videos && `${selectedCount} × ${translations.exportRallyVideos}`, outputs.premiere_xml && '1 × XML'].filter(Boolean).join(' + ')}
+                </div>
+              </div>}
             </div>
           </div>
         </div>
       </div>
       {guideOpen && autoGuideAllowed && <CustomEditingGuide copy={translations.customGuide} language={language} platform={window.ttcut?.platform ?? 'win32'} onClose={closeGuide} returnFocus={guideButtonRef} />}
-      {resetConfirmation && <div className="modal-backdrop" onKeyDown={(event) => { if (event.key === 'Escape') setResetConfirmation(false); }}>
+      {resetConfirmation && <Modal onDismiss={() => setResetConfirmation(false)}>
         <div className="modal" role="dialog" aria-modal="true" aria-labelledby="custom-reset-title">
           <h2 id="custom-reset-title">{translations.resetCustomEdits}</h2>
           <p>{translations.resetCustomEditsConfirm}</p>
-          <div><button className="secondary" type="button" autoFocus onClick={() => setResetConfirmation(false)}>{translations.cancel}</button><button className="primary" type="button" onClick={() => { setResetConfirmation(false); onReset?.(); }}>{translations.confirmReset}</button></div>
+          <div><button className="secondary" type="button" onClick={() => setResetConfirmation(false)}>{translations.cancel}</button><button className="primary" type="button" onClick={() => { setResetConfirmation(false); onReset?.(); }}>{translations.resetCustomEdits}</button></div>
         </div>
-      </div>}
+      </Modal>}
     </div>
   );
 }

@@ -61,7 +61,7 @@ const clips=history.clips;const setClips=history.edit;window.getDraft=()=>clips;
 const [scoreboard,setScoreboard]=useState({enabled:${JSON.stringify(razorOnly)},x:0.7,y:0.1});
 const [outputs,setOutputs]=useState({combined_video:true,rally_videos:false,premiere_xml:false});
 const [mode,setMode]=useState('source');const [language,setLanguage]=useState('en');window.setDraft=setClips;window.setLanguage=setLanguage;
-return output?<ExportVideoPreview hdr={Boolean(metadata.media_fidelity && metadata.media_fidelity.hdr !== 'sdr')} className="output-preview" src={video.mediaUrl} controls preload="metadata"/>:<CustomCutPage video={video} analysis={analysis} clips={clips} playbackMode={mode} onPlaybackModeChange={setMode} translations={messages(language)} mediaAvailable onClipsChange={setClips} onToggleAll={selected=>setClips(current=>current.map(clip=>({...clip,selected})))} outputs={outputs} onOutputsChange={setOutputs} onExport={()=>{}} scoreboard={scoreboard} onScoreboardChange={setScoreboard} canUndo={history.canUndo} canRedo={history.canRedo} onUndo={history.undo} onEditStart={history.begin} onEditEnd={history.commit}/>;}
+return output?<ExportVideoPreview hdr={Boolean(metadata.media_fidelity && metadata.media_fidelity.hdr !== 'sdr')} className="output-preview" src={video.mediaUrl} controls preload="metadata"/>:<CustomCutPage video={video} analysis={analysis} clips={clips} playbackMode={mode} onPlaybackModeChange={setMode} translations={messages(language)} mediaAvailable onClipsChange={setClips} onToggleAll={selected=>setClips(current=>current.map(clip=>({...clip,selected})))} outputs={outputs} onOutputsChange={setOutputs} onExport={()=>{}} scoreboard={scoreboard} onScoreboardChange={setScoreboard} canUndo={history.canUndo} canRedo={history.canRedo} onUndo={history.undo} onRedo={history.redo} onEditStart={history.begin} onEditEnd={history.commit}/>;}
 createRoot(document.getElementById('root')).render(<Harness/>);
 `);
 await build({ root: run, configFile: false, base: './', plugins: [{ name: 'baseline-source', enforce: 'pre', load(id) { return original.get(id); } }, react()], logLevel: 'error', build: { outDir: path.join(run, 'renderer'), emptyOutDir: true } });
@@ -403,8 +403,10 @@ try {
   await advancing('restored clips immediately resume rally playback',15,18);
   await page.getByRole('button',{name:'Rally playback',exact:true}).click();
   const loopButton=page.getByRole('button',{name:'Loop playback',exact:true});
-  await loopButton.screenshot({path:path.join(run,'loop-mode-icon.png')});
-  expect(await loopButton.evaluate(button=>({width:button.getBoundingClientRect().width,text:button.textContent?.trim(),pressed:button.hasAttribute('aria-pressed')}))).toEqual({width:34,text:'',pressed:false});
+  await loopButton.screenshot({path:path.join(run,'loop-mode.png')});
+  await expect(loopButton).toHaveText('Loop playback');
+  await expect(page.locator('.playback-choice select')).toHaveValue('loop');
+  expect(await loopButton.evaluate(button=>button.scrollWidth<=button.clientWidth && !button.hasAttribute('aria-pressed'))).toBe(true);
   await expect(page.locator('.custom-rally-table tbody tr[data-loop-target="true"]')).toHaveCount(1);
   await expect(page.locator('.timeline-clip[data-loop-target="true"]')).toHaveCount(0);
   const loopHighlight=await page.locator('.custom-rally-table tbody tr[data-loop-target="true"] .custom-rally-row-content').evaluate(row=>({border:getComputedStyle(row,'::after').borderColor,opacity:getComputedStyle(row,'::after').opacity,background:getComputedStyle(row).backgroundColor}));

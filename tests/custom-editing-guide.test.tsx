@@ -6,7 +6,6 @@ import { messages, type Language } from '../src/renderer/i18n';
 import type { AnalysisResultV1 } from '../src/shared/contracts';
 
 /** The custom editor's export button is named after what it will write. */
-const EXPORT_BUTTON = /^Export (video|clips|XML)$/;
 
 const preference = vi.hoisted(() => ({ seen: false, hasSeen: vi.fn(), markSeen: vi.fn() }));
 vi.mock('../src/renderer/custom-guide-preference', () => ({ customGuidePreference: preference }));
@@ -52,10 +51,11 @@ describe('custom editing guide', () => {
     expect(within(dialog).getByRole('button', { name: 'Close editing guide' })).toHaveFocus();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Got it' }));
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Custom editing guide' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'More' })).toHaveFocus();
     fireEvent.click(screen.getByRole('button', { name: 'Mount editor' }));
     fireEvent.click(screen.getByRole('button', { name: 'Mount editor' }));
     expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(screen.getByRole('button', { name: 'Custom editing guide' }));
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(edit).not.toHaveBeenCalled(); expect(modeChange).not.toHaveBeenCalled();
@@ -91,11 +91,12 @@ describe('custom editing guide', () => {
     preference.seen = true; render(<Harness />);
     fireEvent.click(screen.getByRole('button', { name: 'Razor tool' }));
     fireEvent.click(screen.getByRole('button', { name: 'Multi-select' }));
-    fireEvent.mouseEnter(screen.getByRole('button', { name: EXPORT_BUTTON }));
+    fireEvent.click(screen.getByRole('button', { name: 'Export options' }));
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(screen.getByRole('button', { name: 'Custom editing guide' }));
     expect(screen.getByRole('button', { name: 'Razor tool' })).toHaveAttribute('aria-pressed', 'false');
     expect(screen.queryByRole('dialog', { name: 'Multi-select options' })).toBeNull();
-    expect(document.querySelector('.custom-export-launcher')).not.toHaveClass('is-open');
+    expect(screen.getByRole('button', { name: 'Export options' })).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('cancels a queued play request while metadata is unavailable', () => {
@@ -103,6 +104,7 @@ describe('custom editing guide', () => {
     const video = document.querySelector('video')!;
     fireEvent.click(document.querySelector('.custom-rally-table tr')!);
     expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(screen.getByRole('button', { name: 'Custom editing guide' }));
     Object.defineProperty(video, 'readyState', { configurable: true, value: 4 });
     fireEvent.loadedMetadata(video);
@@ -124,6 +126,7 @@ describe('custom editing guide', () => {
     expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalled();
     fireEvent(dialog, new Event('cancel', { bubbles: false, cancelable: true }));
     expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(screen.getByRole('button', { name: 'Custom editing guide' }));
     fireEvent.click(screen.getByRole('dialog'), { clientX: -1, clientY: -1 });
     expect(screen.queryByRole('dialog')).toBeNull();

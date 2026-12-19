@@ -130,7 +130,7 @@ it.each(['classic', 'classic-orange', 'classic-green', 'red-blue'] as const)('ke
   render(<ScoreboardHarness style={style} />);
   const button = screen.getByRole('button', { name: 'Scoreboard' });
   expect(button.querySelector('svg path')).toBeInTheDocument();
-  expect(button.compareDocumentPosition(screen.getByRole('button', { name: 'Sequential playback' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(button.compareDocumentPosition(screen.getByRole('button', { name: 'Sequential playback' })) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
   fireEvent.click(button);
   expect(button).toHaveAttribute('aria-pressed', 'true');
   expect(document.querySelectorAll('.custom-rally-table tbody tr')).toHaveLength(4);
@@ -334,7 +334,7 @@ it('resizes the scoreboard proportionally from a corner', () => {
   expect(board).toHaveStyle({ top: '4%' });
 });
 
-it.each(['.custom-rally-table tr', '.custom-rally-table input', '.playback-mode-toggle', '.custom-monitor video', '.floating-launch-start', '.custom-multi-select button'])('reserves Space for transport while focused on %s', async (selector) => {
+it.each(['.custom-rally-table tr', '.custom-rally-table input', '.playback-mode-toggle', '.custom-monitor video', '.custom-multi-select button'])('reserves Space for transport while focused on %s', async (selector) => {
   render(<Harness />);
   const monitor = document.querySelector<HTMLVideoElement>('.custom-monitor video')!;
   let paused = true;
@@ -366,13 +366,24 @@ it.each(['.custom-rally-table tr', '.custom-rally-table input', '.playback-mode-
   } finally { play.mockRestore(); pause.mockRestore(); }
 });
 
-it('cycles icon-only playback modes and marks the chosen loop clip only in the list', () => {
+it('filters the displayed rallies without changing which clips are exported', () => {
+  render(<PlaybackHarness />);
+  fireEvent.click(screen.getByRole('button', { name: 'Multi-select' }));
+  const filter = screen.getByRole('checkbox', { name: 'Selected only' });
+  fireEvent.click(filter);
+  expect(screen.queryByRole('checkbox', { name: 'Rally 3' })).toBeNull();
+  expect(screen.getByRole('checkbox', { name: 'Rally 1' })).toBeChecked();
+  fireEvent.click(filter);
+  expect(screen.getByRole('checkbox', { name: 'Rally 3' })).not.toBeChecked();
+});
+
+it('cycles named playback modes and marks the chosen loop clip only in the list', () => {
   render(<PlaybackHarness />);
   const button = screen.getByRole('button', { name: 'Sequential playback' });
   expect(button).toHaveAttribute('title', 'Switch to rally playback and skip gaps');
   expect(button).not.toHaveAttribute('aria-pressed');
-  expect(button).toHaveTextContent('');
-  expect(button.querySelector('svg')).toBeInTheDocument();
+  expect(button).toHaveTextContent('Sequential playback');
+  expect(screen.getByRole('combobox', { name: 'Playback mode' })).toHaveValue('source');
   fireEvent.click(button);
   expect(button).toHaveAccessibleName('Rally playback');
   fireEvent.click(button);
@@ -840,7 +851,7 @@ describe('manual timeline tools', () => {
       const surface = document.querySelector(target)!;
       const zoom = screen.getByRole('button', { name: 'Zoom timeline' });
       expect(zoom.nextElementSibling).toBe(screen.getByRole('button', { name: 'Scoreboard' }));
-      expect(zoom.nextElementSibling?.nextElementSibling).toBe(screen.getByRole('button', { name: 'Sequential playback' }));
+      expect(screen.getByRole('button', { name: 'Sequential playback' }).closest('.transport')).toBeInTheDocument();
       fireEvent.wheel(surface, { deltaY: -120, clientX: 50 });
       expect(Number(viewport.dataset.zoom)).toBe(1);
       fireEvent.click(zoom);
@@ -889,28 +900,20 @@ describe('manual timeline tools', () => {
     }
   });
 
-  it('keeps export options open while the pointer moves from the trigger into the popover', () => {
-    vi.useFakeTimers();
-    try {
-      render(<Harness />);
-      const launcher = document.querySelector('.custom-export-launcher') as HTMLDivElement;
-      const options = screen.getByRole('group', { name: 'Custom export options' });
-      const startCutting = screen.getByRole('button', { name: EXPORT_BUTTON });
-
-      fireEvent.pointerEnter(startCutting);
-      expect(launcher).toHaveClass('is-open');
-      fireEvent.pointerLeave(launcher);
-      fireEvent.pointerEnter(options);
-      act(() => vi.advanceTimersByTime(200));
-      expect(launcher).toHaveClass('is-open');
-
-      fireEvent.pointerLeave(options);
-      act(() => vi.advanceTimersByTime(200));
-      expect(launcher).not.toHaveClass('is-open');
-    } finally {
-      cleanup();
-      vi.useRealTimers();
-    }
+  it('removes hidden export options from tab order and returns focus after Escape', () => {
+    render(<Harness />);
+    const toggle = screen.getByRole('button', { name: 'Export options' });
+    expect(screen.queryByRole('group', { name: 'Custom export options' })).toBeNull();
+    fireEvent.click(toggle);
+    const checkbox = screen.getByRole('checkbox', { name: 'Export XML' });
+    fireEvent.blur(toggle, { relatedTarget: null });
+    fireEvent.click(screen.getByText('Export XML'));
+    expect(checkbox).toBeChecked();
+    act(() => checkbox.focus());
+    expect(fireEvent.keyDown(checkbox, { key: ' ', code: 'Space' })).toBe(true);
+    fireEvent.keyDown(checkbox, { key: 'Escape' });
+    expect(toggle).toHaveFocus();
+    expect(checkbox).not.toBeInTheDocument();
   });
 
   it('creates and deletes a one-second manual clip from the icon-only tools', () => {

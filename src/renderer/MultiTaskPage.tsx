@@ -1,3 +1,5 @@
+import { Icon } from './Icon';
+import { Modal } from './Modal';
 import { ExportVideoPreview } from './ExportVideoPreview';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
@@ -784,7 +786,7 @@ export function MultiTaskPage({
       <section className="page multi-task-page multi-calibration-page">
         <div className="multi-header">
           <button className="workflow-back inline" type="button" onClick={() => { setManualItemId(null); setManualPoints({}); }}>
-            ← {isEnglish ? 'Back to batch' : '返回多任务'}
+            <Icon name="back" size={16} />{isEnglish ? 'Back to batch' : '返回多任务'}
           </button>
           <h1>{text.calibrationTitle}</h1>
         </div>
@@ -793,11 +795,11 @@ export function MultiTaskPage({
           <p>{text.calibrationDescription}</p>
         </div>
         <CalibrationSurface video={manualItem.video} metadata={manualItem.metadata} points={manualPoints} onPointsChange={setManualPoints} language={language} />
-        <div className="point-legend">
-          {text.pointLabels.map((label, index) => <span className={manualPoints[pointOrder[index]!] ? 'done' : ''} key={label}><b>{index + 1}</b>{label.replace(/^\d\s/, '')}</span>)}
-        </div>
         {manualIssue && <p className="calibration-error" role="alert">{text.invalidCalibration}</p>}
         <div className="footer-actions">
+          <div className="point-legend">
+            {text.pointLabels.map((label, index) => <span className={manualPoints[pointOrder[index]!] ? 'done' : ''} key={label}><b>{index + 1}</b>{label.replace(/^\d\s/, '')}</span>)}
+          </div>
           <button className="secondary" type="button" onClick={() => setManualPoints({})}>{text.resetCalibration}</button>
           <button className="primary" type="button" disabled={!manualCalibration || Boolean(manualIssue)} onClick={finishManual}>{text.finishCalibration}</button>
         </div>
@@ -874,7 +876,11 @@ export function MultiTaskPage({
               </button>
               <div className="batch-info">
                 <strong title={item.video.name}>{item.video.name}</strong>
-                {item.metadata && <span>{formatTimestamp(item.metadata.duration_seconds)} · {item.metadata.width} × {item.metadata.height} · {item.metadata.fps.toFixed(3)} fps</span>}
+                {item.metadata && <span className="batch-metadata">
+                  <span>{formatTimestamp(item.metadata.duration_seconds)}</span>
+                  <span>{item.metadata.width} × {item.metadata.height}</span>
+                  <span>{item.metadata.fps.toFixed(3)} fps</span>
+                </span>}
                 {mergeWorkflow && done && item.mode !== 'analyze-only' && batchExport.status !== 'done' && <span>{text.mergeWaiting}</span>}
                 {item.error && !manualRequired && <small title={item.errorDetail?.code === item.error ? item.errorDetail.message : undefined}>{errorText(item.error, translations)}</small>}
                 {!mergeWorkflow && rowExportTasks[item.id] && <PhoneSendStatus taskId={rowExportTasks[item.id]!} copy={translations.android} compact />}
@@ -899,7 +905,7 @@ export function MultiTaskPage({
               ) : item.processingStatus === 'failed' && item.recoveredOutputPath ? (
                 <div className="batch-actions">
                   <button className="secondary" type="button" onClick={() => void window.ttcut.revealOutput(item.recoveredOutputPath!)}>{text.openRecovered}</button>
-                  <button className="batch-remove" type="button" aria-label={`${text.remove} ${item.video.name}`} disabled={active || exportLocked} onClick={() => void remove(item)}>×</button>
+                  <button className="batch-remove" type="button" aria-label={`${text.remove} ${item.video.name}`} disabled={active || exportLocked} onClick={() => void remove(item)}><Icon name="remove" /></button>
                 </div>
               ) : (
                 <>
@@ -942,7 +948,7 @@ export function MultiTaskPage({
                       value={item.threshold}
                     />)}
                   </div>
-                  <button className="batch-remove" type="button" aria-label={`${text.remove} ${item.video.name}`} disabled={active || exportLocked} onClick={() => void remove(item)}>×</button>
+                  <button className="batch-remove" type="button" aria-label={`${text.remove} ${item.video.name}`} disabled={active || exportLocked} onClick={() => void remove(item)}><Icon name="remove" /></button>
                 </>
               )}
             </article>
@@ -958,7 +964,6 @@ export function MultiTaskPage({
           {exportLocked && <>
             <progress aria-label={text.merging} max={100} value={batchExport.progress} />
             <span>{Math.round(batchExport.progress)}%</span>
-            <button className="secondary" type="button" onClick={cancelMergedExport}>{text.cancel}</button>
           </>}
           {batchExport.error && batchExport.status === 'failed' && <>
             <small>{errorText(batchExport.error, translations)}</small>
@@ -991,38 +996,39 @@ export function MultiTaskPage({
           </>}
         </div>
       )}
-      <div className="batch-launcher floating-launcher"
-        tabIndex={0} aria-label={isEnglish ? 'Batch task options' : '多任务选项'}>
-        <div className="batch-launch-options custom-export-options floating-launch-options">
+      <div className="batch-launcher">
+        <div className="batch-launch-options">
           <label className="export-checkbox" title={!hasClippingItems ? text.mergeUnavailable : undefined}>
-            <input type="checkbox" checked={mergeVideos} disabled={running || exportLocked || !hasClippingItems}
+            <input type="checkbox" aria-label={text.merge} checked={mergeVideos} disabled={running || exportLocked || !hasClippingItems}
               onChange={(event) => toggleMerge(event.target.checked)} />
             <span className="export-checkbox-control" aria-hidden="true"><span className="export-checkbox-gloss" /></span>
-            <span className="export-checkbox-text">{text.merge}</span>
+            <span className="export-checkbox-text">{text.merge}{mergeVideos && ` (${items.filter(item => item.mode !== 'analyze-only').length})`}</span>
           </label>
           <PhoneSaveOption copy={translations.android} compact />
         </div>
+        {running && (exportLocked || (activeItem && activePhase !== 'calibration')) ?
+          <button className="batch-start secondary" type="button" onClick={() => exportLocked ? cancelMergedExport() : void cancel()}>{text.cancel}</button> :
         <button
-          className="batch-start primary floating-launch-start"
+          className="batch-start primary"
           type="button"
           disabled={running || calibrationBusy || !canStart}
           onClick={start}
         >
           {exportLocked ? text.merging : activePhase === 'calibration' ? text.calibrating : running ? text.running : text.start}
-        </button>
+        </button>}
       </div>
       {preview && (
-        <div className="modal-backdrop batch-preview-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) setPreview(null); }}>
-          <div className="modal batch-preview">
+        <Modal lightDismiss onDismiss={() => setPreview(null)}>
+          <div className="modal batch-preview" role="dialog" aria-modal="true" aria-label={preview.name}>
             <div className="batch-preview-header">
               <h2>{preview.name}</h2>
-              <button className="preview-close" type="button" onClick={() => setPreview(null)}>×</button>
+              <button className="preview-close" type="button" aria-label={translations.cancel} onClick={() => setPreview(null)}><Icon name="close" /></button>
             </div>
             <div className="batch-preview-media" style={{ aspectRatio: `${preview.width} / ${preview.height}` }}>
               <ExportVideoPreview hdr={preview.hdr} src={preview.source} controls autoPlay />
             </div>
           </div>
-        </div>
+        </Modal>
       )}
     </section>
   );

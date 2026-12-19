@@ -104,7 +104,7 @@ try{
     report.checks.push({name:'leaving and reopening preserves split clips, selected style and guide preference'});
     const events=[];await page.exposeFunction('recordAcceptanceEvent',event=>events.push(event));
     await page.evaluate(()=>window.ttcut.onTaskEvent(event=>window.recordAcceptanceEvent(event)));
-    await page.getByRole('button',{name:'Start cutting',exact:true}).click();
+    await page.getByRole('button',{name:'Export video',exact:true}).click();
     await expect.poll(()=>events.find(e=>e.type==='export-result'||e.type==='error'),{timeout:120000}).toBeTruthy();
     const completed=events.find(e=>e.type==='export-result'||e.type==='error');
     expect(completed.type).toBe('export-result');

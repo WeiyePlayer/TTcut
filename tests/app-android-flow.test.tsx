@@ -172,9 +172,9 @@ describe('home drop zone with the phone entry', () => {
 
     fireEvent.click(document.querySelector('.drop-zone')!);
     expect(window.ttcut.selectVideos).toHaveBeenCalledTimes(1);
-    fireEvent.click(await screen.findByRole('button', { name: '选择或将文件拖到这里' }));
+    fireEvent.click(await screen.findByRole('button', { name: '从电脑选择' }));
     expect(window.ttcut.selectVideos).toHaveBeenCalledTimes(2);
-    await screen.findByRole('button', { name: '选择或将文件拖到这里' });
+    await screen.findByRole('button', { name: '从电脑选择' });
 
     const file = new File(['x'], '拖放.mp4', { type: 'video/mp4' });
     fireEvent.drop(phone, { dataTransfer: { files: [file] } });
@@ -264,7 +264,7 @@ describe('export and save to phone on one progress bar', () => {
   it('keeps the usual progress when saving to the phone is off', async () => {
     vi.mocked(window.ttcut.selectVideos).mockResolvedValue([imported]);
     renderApp();
-    fireEvent.click(await screen.findByRole('button', { name: '选择或将文件拖到这里' }));
+    fireEvent.click(await screen.findByRole('button', { name: '从电脑选择' }));
     fireEvent.click(await screen.findByRole('button', { name: '开始分析' }));
     await analyse();
     act(() => taskListener?.({ type: 'progress', data: { taskId: TASK, percent: 50, stage: 'cutting' } } as AppEvent));

@@ -45,14 +45,20 @@ describe('MatchReview', () => {
     await waitFor(() => expect(decide).toHaveBeenCalledWith({ match_id: 'match_1', revision: 4, point_id: 'p6', decision: 'left' }));
     expect(await screen.findByText(/第 9 球/)).toBeInTheDocument();
     expect(screen.getByText('Agent 没有判断')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '下一个' }));
-    expect(await screen.findByText(/已跳过剩下的球/)).toBeInTheDocument();
+  });
+
+  it('excludes the current rally from scoring and editing, then moves directly to the next', async () => {
+    render(<MatchReview t={messages('zh-CN').agent} />);
+    fireEvent.click(await screen.findByRole('button', { name: '跳过并移除' }));
+    expect(decide).toHaveBeenCalledWith({ match_id: 'match_1', revision: 4, point_id: 'p6', decision: 'not_a_point' });
+    expect(await screen.findByText(/第 9 球/)).toBeInTheDocument();
+    expect(screen.getAllByRole('button')).toHaveLength(3);
   });
 
   it('reloads when the match changed meanwhile', async () => {
     decide.mockRejectedValueOnce(new Error('MATCH_REVISION_CONFLICT'));
     render(<MatchReview t={messages('zh-CN').agent} />);
-    fireEvent.click(await screen.findByRole('button', { name: '重打，不计分' }));
+    fireEvent.click(await screen.findByRole('button', { name: '跳过并移除' }));
     expect(await screen.findByText(/比赛刚被更新/)).toBeInTheDocument();
   });
 

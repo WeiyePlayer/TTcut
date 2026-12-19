@@ -238,6 +238,7 @@ try {
  expect(await surface.getAttribute('data-paused')).toBe('true');
  checks.push('score editing between selected rallies targets the upcoming rally and pauses original media');
  const beforeGuide=await page.evaluate(()=>window.clips);
+ await page.getByRole('button',{name:'More',exact:true}).click();
  await page.getByRole('button',{name:'Custom editing guide',exact:true}).click();
  await expect.poll(()=>instance.evaluate(()=>[...global.backend.acceptanceSessions.values()][0].bounds.visible)).toBe(false);
  await page.keyboard.press('Control+z');expect(await page.evaluate(()=>window.clips)).toEqual(beforeGuide);

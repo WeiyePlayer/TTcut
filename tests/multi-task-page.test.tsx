@@ -243,7 +243,7 @@ describe('multi-task clipping', () => {
     const baseRule = styles.match(/\.batch-row\s*\{([^}]*)\}/)?.[1] ?? '';
     const doneRules = [...styles.matchAll(/(?:^|\n)\.batch-row\.done\s*\{([^}]*)\}/g)]
       .map((match) => match[1] ?? '');
-    expect(baseRule).toContain('grid-template-columns: 200px minmax(180px, 1fr) minmax(180px, 260px) 36px;');
+    expect(baseRule).toContain('grid-template-columns: var(--cover-width) minmax(0, 1fr) 276px 34px;');
     expect(doneRules).not.toHaveLength(0);
     expect(doneRules.every((rule) => !rule.includes('grid-template-columns'))).toBe(true);
 

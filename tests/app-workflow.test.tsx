@@ -10,7 +10,12 @@ import hybridProvenance from './fixtures/hybrid-provenance.json';
 import sourceTimeProvenance from './fixtures/hybrid-provenance-v4.json';
 
 /** The custom editor's export button is named after what it will write. */
-const EXPORT_BUTTON = /^Export (video|clips|XML)$/;
+const EXPORT_BUTTON = /^(Export (video|clips|XML)|Clips \+ XML)$/;
+
+function openExportOptions() {
+  const toggle = screen.getByRole('button', { name: 'Export options' });
+  if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle);
+}
 
 const bootstrap: BootstrapData = {
   version: '1.3.12',
@@ -281,7 +286,7 @@ describe('App workflow notices and multi-task entry', () => {
     render(<App />);
 
     await screen.findByRole('heading', { name: '选择比赛视频' });
-    expect(screen.getByRole('button', { name: '选择或将文件拖到这里' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '从电脑选择' })).toBeVisible();
     expect(document.querySelector('.drop-zone .drop-icon')).toBeVisible();
     expect(screen.queryByText('选择 MP4 或 MOV 比赛视频开始本地分析，支持多任务批量处理。')).toBeNull();
     expect(screen.queryByText('或将 MP4 / MOV 文件拖到这里')).toBeNull();
@@ -297,7 +302,7 @@ describe('App workflow notices and multi-task entry', () => {
     vi.mocked(window.ttcut.probeVideo).mockImplementationOnce(() => new Promise((resolve) => { resolveProbe = resolve; }));
     render(<App />);
 
-    fireEvent.click(await screen.findByRole('button', { name: '选择或将文件拖到这里' }));
+    fireEvent.click(await screen.findByRole('button', { name: '从电脑选择' }));
 
     const loading = await screen.findByRole('button', { name: '正在读取视频' });
     expect(loading).toBeDisabled();
@@ -311,7 +316,7 @@ describe('App workflow notices and multi-task entry', () => {
     const file = new File(['video'], '拖放比赛.mp4', { type: 'video/mp4' });
     render(<App />);
 
-    const dropZone = await screen.findByRole('button', { name: '选择或将文件拖到这里' });
+    const dropZone = await screen.findByRole('button', { name: '从电脑选择' });
     fireEvent.drop(dropZone, { dataTransfer: { files: [file] } });
 
     expect(await screen.findByRole('heading', { name: '标定球桌' })).toBeVisible();
@@ -324,7 +329,7 @@ describe('App workflow notices and multi-task entry', () => {
     selectVideos.mockRejectedValue(new Error('INVALID_INPUT'));
     render(<App />);
 
-    fireEvent.click(await screen.findByRole('button', { name: '选择或将文件拖到这里' }));
+    fireEvent.click(await screen.findByRole('button', { name: '从电脑选择' }));
 
     expect(await screen.findByRole('heading', { name: '无法完成操作' })).toBeVisible();
     expect(screen.getByText('INVALID_INPUT')).toBeVisible();
@@ -404,7 +409,7 @@ describe('App workflow notices and multi-task entry', () => {
     await waitFor(() => expect(within(group).getByRole('radio', { name: '快速' })).toBeChecked());
 
     fireEvent.click(screen.getByRole('button', { name: '自动剪辑' }));
-    fireEvent.click(await screen.findByRole('button', { name: '选择或将文件拖到这里' }));
+    fireEvent.click(await screen.findByRole('button', { name: '从电脑选择' }));
     await waitFor(() => expect(window.ttcut.startAnalysis).toHaveBeenCalledWith(expect.objectContaining({
       videoPath: selected.path, calibrationChoice: { method: 'none' }, analysisMode: 'fast',
     })));
@@ -412,7 +417,7 @@ describe('App workflow notices and multi-task entry', () => {
     expect(screen.queryByRole('button', { name: '开始分析' })).toBeNull();
 
     act(() => taskListener?.({ type: 'error', taskId: 'analysis-task-1', code: 'ANALYSIS_CANCELLED', message: 'cancelled' }));
-    expect(await screen.findByRole('button', { name: '选择或将文件拖到这里' })).toBeVisible();
+    expect(await screen.findByRole('button', { name: '从电脑选择' })).toBeVisible();
   });
 
   it('hides the temporary BlurBall threshold controls and uses session defaults', async () => {
@@ -429,7 +434,7 @@ describe('App workflow notices and multi-task entry', () => {
     expect(window.ttcut.saveSettings).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: '自动剪辑' }));
-    fireEvent.click(await screen.findByRole('button', { name: '选择或将文件拖到这里' }));
+    fireEvent.click(await screen.findByRole('button', { name: '从电脑选择' }));
     fireEvent.click(await screen.findByRole('button', { name: '开始分析' }));
 
     await waitFor(() => expect(window.ttcut.startAnalysis).toHaveBeenCalledWith(expect.objectContaining({
@@ -458,7 +463,7 @@ describe('App workflow notices and multi-task entry', () => {
     })));
 
     fireEvent.click(screen.getByRole('button', { name: '自动剪辑' }));
-    fireEvent.click(await screen.findByRole('button', { name: '选择或将文件拖到这里' }));
+    fireEvent.click(await screen.findByRole('button', { name: '从电脑选择' }));
     fireEvent.click(await screen.findByRole('button', { name: '开始分析' }));
     await waitFor(() => expect(window.ttcut.startAnalysis).toHaveBeenCalledWith(expect.objectContaining({
       videoPath: selected.path,
@@ -481,7 +486,7 @@ describe('App workflow notices and multi-task entry', () => {
     };
     selectVideos.mockResolvedValue([selected]);
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: '选择或将文件拖到这里' }));
+    fireEvent.click(await screen.findByRole('button', { name: '从电脑选择' }));
     fireEvent.click(await screen.findByRole('button', { name: '开始分析' }));
     act(() => taskListener?.({
       type: 'analysis-result', taskId: 'analysis-task-1',
@@ -518,7 +523,7 @@ describe('App workflow notices and multi-task entry', () => {
     };
     selectVideos.mockResolvedValue([selected]);
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: '选择或将文件拖到这里' }));
+    fireEvent.click(await screen.findByRole('button', { name: '从电脑选择' }));
     fireEvent.click(await screen.findByRole('button', { name: '开始分析' }));
     act(() => taskListener?.({
       type: 'analysis-result',
@@ -636,7 +641,7 @@ describe('App workflow notices and multi-task entry', () => {
     render(<App />);
     await screen.findByRole('heading', { name: '选择比赛视频' });
 
-    fireEvent.click(screen.getByRole('button', { name: '选择或将文件拖到这里' }));
+    fireEvent.click(screen.getByRole('button', { name: '从电脑选择' }));
 
     await screen.findByRole('heading', { name: '多任务剪辑' });
     await waitFor(() => expect(screen.getByText('first.mp4')).toBeVisible());
@@ -656,7 +661,7 @@ describe('App workflow notices and multi-task entry', () => {
       path: 'C:\\video\\first.mp4', name: 'first.mp4', size: 100, mediaUrl: 'ttcut-media://first',
     }]);
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Choose or drop a file here' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'From computer' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Start analysis' }));
     expect(await screen.findByRole('heading', { name: 'Analyzing video' })).toBeVisible();
 
@@ -677,7 +682,7 @@ describe('App workflow notices and multi-task entry', () => {
     const selected = { path: 'C:\\video\\first.mp4', name: 'first.mp4', size: 100, mediaUrl: 'ttcut-media://first' };
     selectVideos.mockResolvedValue([selected]);
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: '选择或将文件拖到这里' }));
+    fireEvent.click(await screen.findByRole('button', { name: '从电脑选择' }));
     fireEvent.click(await screen.findByRole('button', { name: '开始分析' }));
     await waitFor(() => expect(window.ttcut.startAnalysis).toHaveBeenCalledTimes(1));
     const base = { video: metadata(selected.path), calibration,
@@ -706,14 +711,14 @@ describe('App workflow notices and multi-task entry', () => {
     })));
   });
 
-  it('returns home when analysis finishes while another page is open', async () => {
+  it('restores mode selection when analysis finishes while another page is open', async () => {
     bootstrap.settings.language = 'en';
     const selected = {
       path: 'C:\\video\\first.mp4', name: 'first.mp4', size: 100, mediaUrl: 'ttcut-media://first',
     };
     selectVideos.mockResolvedValue([selected]);
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Choose or drop a file here' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'From computer' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Start analysis' }));
     await screen.findByRole('heading', { name: 'Analyzing video' });
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
@@ -732,18 +737,17 @@ describe('App workflow notices and multi-task entry', () => {
     }));
     fireEvent.click(screen.getByRole('button', { name: 'Auto Cut' }));
 
-    expect(await screen.findByRole('heading', { name: 'Choose match videos' })).toBeVisible();
-    expect(screen.queryByRole('heading', { name: 'Choose a cutting mode' })).toBeNull();
+    expect(await screen.findByRole('heading', { name: 'Choose a cutting mode' })).toBeVisible();
   });
 
-  it('returns to active cutting but goes home after export completes', async () => {
+  it('returns to active cutting and keeps the result after export completes', async () => {
     bootstrap.settings.language = 'en';
     const selected = {
       path: 'C:\\video\\first.mp4', name: 'first.mp4', size: 100, mediaUrl: 'ttcut-media://first',
     };
     selectVideos.mockResolvedValue([selected]);
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Choose or drop a file here' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'From computer' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Start analysis' }));
     act(() => taskListener?.({
       type: 'analysis-result',
@@ -784,7 +788,7 @@ describe('App workflow notices and multi-task entry', () => {
       },
     }));
     fireEvent.click(screen.getByRole('button', { name: 'Auto Cut' }));
-    expect(await screen.findByRole('heading', { name: 'Choose match videos' })).toBeVisible();
+    expect(await screen.findByRole('heading', { name: 'Export complete' })).toBeVisible();
   });
 
   it('shows the requested artifact and its specific failure without claiming XML also failed', async () => {
@@ -792,7 +796,7 @@ describe('App workflow notices and multi-task entry', () => {
     const selected = { path: 'C:\\video\\first.mp4', name: 'first.mp4', size: 100, mediaUrl: 'ttcut-media://first' };
     selectVideos.mockResolvedValue([selected]);
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Choose or drop a file here' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'From computer' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Start analysis' }));
     act(() => taskListener?.({ type: 'analysis-result', taskId: 'analysis-task-1',
       analysisId: '11111111-1111-4111-8111-111111111111', calibration,
@@ -816,7 +820,7 @@ describe('App workflow notices and multi-task entry', () => {
     let reply!: (taskId: string) => void;
     vi.mocked(window.ttcut.startExport).mockReturnValue(new Promise<string>((resolve) => { reply = resolve; }));
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Choose or drop a file here' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'From computer' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Start analysis' }));
     act(() => taskListener?.({ type: 'analysis-result', taskId: 'analysis-task-1', analysisId: '11111111-1111-4111-8111-111111111111', calibration,
       data: { schema_version: 1, video: metadata(selected.path), rallies: [
@@ -825,9 +829,9 @@ describe('App workflow notices and multi-task entry', () => {
     fireEvent.click(await screen.findByRole('button', { name: EXPORT_BUTTON }));
     await waitFor(() => expect(window.ttcut.startExport).toHaveBeenCalledOnce());
     act(() => taskListener?.({ type: 'error', taskId: 'export-task-1', code: 'EXPORT_CANCELLED', message: 'cancelled' }));
-    expect(await screen.findByRole('button', { name: 'Back' })).toBeVisible();
+    expect(await screen.findByRole('button', { name: 'Back to videos' })).toBeVisible();
     await act(async () => { reply('export-task-1'); });
-    expect(screen.getByRole('button', { name: 'Back' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Back to videos' })).toBeVisible();
   });
 
   it('keeps source-time exclusions out of the initial custom export ranges', async () => {
@@ -835,7 +839,7 @@ describe('App workflow notices and multi-task entry', () => {
     const selected = { path: 'C:/video/first.mp4', name: 'first.mp4', size: 100, mediaUrl: 'ttcut-media://first' };
     selectVideos.mockResolvedValue([selected]);
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Choose or drop a file here' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'From computer' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Start analysis' }));
     const data = analysisResultSchema.parse({ schema_version: 3, video: metadata(selected.path), calibration,
       rally_recognition: sourceTimeProvenance,
@@ -867,7 +871,7 @@ describe('App workflow notices and multi-task entry', () => {
     selectVideos.mockResolvedValue([selected]);
     vi.mocked(window.ttcut.startExport).mockRejectedValue(new Error('INVALID_CUSTOM_SEGMENTS'));
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Choose or drop a file here' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'From computer' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Start analysis' }));
     act(() => taskListener?.({ type: 'analysis-result', taskId: 'analysis-task-1', analysisId: '11111111-1111-4111-8111-111111111111', calibration,
       data: { schema_version: 1, video: metadata(selected.path), rallies: [
@@ -888,7 +892,7 @@ describe('App workflow notices and multi-task entry', () => {
       new Error("Error invoking remote method 'export:start': Error: OUTPUT_DIRECTORY_UNWRITABLE"),
     );
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Choose or drop a file here' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'From computer' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Start analysis' }));
     act(() => taskListener?.({ type: 'analysis-result', taskId: 'analysis-task-1', analysisId: '11111111-1111-4111-8111-111111111111', calibration,
       data: { schema_version: 1, video: metadata(selected.path), rallies: [
@@ -904,7 +908,7 @@ describe('App workflow notices and multi-task entry', () => {
     const selected = { path: 'C:/video/first.mp4', name: 'first.mp4', size: 100, mediaUrl: 'ttcut-media://first' };
     selectVideos.mockResolvedValue([selected]);
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Choose or drop a file here' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'From computer' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Start analysis' }));
     act(() => taskListener?.({ type: 'analysis-result', taskId: 'analysis-task-1', analysisId: '11111111-1111-4111-8111-111111111111', calibration,
       data: { schema_version: 1, video: metadata(selected.path), rallies: [
@@ -914,7 +918,7 @@ describe('App workflow notices and multi-task entry', () => {
     fireEvent.keyDown(screen.getByRole('slider', { name: 'Resize clip end 1' }), { key: 'ArrowLeft' });
     const currentEnd = Number(screen.getByRole('slider', { name: 'Resize clip end 1' }).getAttribute('aria-valuenow'));
     vi.mocked(window.ttcut.saveCustomEditorDraft).mockRejectedValue(new Error('HISTORY_PROCESSING_MEDIA_MISSING'));
-    fireEvent.pointerEnter(screen.getByRole('button', { name: EXPORT_BUTTON }));
+    openExportOptions();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Export XML' }));
     fireEvent.click(screen.getByRole('button', { name: EXPORT_BUTTON }));
     await waitFor(() => expect(window.ttcut.startExport).toHaveBeenCalledWith(expect.objectContaining({
@@ -938,7 +942,7 @@ describe('App workflow notices and multi-task entry', () => {
     const selected = { path: 'C:/video/first.mp4', name: 'first.mp4', size: 100, mediaUrl: 'ttcut-media://first' };
     selectVideos.mockResolvedValue([selected]);
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Choose or drop a file here' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'From computer' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Start analysis' }));
     act(() => taskListener?.({ type: 'analysis-result', taskId: 'analysis-task-1', analysisId: '11111111-1111-4111-8111-111111111111', calibration,
       data: { schema_version: 1, video: metadata(selected.path), rallies: [
@@ -946,7 +950,7 @@ describe('App workflow notices and multi-task entry', () => {
       ] } }));
     fireEvent.click(await screen.findByRole('button', { name: /Custom/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Scoreboard' }));
-    fireEvent.pointerEnter(screen.getByRole('button', { name: EXPORT_BUTTON }));
+    openExportOptions();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Export XML' }));
     const fonts = Object.getOwnPropertyDescriptor(document, 'fonts');
     const load = vi.fn().mockRejectedValue(new Error('FONT_LOAD_FAILED'));
@@ -971,7 +975,7 @@ describe('App workflow notices and multi-task entry', () => {
     const selected = { path: 'C:/video/first.mp4', name: 'first.mp4', size: 100, mediaUrl: 'ttcut-media://first' };
     selectVideos.mockResolvedValue([selected]);
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Choose or drop a file here' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'From computer' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Start analysis' }));
     act(() => taskListener?.({ type: 'analysis-result', taskId: 'analysis-task-1', analysisId: '11111111-1111-4111-8111-111111111111', calibration,
       data: { schema_version: 1, video: metadata(selected.path), rallies: [
@@ -979,7 +983,7 @@ describe('App workflow notices and multi-task entry', () => {
       ] } }));
     fireEvent.click(await screen.findByRole('button', { name: /Custom/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Scoreboard' }));
-    fireEvent.pointerEnter(screen.getByRole('button', { name: EXPORT_BUTTON }));
+    openExportOptions();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Export rally videos' }));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Export XML' }));
     const fonts = Object.getOwnPropertyDescriptor(document, 'fonts');
@@ -1014,7 +1018,7 @@ describe('App workflow notices and multi-task entry', () => {
     } as unknown as CanvasRenderingContext2D);
     vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,AA==');
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Choose or drop a file here' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'From computer' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Start analysis' }));
     act(() => taskListener?.({
       type: 'analysis-result', taskId: 'analysis-task-1', analysisId: '11111111-1111-4111-8111-111111111111',
@@ -1051,7 +1055,7 @@ describe('App workflow notices and multi-task entry', () => {
       setTransform: vi.fn(), clearRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(), fillText: vi.fn(),
     } as unknown as CanvasRenderingContext2D);
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Choose or drop a file here' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'From computer' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Start analysis' }));
     act(() => taskListener?.({
       type: 'analysis-result',
@@ -1106,7 +1110,7 @@ describe('App workflow notices and multi-task entry', () => {
     expect(screen.getByRole('button', { name: 'Add rally' })).toHaveAttribute('aria-pressed', 'true');
     fireEvent.contextMenu(document.querySelector('.custom-workspace')!);
     expect(screen.getByRole('button', { name: 'Add rally' })).toHaveAttribute('aria-pressed', 'false');
-    expect(screen.getAllByText(/^\d{2}:\d{2}\.\d$/)).toHaveLength(4);
+    expect(within(screen.getByRole('table')).getAllByText(/^\d{2}:\d{2}\.\d$/)).toHaveLength(4);
     expect(screen.getAllByText(/^\d+\.\ds$/)).toHaveLength(2);
     const zoomBefore = Number(viewport.dataset.zoom);
     fireEvent.wheel(trackWindow, { ctrlKey: true, deltaY: -120, clientX: 0.5 });
@@ -1177,16 +1181,15 @@ describe('App workflow notices and multi-task entry', () => {
     expect(draggedEnd).toBeLessThan(editedEnd);
 
     const startCutting = screen.getByRole('button', { name: EXPORT_BUTTON });
-    fireEvent.pointerEnter(startCutting);
-    const exportLauncher = startCutting.closest('.floating-launcher');
-    if (!exportLauncher) throw new Error('Missing export launcher.');
+    openExportOptions();
+    const exportLauncher = screen.getByRole('button', { name: 'Export options' });
     const rallyVideos = screen.getByRole('checkbox', { name: 'Export rally videos' });
     const premiereXml = screen.getByRole('checkbox', { name: 'Export XML' });
     fireEvent.click(rallyVideos);
-    expect(exportLauncher).toHaveClass('is-open');
+    expect(exportLauncher).toHaveAttribute('aria-expanded', 'true');
     fireEvent.click(rallyVideos);
-    fireEvent.blur(rallyVideos, { relatedTarget: null });
-    expect(exportLauncher).toHaveClass('is-open');
+    fireEvent.blur(rallyVideos, { relatedTarget: premiereXml });
+    expect(exportLauncher).toHaveAttribute('aria-expanded', 'true');
     fireEvent.click(rallyVideos);
     fireEvent.click(premiereXml);
     expect(rallyVideos.closest('label')).toHaveClass('export-checkbox');
@@ -1206,6 +1209,7 @@ describe('App workflow notices and multi-task entry', () => {
     }));
     expect(await screen.findByRole('region', { name: 'Custom cut timeline' })).toBeVisible();
     expect(Number(screen.getByRole('slider', { name: 'Resize clip end 1' }).getAttribute('aria-valuenow'))).toBe(draggedEnd);
+    openExportOptions();
     expect(screen.getByRole('checkbox', { name: 'Export rally videos' })).toBeChecked();
     expect(screen.getByRole('checkbox', { name: 'Export XML' })).toBeChecked();
 
@@ -1213,21 +1217,22 @@ describe('App workflow notices and multi-task entry', () => {
     expect(Number(screen.getByRole('slider', { name: 'Resize clip end 1' }).getAttribute('aria-valuenow'))).toBe(editedEnd);
     fireEvent.click(screen.getByRole('button', { name: 'Redo clip edit' }));
     expect(Number(screen.getByRole('slider', { name: 'Resize clip end 1' }).getAttribute('aria-valuenow'))).toBe(draggedEnd);
+    openExportOptions();
     expect(screen.getByRole('checkbox', { name: 'Export XML' })).toBeChecked();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to modes' }));
     expect(await screen.findByRole('heading', { name: 'Choose a cutting mode' })).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: /Custom/ }));
     expect(Number(screen.getByRole('slider', { name: 'Resize clip end 1' }).getAttribute('aria-valuenow'))).toBe(draggedEnd);
     expect(screen.getByRole('checkbox', { name: 'Rally 2' })).not.toBeChecked();
-    const reset = screen.getByRole('button', { name: 'Reset edits' });
-    expect(reset.previousElementSibling).toBe(screen.getByRole('button', { name: 'Redo clip edit' }));
-    fireEvent.click(reset);
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset edits' }));
     expect(screen.getByRole('dialog', { name: 'Reset edits' })).toHaveTextContent('Reset the changes on this page?');
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
     expect(Number(screen.getByRole('slider', { name: 'Resize clip end 1' }).getAttribute('aria-valuenow'))).toBe(draggedEnd);
-    fireEvent.click(reset);
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Confirm' }));
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset edits' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Reset edits' }));
     expect(Number(screen.getByRole('slider', { name: 'Resize clip end 1' }).getAttribute('aria-valuenow'))).toBe(defaultEnd);
     expect(screen.getAllByRole('checkbox', { name: /Rally/ }).every((input) => (input as HTMLInputElement).checked)).toBe(true);
     expect(screen.getByRole('button', { name: 'Undo clip edit' })).toBeDisabled();
@@ -1267,7 +1272,7 @@ describe('App workflow notices and multi-task entry', () => {
     const editedEnd = screen.getByRole('slider', { name: 'Resize clip end 1' }).getAttribute('aria-valuenow');
     fireEvent.click(screen.getByRole('button', { name: 'Sequential playback' }));
     fireEvent.click(screen.getByRole('button', { name: 'Rally playback' }));
-    fireEvent.pointerEnter(screen.getByRole('button', { name: EXPORT_BUTTON }));
+    openExportOptions();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Export XML' }));
     await waitFor(() => expect(saved?.outputs.premiere_xml).toBe(true));
     cleanup();
@@ -1276,6 +1281,7 @@ describe('App workflow notices and multi-task entry', () => {
     expect(screen.getByRole('slider', { name: 'Resize clip end 1' })).toHaveAttribute('aria-valuenow', editedEnd);
     expect(screen.getByRole('checkbox', { name: 'Rally 2' })).not.toBeChecked();
     expect(screen.getByRole('button', { name: 'Loop playback' })).toBeVisible();
+    openExportOptions();
     expect(screen.getByRole('checkbox', { name: 'Export XML' })).toBeChecked();
   });
 
@@ -1300,7 +1306,7 @@ describe('App workflow notices and multi-task entry', () => {
     };
     render(<App />);
     await openEditor();
-    fireEvent.pointerEnter(screen.getByRole('button', { name: EXPORT_BUTTON }));
+    openExportOptions();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Export rally videos' }));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Export XML' }));
     await waitFor(() => expect(saved?.outputs).toMatchObject({ rally_videos: true, premiere_xml: true }));
@@ -1308,6 +1314,7 @@ describe('App workflow notices and multi-task entry', () => {
     bootstrap.components.media.available = false;
     render(<App />);
     await openEditor();
+    openExportOptions();
     const video = screen.getByRole('checkbox', { name: 'Export rally videos' });
     expect(video).toBeChecked();
     expect(video).toBeEnabled();
@@ -1316,6 +1323,7 @@ describe('App workflow notices and multi-task entry', () => {
       outputs: { combined_video: false, rally_videos: true, premiere_xml: true },
     })));
     act(() => taskListener?.({ type: 'error', taskId: 'export-task-1', code: 'EXPORT_CANCELLED', message: 'EXPORT_CANCELLED' }));
+    openExportOptions();
     expect(await screen.findByRole('checkbox', { name: 'Export rally videos' })).toBeEnabled();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Export rally videos' }));
     expect(screen.getByRole('checkbox', { name: 'Export rally videos' })).not.toBeChecked();
@@ -1326,7 +1334,7 @@ describe('App workflow notices and multi-task entry', () => {
     const selected = { path: 'C:\\video\\first.mp4', name: 'first.mp4', size: 100, mediaUrl: 'ttcut-media://first' };
     selectVideos.mockResolvedValue([selected]);
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Choose or drop a file here' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'From computer' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Start analysis' }));
     act(() => taskListener?.({
       type: 'analysis-result', taskId: 'analysis-task-1', analysisId: '11111111-1111-4111-8111-111111111111', calibration,
@@ -1346,7 +1354,7 @@ describe('App workflow notices and multi-task entry', () => {
     await waitFor(() => expect(window.ttcut.startExport).toHaveBeenCalledTimes(1));
     act(() => taskListener?.({ type: 'error', taskId: 'export-task-1', code: 'EXPORT_CANCELLED', message: 'EXPORT_CANCELLED' }));
     expect(await screen.findByRole('button', { name: 'Loop playback' })).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to modes' }));
     fireEvent.click(await screen.findByRole('button', { name: /Custom/ }));
     expect(screen.getByRole('button', { name: 'Loop playback' })).toBeVisible();
   });
@@ -1473,13 +1481,13 @@ describe('App workflow notices and multi-task entry', () => {
     ] });
     selectVideos.mockResolvedValue([selected]);
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Choose or drop a file here' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'From computer' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Start analysis' }));
     await act(async () => { await Promise.resolve(); });
     act(() => taskListener?.({ type: 'analysis-result', taskId: 'analysis-task-1', analysisId: id, calibration, data: analysis }));
     fireEvent.click(await screen.findByRole('button', { name: /Custom/ }));
     expect(await screen.findByRole('region', { name: 'Custom cut timeline' })).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to modes' }));
     fireEvent.click(await screen.findByRole('button', { name: /Custom/ }));
     await act(async () => { await Promise.resolve(); });
     expect(window.ttcut.saveCustomEditorDraft).not.toHaveBeenCalled();
@@ -1526,7 +1534,7 @@ describe('App workflow notices and multi-task entry', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'History' }));
     expect(await screen.findAllByText('match.mp4')).toHaveLength(1);
     expect(screen.getByText(/^Last modified /)).toBeVisible();
-    expect(screen.queryByRole('button', { name: /Continue/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Edit draft' })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Delete the history for match.mp4' })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: '2 versions' }));
@@ -1541,9 +1549,8 @@ describe('App workflow notices and multi-task entry', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(window.ttcut.deleteHistory).toHaveBeenCalledWith(latestId));
 
-    // The card opens the most recently edited draft; Custom shows it unchanged.
-    fireEvent.click(screen.getByText('match.mp4').closest('button')!);
-    fireEvent.click(await screen.findByRole('button', { name: /Custom/ }));
+    // The explicit resume action opens the stored draft without a mode-selection detour.
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit draft' })[0]!);
     expect(await screen.findByRole('region', { name: 'Custom cut timeline' })).toBeVisible();
     expect(window.ttcut.openHistory).toHaveBeenLastCalledWith(draftId);
     expect(screen.getByRole('checkbox', { name: 'Rally 2' })).not.toBeChecked();
