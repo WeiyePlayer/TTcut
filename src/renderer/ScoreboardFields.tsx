@@ -39,25 +39,18 @@ function EditableCell({ value, label, numeric = false, disabled = false, classNa
   </span>;
 }
 
-export function ScoreboardFields({ names, score, winner, enabled, winnerEnabled, style = 'classic', editable = true, showControls = true, labels, onName, onScore, onWinner, onEditStart }: {
-  names: [string, string]; score: ScoreboardScore; winner?: 'left' | 'right' | undefined; enabled: boolean;
-  winnerEnabled: boolean;
+export function ScoreboardFields({ names, score, enabled, style = 'classic', editable = true, labels, onName, onScore, onEditStart }: {
+  names: [string, string]; score: ScoreboardScore; enabled: boolean;
   style?: ScoreboardStyle | undefined;
   editable?: boolean;
-  showControls?: boolean;
-  labels: { name: string; games: string; points: string; winner: string };
+  labels: { name: string; games: string; points: string };
   onName(side: 'left' | 'right', value: string): void;
   onScore(field: keyof ScoreboardScore, value: number): void;
-  onWinner(side: 'left' | 'right'): void;
   onEditStart(): void;
 }) {
   return <>{style === 'red-blue' && <span className="custom-scoreboard-colon" aria-hidden="true"><i /><i /></span>}{(['left', 'right'] as const).map((side, row) => <div className={`custom-scoreboard-row is-${side}`} key={side}>
     <EditableCell className="custom-scoreboard-name" disabled={!editable} label={`${names[row]} ${labels.name}`} value={names[row]!} onEditStart={onEditStart} onChange={value => onName(side, value)} />
     <EditableCell className="custom-scoreboard-games" label={`${names[row]} ${labels.games}`} numeric disabled={!enabled} value={String(score[`${side}_games`] ?? 0)} onEditStart={onEditStart} onChange={value => onScore(`${side}_games`, Number(value))} />
     <EditableCell className="custom-scoreboard-points" label={`${names[row]} ${labels.points}`} numeric disabled={!enabled} value={String(score[side])} onEditStart={onEditStart} onChange={value => onScore(side, Number(value))} />
-    {showControls && <button className="custom-scoreboard-winner" type="button" disabled={!winnerEnabled} aria-label={`${names[row]} ${labels.winner}`} aria-pressed={winner === side}
-      onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); onWinner(side); }}>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d={winner === side ? 'm5 12 4 4L19 6' : 'M12 5v14M5 12h14'} /></svg>
-    </button>}
   </div>)}</>;
 }

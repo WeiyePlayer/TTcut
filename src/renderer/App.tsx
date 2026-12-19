@@ -1,3 +1,6 @@
+import { SelectionPreview } from './SelectionPreview';
+import { Modal } from './Modal';
+import { ButtonHint, Icon } from './Icon';
 import { ExportVideoPreview } from './ExportVideoPreview';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -10,6 +13,7 @@ import {
   type AnalysisResultV1,
   type AppSettings,
   type Calibration,
+  type CutGroup,
   type CutSelectionV1,
   type CustomArtifactExportFailures,
   type ExportRequest,
@@ -24,7 +28,7 @@ import {
 import type { AppEvent, BootstrapData, SelectedVideo } from '../shared/api';
 import { DONATION_URL, GITHUB_URL, RELEASES_URL, WEBSITE_URL } from '../shared/urls';
 import { formatTimestamp } from '../domain/time';
-import { exportExclusions } from '../domain/segments';
+import { createCutGroups, exportExclusions } from '../domain/segments';
 import { groupHistoryEntries } from '../domain/history-groups';
 import { scoreboardDisplayDimensions, scoreboardName } from '../domain/scoreboard';
 import { createCustomClipDraft, customExportSegments, resolvedSelectedClipScores, setCustomClipSelected, type CustomRallyClip } from '../domain/custom-clips';
@@ -52,7 +56,7 @@ import ttcutIcon from './assets/ttcut-icon.png';
 import contactAuthorQr from './assets/contact-author-qr.png';
 
 type View = 'auto' | 'history' | 'settings' | 'agent' | 'multi';
-type Step = 'select' | 'calibrate' | 'analyzing' | 'empty' | 'mode' | 'custom' | 'cutting' | 'complete' | 'error';
+type Step = 'select' | 'calibrate' | 'analyzing' | 'empty' | 'mode' | 'preview' | 'custom' | 'cutting' | 'complete' | 'error';
 type ScoreboardSetting = ScoreboardPosition & { enabled: boolean };
 type CustomOutputs = NonNullable<ExportRequest['outputs']>;
 /** The editor state as last loaded or confirmed saved; identical references mean nothing changed. */
@@ -98,19 +102,6 @@ type PointName = keyof Calibration['points'];
 
 const appVersion = packageJson.version;
 const pointOrder: PointName[] = ['top_left', 'top_right', 'bottom_right', 'bottom_left'];
-
-function SidebarIcon({ kind }: { kind: 'scissors' | 'history' | 'agent' | 'settings' }) {
-  if (kind === 'agent') {
-    return <svg className="sidebar-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5" /><path d="m7 9.5 3 2.5-3 2.5M12.5 15H17" /></svg>;
-  }
-  if (kind === 'scissors') {
-    return <svg className="sidebar-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.5" /><circle cx="6" cy="18" r="2.5" /><path d="m8.2 7.4 10.3 10.3M8.2 16.6 18.5 6.3" /></svg>;
-  }
-  if (kind === 'history') {
-    return <svg className="sidebar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 1 1 2.3 5.7" /><path d="M4 5.5v5.5h5.5M12 7v5l3.2 1.8" /></svg>;
-  }
-  return <svg className="sidebar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9.2 3.8.5-1.3h4.6l.5 1.3 1.6.7 1.3-.6 3.2 3.2-.6 1.3.7 1.6 1.3.5v4.6l-1.3.5-.7 1.6.6 1.3-3.2 3.2-1.3-.6-1.6.7-.5 1.3H9.7l-.5-1.3-1.6-.7-1.3.6-3.2-3.2.6-1.3L3 14.6l-1.3-.5V9.5L3 9l.7-1.6-.6-1.3 3.2-3.2 1.3.6 1.6-.7Z" /><circle cx="12" cy="12" r="3" /></svg>;
-}
 
 function fileSize(value: number): string {
   if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(2)} GB`;
@@ -162,6 +153,8 @@ export function App() {
     normalize_variable_frame_rate: false, analysis_mode: 'standard',
   });
   const [view, setView] = useState<View>('auto');
+  const [previewGroups, setPreviewGroups] = useState<CutGroup[]>([]);
+  const [resumeClip, setResumeClip] = useState<string | null>(null);
   const [step, setStep] = useState<Step>('select');
   const [video, setVideo] = useState<SelectedVideo | null>(null);
   const [metadata, setMetadata] = useState<VideoMetadata | null>(null);
@@ -224,8 +217,15 @@ export function App() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [historyConfirmation, setHistoryConfirmation] = useState<{ kind: 'delete'; entry: HistorySummaryV1 } | { kind: 'clear' } | null>(null);
-  const [expandedHistoryGroups, setExpandedHistoryGroups] = useState<ReadonlySet<string>>(() => new Set());
-  const historyGroups = useMemo(() => groupHistoryEntries(historyEntries), [historyEntries]);
+  const [historyQuery, setHistoryQuery] = useState('');
+  const [onlyDrafts, setOnlyDrafts] = useState(false);
+  const [expandedGroup, setExpandedGroup] = useState<string | null>(null);
+  const [tipsPinned, setTipsPinned] = useState(false);
+  const showHistoryFilters = historyEntries.length > 6;
+  const historyGroups = useMemo(() => groupHistoryEntries(showHistoryFilters
+    ? historyEntries.filter(entry => (!onlyDrafts || entry.has_draft)
+      && entry.video_name.toLowerCase().includes(historyQuery.trim().toLowerCase()))
+    : historyEntries), [historyEntries, showHistoryFilters, onlyDrafts, historyQuery]);
   const [missingComponents, setMissingComponents] = useState<string[] | null>(null);
   const exportOriginRef = useRef<'mode' | 'custom'>('mode');
   // The mode of the single-video analysis in flight; settings may change meanwhile.
@@ -575,18 +575,20 @@ export function App() {
     setStep('calibrate');
   };
 
+  const modeSelection = (): CutSelectionV1 => {
+    const rolls = { pre_roll_seconds: settings.pre_roll_seconds, post_roll_seconds: settings.post_roll_seconds };
+    if (mode !== 'highlight') return { mode: 'all', ...rolls };
+    return analysisUsesContinuousVisibility
+      ? { mode, criterion: { kind: 'duration_tier', tier: durationTier }, ...rolls }
+      : { mode, criterion: { kind: 'bounce_count', threshold: bounceThreshold }, ...rolls };
+  };
+
   const startCutting = async (preparedSelection?: CutSelectionV1, outputs?: ExportRequest['outputs']) => {
     const mediaRequired = (outputs?.combined_video ?? true) || outputs?.rally_videos === true;
     if (!analysis || !analysisId || !platformSupported || (mediaRequired && !outputs?.premiere_xml && !bootstrap?.components.media.available)) return;
     if (!preparedSelection && selectedCount === 0) return;
-    let selection: CutSelectionV1;
-    const common = { pre_roll_seconds: settings.pre_roll_seconds, post_roll_seconds: settings.post_roll_seconds } as const;
-    if (preparedSelection) selection = preparedSelection;
-    else if (mode === 'all') selection = { mode, ...common };
-    else if (mode === 'highlight') selection = analysisUsesContinuousVisibility
-      ? { mode, criterion: { kind: 'duration_tier', tier: durationTier }, ...common }
-      : { mode, criterion: { kind: 'bounce_count', threshold: bounceThreshold }, ...common };
-    else return;
+    if (!preparedSelection && mode === 'custom') return;
+    const selection = preparedSelection ?? modeSelection();
     if (selection.mode === 'custom' && selection.segments.length === 0) return;
     exportOriginRef.current = selection.mode === 'custom' ? 'custom' : 'mode';
     // Only videos go to the phone: an XML-only export keeps its usual progress.
@@ -718,15 +720,20 @@ export function App() {
   };
 
   const showHistory = () => {
+    setExpandedGroup(null);
+    setHistoryQuery('');
+    setOnlyDrafts(false);
     setView('history');
     void loadHistory();
   };
 
-  const openHistory = async (id: string) => {
+  const openHistory = async (id: string, editDraft = false) => {
     if (videoTaskOwnerRef.current) return;
     try {
       await customSaveRef.current;
       const opened = await window.ttcut.openHistory(id);
+      if (videoTaskOwnerRef.current) return;
+      if (multiActiveRef.current) discardMulti();
       setVideo(opened.video);
       setSourcePath(opened.sourcePath ?? null);
       phoneExportRef.current = false; setPhoneExportTask(null); setLastExportTask(null);
@@ -739,7 +746,8 @@ export function App() {
       setPoints(opened.calibration?.points ?? {});
       runModeRef.current = isFastRecognitionMethod(rallyRecognitionMethod(opened.analysis)) ? 'fast' : 'standard';
       const draft = opened.customEditorDraft;
-      setMode('all');
+      const resume = editDraft && !!draft;
+      setMode(resume ? 'custom' : 'all');
       setBounceThreshold(5);
       setDurationTier('rally');
       loadCustomEditorState({
@@ -750,7 +758,7 @@ export function App() {
       });
       setExportResult(null);
       setError(null);
-      setStep('mode');
+      setStep(resume ? 'custom' : 'mode');
       setView('auto');
     } catch (caught) {
       const code = errorCode(caught);
@@ -810,6 +818,11 @@ export function App() {
       && Boolean(video)
       && !activeTask
   );
+  const failedClip = exportResult?.kind === 'custom-artifacts' && customDraft
+    ? customDraft.find(clip => exportResult.failedRallies.some(failure =>
+      failure.clipId ? failure.clipId === clip.clipId
+        : failure.rallyIndex === clip.rallyIndex && (!failure.rallyId || failure.rallyId === clip.sourceRallyId)))
+    : undefined;
   const customWorkspace = view === 'auto' && step === 'custom';
   const discardMulti = () => {
     multiActiveRef.current = false;
@@ -829,30 +842,41 @@ export function App() {
       setView(target);
       return;
     }
-    if (videoTaskOwnerRef.current === 'single') {
-      setView('auto');
-      return;
-    }
-    if (videoTaskOwnerRef.current === 'multi') {
-      setView('multi');
-      return;
-    }
-    if (view !== 'auto' && step === 'custom' && customDraft && video && analysis) {
-      setView('auto');
-      return;
-    }
+    setView(multiVideos.length > 0 ? 'multi' : 'auto');
+  };
+  const newCut = () => {
+    if (videoTaskOwnerRef.current) return;
     if (multiVideos.length > 0) discardMulti();
     reset();
     setView('auto');
   };
+  const backLabel = customWorkspace || step === 'preview' ? t.toModes : t.toSelect;
   const returnToSelection = () => {
+    if (view === 'auto' && step === 'preview') {
+      setStep('mode');
+      return;
+    }
     if (view === 'auto' && step === 'custom') {
       setMode('all');
       setStep('mode');
       return;
     }
-    requestView('auto');
+    newCut();
   };
+
+  useEffect(() => {
+    if (!canReturnToSelection) return;
+    const goBack = (event: KeyboardEvent) => {
+      const shortcut = isMac ? event.metaKey && event.key === '[' : event.altKey && event.key === 'ArrowLeft';
+      if (!shortcut || event.defaultPrevented || event.repeat || event.isComposing || event.ctrlKey || event.shiftKey
+        || document.querySelector('dialog[open], [aria-modal="true"]')
+        || (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest('input, select, textarea')))) return;
+      event.preventDefault();
+      returnToSelection();
+    };
+    window.addEventListener('keydown', goBack);
+    return () => window.removeEventListener('keydown', goBack);
+  });
 
   return (
     <div className={`app-shell ${isMac ? 'macos-shell' : ''} ${languageTransition ? 'language-changing' : ''} ${customWorkspace ? 'custom-workspace-shell' : ''}`}>
@@ -860,28 +884,30 @@ export function App() {
         {canReturnToSelection && (
           <button
             type="button"
-            className="workflow-back"
+            className="workflow-back" aria-keyshortcuts={isMac ? 'Meta+[' : 'Alt+ArrowLeft'}
             onDoubleClick={(event) => event.stopPropagation()}
             onClick={returnToSelection}
           >
-            <span aria-hidden="true">←</span>{t.back}
+            <Icon name="back" size={16} />{backLabel}
+            <ButtonHint label={t.back} keys={isMac ? '⌘[' : 'Alt+←'} />
           </button>
         )}
         <div className="titlebar-spacer" />
+        {customWorkspace && <button type="button" className="new-cut" onDoubleClick={event => event.stopPropagation()} onClick={newCut}><Icon name="add" size={16} />{t.newCut}</button>}
         {!isMac && <div className="window-controls" onDoubleClick={(event) => event.stopPropagation()}>
-          <button type="button" aria-label="Minimize" onClick={() => void window.ttcut.minimize()}>—</button>
-          <button type="button" aria-label="Maximize or restore" onClick={() => void window.ttcut.toggleMaximize()}>□</button>
-          <button type="button" className="close-control" aria-label="Close" onClick={() => void window.ttcut.close()}>×</button>
+          <button type="button" aria-label="Minimize" onClick={() => void window.ttcut.minimize()}><Icon name="minimize" size={16} /></button>
+          <button type="button" aria-label="Maximize or restore" onClick={() => void window.ttcut.toggleMaximize()}><Icon name="maximize" size={16} /></button>
+          <button type="button" className="close-control" aria-label="Close" onClick={() => void window.ttcut.close()}><Icon name="close" size={16} /></button>
         </div>}
       </header>
       <aside className="sidebar">
-        <div className="brand"><img className="brand-icon" src={ttcutIcon} alt="" /><span>TTcut</span><small>v{bootstrap?.version ?? appVersion}</small></div>
+        <div className="brand"><img className="brand-icon" src={ttcutIcon} alt="" /><span>TTcut</span></div>
         <nav aria-label="Primary navigation">
-          <button aria-label={t.autoCut} title={t.autoCut} className={view === 'auto' || view === 'multi' ? 'active' : ''} onClick={() => requestView('auto')}><i /><SidebarIcon kind="scissors" /><span className="sidebar-label">{t.autoCut}</span></button>
-          <button aria-label={t.history} title={t.history} className={view === 'history' ? 'active' : ''} onClick={() => requestView('history')}><i /><SidebarIcon kind="history" /><span className="sidebar-label">{t.history}</span></button>
-          <button aria-label={t.agentNav} title={t.agentNav} className={view === 'agent' ? 'active' : ''} onClick={() => requestView('agent')}><i /><SidebarIcon kind="agent" /><span className="sidebar-label">{t.agentNav}</span></button>
+          <button aria-label={t.autoCut} title={t.autoCut} className={view === 'auto' || view === 'multi' ? 'active' : ''} onClick={() => requestView('auto')}><Icon className="sidebar-icon" size={22} name="scissors" /><span className="sidebar-label">{t.autoCut}</span>{videoTaskOwner && view !== 'auto' && view !== 'multi' && <small className="nav-progress">{videoTaskOwner === 'single' && !phoneStageVisible ? `${Math.round(stagePercent)}%` : '…'}</small>}</button>
+          <button aria-label={t.history} title={t.history} className={view === 'history' ? 'active' : ''} onClick={() => requestView('history')}><Icon className="sidebar-icon" size={22} name="history" /><span className="sidebar-label">{t.history}</span></button>
+          <button aria-label={t.agentNav} title={t.agentNav} className={view === 'agent' ? 'active' : ''} onClick={() => requestView('agent')}><Icon className="sidebar-icon" size={22} name="agent" /><span className="sidebar-label">{t.agentNav}</span></button>
         </nav>
-        <button aria-label={t.settings} title={t.settings} className={`settings-link ${view === 'settings' ? 'active' : ''}`} onClick={() => requestView('settings')}><i /><SidebarIcon kind="settings" /><span className="sidebar-label">{t.settings}</span></button>
+        <button aria-label={t.settings} title={t.settings} className={`settings-link ${view === 'settings' ? 'active' : ''}`} onClick={() => requestView('settings')}><Icon className="sidebar-icon" size={22} name="settings" /><span className="sidebar-label">{t.settings}</span></button>
       </aside>
 
       <main className="main-content">
@@ -904,7 +930,15 @@ export function App() {
           <AgentPage language={settings.language} translations={t} />
         ) : view === 'settings' ? (
           <section className="page settings-page">
-            <div className="page-heading settings-heading"><h1>{t.settings}</h1></div>
+            <div className="page-heading settings-heading"><h1>{t.settings}</h1>
+                  <button className="secondary" disabled={updateActionPending || updateState.status === 'checking' || updateState.status === 'downloading'} onClick={() => updateState.status === 'available' ? setDismissedUpdate(null) : void runUpdateAction(updateState.status === 'downloaded' ? 'restart' : 'check')}>{updateState.status === 'checking' ? (settings.language === 'zh-CN' ? '正在检查…' : 'Checking…') : updateState.status === 'downloading' ? (settings.language === 'zh-CN' ? '正在下载…' : 'Downloading…') : updateState.status === 'downloaded' ? (settings.language === 'zh-CN' ? '立即重启' : 'Restart now') : updateState.status === 'available' ? (settings.language === 'zh-CN' ? '查看更新' : 'View update') : (settings.language === 'zh-CN' ? '检查更新' : 'Check updates')}</button>
+                  {updateState.status === 'error' && updateState.message === 'UPDATE_VERIFICATION_FAILED' && (
+                    <button className="secondary" onClick={() => void window.ttcut.openExternalUrl(RELEASES_URL)}>
+                      {settings.language === 'zh-CN' ? '手动下载更新' : 'Download update manually'}
+                    </button>
+                  )}
+              </div>
+                {updateState.status !== 'idle' && <p className="update-detail">{updateState.status === 'up-to-date' ? (settings.language === 'zh-CN' ? '当前已是最新稳定版。' : 'You are using the latest stable version.') : updateState.status === 'available' ? (settings.language === 'zh-CN' ? `发现新版本 ${updateState.version}，可选择更新或跳过此版本。` : `Version ${updateState.version} is available. You can update or skip this version.`) : updateState.status === 'skipped' ? (settings.language === 'zh-CN' ? `已跳过版本 ${updateState.version}，手动检查更新可重新选择。` : `Version ${updateState.version} was skipped. Check for updates to choose again.`) : updateState.status === 'downloading' ? (settings.language === 'zh-CN' ? `正在下载 ${updateState.version}，完成后可选择重启安装。` : `Downloading ${updateState.version}. You can choose to restart when it is ready.`) : updateState.status === 'downloaded' ? (settings.language === 'zh-CN' ? `版本 ${updateState.version} 已下载，点击“立即重启”安装。` : `Version ${updateState.version} is ready. Click Restart now to install.`) : updateState.status === 'error' ? updateErrorMessage(updateState.message, settings.language) : updateState.status === 'unsupported' ? (settings.language === 'zh-CN' ? (isMac ? '本测试版暂不提供自动更新。' : '开发环境或当前平台不支持自动更新。') : (isMac ? 'Automatic updates are unavailable in this test build.' : 'Automatic updates are unavailable in this environment.')) : ''}</p>}
             <div className="settings-grid">
               <article className="card about-card">
                 <div className="about-brand"><img src={ttcutIcon} alt="" /><div><h2>TTcut</h2><p>{settings.language === 'zh-CN' ? `当前版本 ${bootstrap?.version ?? ''}` : `Version ${bootstrap?.version ?? ''}`}</p></div></div>
@@ -919,14 +953,8 @@ export function App() {
                     </div>
                   </div>
                   <button className="secondary donate-button" onClick={() => void window.ttcut.openExternalUrl(DONATION_URL)}>{settings.language === 'zh-CN' ? '打赏作者' : 'Support author'}</button>
-                  <button className="secondary" disabled={updateActionPending || updateState.status === 'checking' || updateState.status === 'downloading'} onClick={() => updateState.status === 'available' ? setDismissedUpdate(null) : void runUpdateAction(updateState.status === 'downloaded' ? 'restart' : 'check')}>{updateState.status === 'checking' ? (settings.language === 'zh-CN' ? '正在检查…' : 'Checking…') : updateState.status === 'downloading' ? (settings.language === 'zh-CN' ? '正在下载…' : 'Downloading…') : updateState.status === 'downloaded' ? (settings.language === 'zh-CN' ? '立即重启' : 'Restart now') : updateState.status === 'available' ? (settings.language === 'zh-CN' ? '查看更新' : 'View update') : (settings.language === 'zh-CN' ? '检查更新' : 'Check updates')}</button>
-                  {updateState.status === 'error' && updateState.message === 'UPDATE_VERIFICATION_FAILED' && (
-                    <button className="secondary" onClick={() => void window.ttcut.openExternalUrl(RELEASES_URL)}>
-                      {settings.language === 'zh-CN' ? '手动下载更新' : 'Download update manually'}
-                    </button>
-                  )}
                 </div>
-                {updateState.status !== 'idle' && <p className="update-detail">{updateState.status === 'up-to-date' ? (settings.language === 'zh-CN' ? '当前已是最新稳定版。' : 'You are using the latest stable version.') : updateState.status === 'available' ? (settings.language === 'zh-CN' ? `发现新版本 ${updateState.version}，可选择更新或跳过此版本。` : `Version ${updateState.version} is available. You can update or skip this version.`) : updateState.status === 'skipped' ? (settings.language === 'zh-CN' ? `已跳过版本 ${updateState.version}，手动检查更新可重新选择。` : `Version ${updateState.version} was skipped. Check for updates to choose again.`) : updateState.status === 'downloading' ? (settings.language === 'zh-CN' ? `正在下载 ${updateState.version}，完成后可选择重启安装。` : `Downloading ${updateState.version}. You can choose to restart when it is ready.`) : updateState.status === 'downloaded' ? (settings.language === 'zh-CN' ? `版本 ${updateState.version} 已下载，点击“立即重启”安装。` : `Version ${updateState.version} is ready. Click Restart now to install.`) : updateState.status === 'error' ? updateErrorMessage(updateState.message, settings.language) : updateState.status === 'unsupported' ? (settings.language === 'zh-CN' ? (isMac ? '本测试版暂不提供自动更新。' : '开发环境或当前平台不支持自动更新。') : (isMac ? 'Automatic updates are unavailable in this test build.' : 'Automatic updates are unavailable in this environment.')) : ''}</p>}
+
               </article>
               <article className="card setting-card">
                 <div><h2>{t.language}</h2></div>
@@ -1063,41 +1091,51 @@ export function App() {
           </section>
         ) : view === 'history' ? (
           <section className="page history-page">
-            <div className="history-header"><div className="page-heading"><h1>{t.history}</h1><p>{t.historyDescription}</p></div><button className="secondary" disabled={historyEntries.length === 0 || Boolean(activeTask || videoTaskOwner)} onClick={() => setHistoryConfirmation({ kind: 'clear' })}>{t.clearHistory}</button></div>
+            <div className="history-header"><div className="page-heading"><h1>{t.history}</h1></div><button className="secondary" disabled={historyEntries.length === 0 || Boolean(activeTask || videoTaskOwner)} onClick={() => setHistoryConfirmation({ kind: 'clear' })}>{t.clearHistory}</button></div>
+            {showHistoryFilters && <div className="history-filters">
+              <input type="search" aria-label={t.findVideo} placeholder={t.findVideo} value={historyQuery} onChange={event => setHistoryQuery(event.target.value)} />
+              <label><input type="checkbox" checked={onlyDrafts} onChange={event => setOnlyDrafts(event.target.checked)} /> {t.onlyDrafts}</label>
+            </div>}
             {historyError && <div className="history-error" role="alert"><span>{localizedError(historyError, t)}</span><button className="text-button" onClick={() => void loadHistory()}>{t.retry}</button></div>}
             {historyLoading ? (
               <div className="history-loading" role="status">{t.loadingHistory}</div>
             ) : historyEntries.length === 0 ? (
-              <div className="empty-state history-empty"><span>○</span><h1>{t.noHistory}</h1><p>{t.noHistoryDetail}</p><button className="primary" onClick={() => requestView('auto')}>{t.startFirstAnalysis}</button></div>
+              <div className="empty-state history-empty"><span><Icon name="history" size={28} /></span><h1>{t.noHistory}</h1><p>{t.noHistoryDetail}</p><button className="primary" onClick={() => requestView('auto')}>{t.startFirstAnalysis}</button></div>
             ) : (
               <div className="history-grid">
+                {!historyGroups.length && <p>{t.nothingFound}</p>}
                 {historyGroups.map(({ key, primary, versions }) => {
                   const unavailable = primary.source_status !== 'available';
                   const busy = Boolean(activeTask || videoTaskOwner);
-                  const expanded = expandedHistoryGroups.has(key);
-                  const toggleVersions = () => setExpandedHistoryGroups((current) => {
-                    const next = new Set(current);
-                    if (next.has(key)) next.delete(key); else next.add(key);
-                    return next;
-                  });
-                  return <article className={`history-card card ${unavailable ? 'unavailable' : ''}`} key={key}>
+                  const expanded = expandedGroup === key;
+                  return <article className={`history-card card ${unavailable ? 'unavailable' : ''}`} key={key}
+                    onBlur={event => {
+                      if (expanded && !event.currentTarget.contains(event.relatedTarget) && !historyConfirmation) setExpandedGroup(null);
+                    }}
+                    onKeyDown={event => {
+                      if (expanded && event.key === 'Escape') {
+                        setExpandedGroup(null);
+                        event.currentTarget.querySelector<HTMLButtonElement>('.history-versions-toggle')?.focus();
+                      }
+                    }}>
                     <button className="history-open" disabled={unavailable || busy} onClick={() => void openHistory(primary.id)}>
-                      <div className="history-cover">{primary.cover_url ? <img src={primary.cover_url} alt="" /> : <span>{t.coverUnavailable}</span>}{primary.has_draft && <span className="history-cover-label">{historyVersionLabel(primary, t, settings.language)}</span>}</div>
+                      <div className="history-cover">{primary.cover_url ? <img src={primary.cover_url} alt="" /> : <span className="history-placeholder" title={t.coverUnavailable}><Icon name="video" size={36} /></span>}{primary.has_draft && <span className="history-cover-label">{historyVersionLabel(primary, t, settings.language)}</span>}</div>
                       <div className="history-info"><strong title={primary.video_name}>{primary.video_name}</strong><div><span>{interpolate(t.historyRallies, { count: primary.rally_count })}</span><span>{formatTimestamp(primary.duration_seconds)}</span></div>{unavailable && <small>{primary.source_status === 'missing' ? t.historyMissing : t.historyChanged}</small>}</div>
                     </button>
-                    {versions.length > 1 && <button className="history-versions-toggle" aria-expanded={expanded} aria-label={expanded ? t.historyHideVersions : interpolate(t.historyVersionCount, { count: versions.length })} onClick={toggleVersions}>{interpolate(t.historyVersionCount, { count: versions.length })}</button>}
+                    {primary.has_draft && !unavailable && <button type="button" className="text-button history-resume" disabled={busy} onClick={() => void openHistory(primary.id, true)}>{t.editDraft}</button>}
+                    {versions.length > 1 && <button className="history-versions-toggle" aria-expanded={expanded} aria-label={expanded ? t.historyHideVersions : interpolate(t.historyVersionCount, { count: versions.length })} onClick={() => setExpandedGroup(expanded ? null : key)}>{interpolate(t.historyVersionCount, { count: versions.length })}</button>}
                     {versions.length > 1 && expanded && <ul className="history-versions" aria-label={interpolate(t.historyVersionsLabel, { name: primary.video_name })}>
                       {versions.map((version) => {
                         const versionUnavailable = version.source_status !== 'available';
                         const label = historyVersionLabel(version, t, settings.language);
                         return <li key={version.id}>
                           <div><span>{label}</span><small>{interpolate(t.historyRallies, { count: version.rally_count })}{version.completion_kind === 'export' ? ` · ${t.historyExportedMark}` : ''}</small></div>
-                          <button className="text-button" disabled={versionUnavailable || busy} onClick={() => void openHistory(version.id)}>{t.historyOpenVersion}</button>
-                          <button className="history-version-delete" disabled={busy} aria-label={interpolate(t.deleteHistoryVersionItem, { name: version.video_name, time: historyTime(version.draft_saved_at ?? version.analyzed_at, settings.language) })} onClick={() => setHistoryConfirmation({ kind: 'delete', entry: version })}>×</button>
+                          <button className="text-button" disabled={versionUnavailable || busy} onClick={() => void openHistory(version.id, version.has_draft)}>{version.has_draft && !versionUnavailable ? t.editDraft : t.historyOpenVersion}</button>
+                          <button className="history-version-delete" disabled={busy} aria-label={interpolate(t.deleteHistoryVersionItem, { name: version.video_name, time: historyTime(version.draft_saved_at ?? version.analyzed_at, settings.language) })} onClick={() => setHistoryConfirmation({ kind: 'delete', entry: version })}><Icon name="del" size={16} /></button>
                         </li>;
                       })}
                     </ul>}
-                    {versions.length === 1 && <button className="history-delete" disabled={busy} aria-label={interpolate(t.deleteHistoryItem, { name: primary.video_name })} onClick={() => setHistoryConfirmation({ kind: 'delete', entry: primary })}>×</button>}
+                    {versions.length === 1 && <button className="history-delete" disabled={busy} aria-label={interpolate(t.deleteHistoryItem, { name: primary.video_name })} onClick={() => setHistoryConfirmation({ kind: 'delete', entry: primary })}><Icon name="del" size={16} /></button>}
                   </article>;
                 })}
               </div>
@@ -1117,7 +1155,7 @@ export function App() {
             {analysisWarning && analysis && !['select', 'calibrate', 'analyzing', 'cutting'].includes(step) && (
               <section className="export-warning processing-warning" role="alert" aria-labelledby="processing-warning-title">
                 <div className="export-warning-heading">
-                  <span aria-hidden="true">!</span>
+                  <span aria-hidden="true"><Icon name="warning" /></span>
                   <div><strong id="processing-warning-title">{settings.language === 'zh-CN' ? '已回退使用原始可变帧率视频' : 'Fell back to the original variable-frame-rate video'}</strong><p>{localizedError(analysisWarning.code, t)}</p></div>
                   <button className="secondary" type="button" onClick={() => void window.ttcut.revealLogs()}>{t.logs}</button>
                 </div>
@@ -1146,11 +1184,21 @@ export function App() {
                     void loadSelectedVideos(() => Promise.all(files.map((file) => window.ttcut.acceptDroppedVideo(window.ttcut.pathForDroppedFile(file)))));
                   }}
                 >
-                  <button type="button" className="drop-zone-choose" disabled={videoSelectionPending} aria-busy={videoSelectionPending} onClick={() => void choose()}>
-                    <span className="drop-icon" aria-hidden="true">{videoSelectionPending ? '…' : '＋'}</span>
-                    <strong>{videoSelectionPending ? t.stages.probe : t.chooseVideo}</strong>
+                  <Icon name="import" className="drop-icon" size={44} />
+                  <strong>{t.dropHint}</strong>
+                  <div className="source-buttons">
+                    <button type="button" className="primary drop-zone-choose" disabled={videoSelectionPending} aria-busy={videoSelectionPending} onClick={() => void choose()}>{videoSelectionPending ? t.stages.probe : t.computer}</button>
+                    {android.available && <button className="secondary phone-import-trigger" type="button" disabled={videoSelectionPending} onClick={() => setPhoneImportOpen(true)}>{t.android.importFromPhone}</button>}
+                  </div>
+                </div>
+                <div className={`capture-help ${tipsPinned ? 'pinned' : ''}`} onBlur={() => setTipsPinned(false)} onKeyDown={event => { if (event.key === 'Escape') setTipsPinned(false); }}>
+                  <button type="button" className="capture-help-trigger" aria-label={t.captureGuideTitle} aria-expanded={tipsPinned} onClick={() => setTipsPinned(!tipsPinned)}>
+                    <Icon name="guide" size={16} />{t.shootingTips}
                   </button>
-                  {android.available && <button className="secondary phone-import-trigger" type="button" disabled={videoSelectionPending} onClick={() => setPhoneImportOpen(true)}>{t.android.importFromPhone}</button>}
+                  <div className="capture-help-card" role="tooltip">
+                    <h2>{t.captureGuideTitle}</h2>
+                    <img src={captureGuideImage} alt={t.captureGuideImageAlt} />
+                  </div>
                 </div>
                 <PendingPhoneSends copy={t.android} />
               </div>
@@ -1158,24 +1206,26 @@ export function App() {
 
             {step === 'calibrate' && video && metadata && (
               <div className="workflow-page">
-                <div className="page-heading"><p className="eyebrow">1 / 4</p><h1>{t.calibrationTitle}</h1><p>{useManualCalibration ? t.calibrationDescription : (settings.language === 'zh-CN' ? '将调用自动标定内核识别球台四角。' : 'The automatic calibration kernel will identify the table corners.')}</p></div>
-                <div className="file-summary card"><div><span>{t.fileName}</span><strong>{video.name}</strong></div><div><span>{t.fileSize}</span><strong>{fileSize(video.size)}</strong></div><div><span>{t.duration}</span><strong>{formatTimestamp(metadata.duration_seconds)}</strong></div><div><span>{t.resolution}</span><strong>{metadata.width} × {metadata.height}</strong></div><div><span>{t.frameRate}</span><strong>{metadata.fps.toFixed(3)} fps</strong></div></div>
+                <div className="page-heading"><h1>{t.calibrationTitle}</h1>{useManualCalibration && <p>{t.calibrationDescription}</p>}</div>
+                <div className="file-summary card"><div><span>{t.fileName}</span><strong title={video.name}>{video.name}</strong></div><div><span>{t.fileSize}</span><strong>{fileSize(video.size)}</strong></div><div><span>{t.duration}</span><strong>{formatTimestamp(metadata.duration_seconds)}</strong></div><div><span>{t.resolution}</span><strong>{metadata.width} × {metadata.height}</strong></div><div><span>{t.frameRate}</span><strong>{metadata.fps.toFixed(3)} fps</strong></div></div>
                 {useManualCalibration ? <>
                   <CalibrationSurface video={video} metadata={metadata} points={points} onPointsChange={setPoints} language={settings.language} />
-                  <div className="point-legend">{[t.point1, t.point2, t.point3, t.point4].map((label, index) => <span className={points[pointOrder[index]!] ? 'done' : ''} key={label}><b>{index + 1}</b>{label.replace(/^\d\s/, '')}</span>)}</div>
                   {calibrationIssue && <p className="calibration-error" role="alert">{t.invalidCalibration}</p>}
-                </> : <div className="card automatic-calibration"><span>⌖</span><div><h2>{settings.language === 'zh-CN' ? '自动球台标定' : 'Automatic table calibration'}</h2><p>{settings.language === 'zh-CN' ? '将从视频多个位置识别球台，并通过跨帧几何一致性生成固定标定。' : 'The table is detected at multiple video positions and combined using cross-frame geometric consistency.'}</p></div></div>}
-                <div className="footer-actions">{useManualCalibration && <button className="secondary" onClick={() => setPoints({})}>{t.resetPoints}</button>}<button className="primary" disabled={(useManualCalibration && (!allPoints || Boolean(calibrationIssue))) || !platformSupported || !bootstrap?.components.analysis.available} onClick={() => void startAnalysis()}>{t.startAnalysis}</button></div>
+                </> : <div className="card automatic-calibration"><Icon name="table" size={28} /><h2>{settings.language === 'zh-CN' ? '自动球台标定' : 'Automatic table calibration'}</h2></div>}
+                <div className="footer-actions">
+                  {useManualCalibration && <div className="point-legend">{[t.point1, t.point2, t.point3, t.point4].map((label, index) => <span className={points[pointOrder[index]!] ? 'done' : ''} key={label}><b>{index + 1}</b>{label.replace(/^\d\s/, '')}</span>)}</div>}
+                  {useManualCalibration && <button className="secondary" onClick={() => setPoints({})}>{t.resetPoints}</button>}<button className="primary" disabled={(useManualCalibration && (!allPoints || Boolean(calibrationIssue))) || !platformSupported || !bootstrap?.components.analysis.available} onClick={() => void startAnalysis()}>{t.startAnalysis}</button></div>
               </div>
             )}
 
             {(step === 'analyzing' || (step === 'cutting' && !phoneStageVisible)) && (
               <div className="progress-stage">
-                <div className="progress-orb"><span>{Math.round(stagePercent)}%</span></div>
-                <h1>{step === 'analyzing' ? (tableRecognitionStage ? stageText : t.analyzing) : stageText}</h1>
-                <p>{step === 'analyzing' && runModeRef.current !== 'fast' ? (tableRecognitionStage ? stageText : t.analyzingDetail) : video?.name}</p>
-                <div className="progress-track"><span style={{ width: `${stagePercent}%` }} /></div>
-                <strong>{stageText}</strong>
+                <h1>{step === 'analyzing' && progress.stage === 'load_model' ? t.analyzing : stageText}</h1>
+                <p>{video?.name}</p>
+                <div className="progress-line">
+                  <div className="progress-track" role="progressbar" aria-label={stageText} aria-valuenow={Math.round(stagePercent)}><span style={{ width: `${stagePercent}%` }} /></div>
+                  <strong>{Math.round(stagePercent)}%</strong>
+                </div>
                 {step === 'cutting' && phoneExportPlanned && <small className="phone-hint">{interpolate(t.android.exportThenSend, { device: phoneSend.device || t.android.device })}</small>}
                 {activeTask && <button className="secondary" onClick={() => void window.ttcut.cancelTask(activeTask)}>{t.cancel}</button>}
               </div>
@@ -1195,12 +1245,12 @@ export function App() {
             )}
 
             {step === 'empty' && (
-              <div className="empty-state"><span>○</span><h1>{t.noRallies}</h1>{!analysisIsFast && <p>{t.noRalliesDetail}</p>}<div className="footer-actions"><button className="secondary" onClick={reset}>{t.chooseAnother}</button>{!analysisIsFast && <button className="primary" onClick={recalibrate}>{t.recalibrate}</button>}</div></div>
+              <div className="empty-state"><span><Icon name="video" size={28} /></span><h1>{t.noRallies}</h1>{!analysisIsFast && <p>{t.noRalliesDetail}</p>}<div className="footer-actions"><button className="secondary" onClick={reset}>{t.chooseAnother}</button>{!analysisIsFast && <button className="primary" onClick={recalibrate}>{t.recalibrate}</button>}</div></div>
             )}
 
             {step === 'mode' && analysis && (
               <div className="workflow-page mode-page">
-                <div className="page-heading"><p className="eyebrow">3 / 4</p><h1>{t.modeTitle}</h1><p>{interpolate(t.detected, { count: analysis.rallies.length })}</p></div>
+                <div className="page-heading"><h1>{t.modeTitle}</h1><p>{interpolate(t.detected, { count: analysis.rallies.length })}</p></div>
                 <div className="mode-grid">
                   {([
                     ['all', t.all, t.allDetail], ['highlight', t.highlight, analysisUsesContinuousVisibility ? t.highlightDurationDetail : t.highlightDetail], ['custom', t.custom, t.customDetail],
@@ -1211,15 +1261,29 @@ export function App() {
                     </button>
                   ))}
                 </div>
-                {mode === 'highlight' && <div className="card inline-setting"><div><h2>{analysisUsesContinuousVisibility ? t.durationTier : t.threshold}</h2><p>{analysisUsesContinuousVisibility ? t.highlightDurationDetail : t.highlightDetail}</p></div>{analysisUsesContinuousVisibility ? <GlassRadioGroup ariaLabel={t.durationTier} className="compact" idPrefix="single-duration-tier" name="single-duration-tier" onChange={setDurationTier} options={DURATION_HIGHLIGHT_TIER_VALUES.map((value) => ({ value, label: value === 'short_rally' ? t.shortRallyTier : value === 'rally' ? t.rallyTier : t.longRallyTier }))} value={durationTier} /> : <GlassRadioGroup ariaLabel={t.threshold} className="compact" idPrefix="single-threshold" name="single-threshold" onChange={setBounceThreshold} options={[3, 5, 7].map((value) => ({ value: value as 3 | 5 | 7, label: `> ${value}` }))} value={bounceThreshold} />}{highlights.length === 0 && <span className="inline-error">{analysisUsesContinuousVisibility ? t.noDurationHighlights : t.noHighlights}</span>}</div>}
+                {mode === 'highlight' && <div className="card inline-setting"><div><h2>{analysisUsesContinuousVisibility ? t.durationTier : t.threshold}</h2></div>{analysisUsesContinuousVisibility ? <GlassRadioGroup ariaLabel={t.durationTier} className="compact" idPrefix="single-duration-tier" name="single-duration-tier" onChange={setDurationTier} options={DURATION_HIGHLIGHT_TIER_VALUES.map((value) => ({ value, label: value === 'short_rally' ? t.shortRallyTier : value === 'rally' ? t.rallyTier : t.longRallyTier }))} value={durationTier} /> : <GlassRadioGroup ariaLabel={t.threshold} className="compact" idPrefix="single-threshold" name="single-threshold" onChange={setBounceThreshold} options={[3, 5, 7].map((value) => ({ value: value as 3 | 5 | 7, label: `> ${value}` }))} value={bounceThreshold} />}{highlights.length === 0 && <span className="inline-error">{analysisUsesContinuousVisibility ? t.noDurationHighlights : t.noHighlights}</span>}</div>}
                 <PhoneSaveOption copy={t.android} />
-                <div className="footer-actions"><span>{selectedCount} / {analysis.rallies.length}</span><button className="primary" disabled={selectedCount === 0 || !platformSupported || !bootstrap?.components.media.available} onClick={() => void startCutting()}>{t.exportVideo}</button></div>
+                <div className="footer-actions">
+                  <span>{selectedCount} / {analysis.rallies.length} {t.rally}</span>
+                  <button type="button" className="secondary" disabled={!selectedCount || !video} onClick={() => {
+                    try {
+                      setPreviewGroups(createCutGroups(analysis, modeSelection()));
+                      setStep('preview');
+                    } catch (caught) {
+                      setToast(localizedError(errorCode(caught), t));
+                    }
+                  }}>{t.previewSelection}</button>
+                  <button className="primary" disabled={selectedCount === 0 || !platformSupported || !bootstrap?.components.media.available} onClick={() => void startCutting()}>{t.exportVideo}</button></div>
               </div>
             )}
+
+            {step === 'preview' && analysis && video && <SelectionPreview video={video} analysis={analysis} groups={previewGroups} t={t} />}
 
             {step === 'custom' && analysis && video && customDraft && (
               <CustomCutPage
                 key={customResetVersion}
+                resumeClip={resumeClip}
+                onResumed={() => setResumeClip(null)}
                 video={video}
                 analysis={analysis}
                 clips={customDraft}
@@ -1266,25 +1330,41 @@ export function App() {
 
             {step === 'complete' && exportResult && exportResult.kind === 'custom-artifacts' && (
               <div className="workflow-page success-page">
-                <div className="success-heading"><span>✓</span><div><p className="eyebrow">4 / 4</p><h1>{t.exportComplete}</h1></div></div>
-                <OutputLocations result={exportResult} sourcePath={sourcePath} analysisId={analysisId} copy={t} />
+                <div className={`success-heading${exportResult.partialSuccess ? ' partial' : ''}`}>
+                  <span><Icon name={exportResult.partialSuccess ? 'warning' : 'check'} size={24} /></span>
+                  <h1>{exportResult.partialSuccess ? t.partialTitle : t.exportComplete}</h1>
+                </div>
+                <OutputLocations result={exportResult} sourcePath={sourcePath} analysisId={analysisId} copy={t} hideVideoReveal />
                 <PhoneSendStatus taskId={exportResult.taskId} copy={t.android} />
                 <div className="card output-details custom-artifact-details">
                   {(exportResult.requestedOutputs?.rallyVideos ?? true) && <div><span>{t.exportRallyVideos}</span><strong>{interpolate(t.exportedRallyVideos, { count: exportResult.rallyVideos.length })}</strong></div>}
                   {(exportResult.requestedOutputs?.premiereXml ?? true) && <div><span>{t.exportPremiereXml}</span><strong>{exportResult.premiereXml ? t.exported : t.notExported}</strong></div>}
                 </div>
-                {exportResult.partialSuccess && <div className="notice" role="status"><span>{t.partialExportNotice}</span></div>}
+                {exportResult.partialSuccess && <div className="notice" role="status">
+                  <span>
+                    {exportResult.failedRallies.length > 0 && interpolate(t.failedRallyDetails, {
+                      rallies: exportResult.failedRallies.map(failure => failure.rallyIndex ?? failure.rallyId ?? '?').join(', '),
+                    })}
+                    {exportResult.xmlFailure && ` ${t.xmlExportFailed}`}
+                  </span>
+                  {failedClip && <button className="secondary" onClick={() => {
+                    setResumeClip(failedClip.clipId);
+                    setStep('custom');
+                  }}>{interpolate(t.backToRally, { number: failedClip.rallyIndex })}</button>}
+                </div>}
                 {exportResult.premiereXml?.quantizedForVfr && <div className="notice" role="status"><span>{t.xmlVfrNotice}</span></div>}
-                {exportResult.failedRallies.length > 0 && <div className="notice" role="status"><span>{interpolate(t.rallyExportFailures, { count: exportResult.failedRallies.length })} {interpolate(t.failedRallyDetails, { rallies: exportResult.failedRallies.map((failure) => failure.rallyIndex === undefined ? failure.rallyId ?? '?' : String(failure.rallyIndex)).join(', ') })}</span></div>}
-                {exportResult.xmlFailure && <div className="notice" role="status"><span>{t.xmlExportFailed}</span></div>}
-                <ArtifactFailureReasons failures={exportResult} translations={t} />
+                {exportResult.partialSuccess && <details className="export-diagnostics">
+                  <summary>{t.technicalDetails}</summary>
+                  <ArtifactFailureReasons failures={exportResult} translations={t} />
+                  <button className="secondary" onClick={() => void window.ttcut.revealLogs()}>{t.logs}</button>
+                </details>}
                 <div className="footer-actions"><SaveToPhoneButton taskId={exportResult.taskId} copy={t.android} /><button className="secondary" onClick={() => void window.ttcut.openOutputDirectory(exportResult.outputDirectory)}>{t.openFolder}</button><button className="primary" onClick={reset}>{t.cutAnother}</button></div>
               </div>
             )}
 
             {step === 'complete' && exportResult && exportResult.kind !== 'custom-artifacts' && (
               <div className="workflow-page success-page">
-                <div className="success-heading"><span>✓</span><div><p className="eyebrow">4 / 4</p><h1>{t.exportComplete}</h1></div></div>
+                <div className="success-heading"><span><Icon name="check" size={24} /></span><div><h1>{t.exportComplete}</h1></div></div>
                 {Math.abs(exportResult.timing.driftSeconds) > 0.1 && (
                   <div className="notice" role="status"><span>{interpolate(t.exportTimingNotice, {
                     drift: `${exportResult.timing.driftSeconds >= 0 ? '+' : ''}${exportResult.timing.driftSeconds.toFixed(2)}`,
@@ -1294,13 +1374,13 @@ export function App() {
                 <ExportVideoPreview hdr={(exportResult.outputColor
                   ? exportResult.outputColor.media_fidelity?.hdr ?? exportResult.outputMediaFidelity?.hdr ?? 'sdr'
                   : exportResult.outputMediaFidelity?.hdr ?? analysis?.video.media_fidelity?.hdr ?? analysis?.video.native_video?.hdr ?? 'sdr') !== 'sdr'} className="output-preview" src={exportResult.mediaUrl} controls preload="metadata" />
-                <OutputLocations result={exportResult} sourcePath={sourcePath} analysisId={analysisId} copy={t} />
+                <OutputLocations result={exportResult} sourcePath={sourcePath} analysisId={analysisId} copy={t} hideVideoReveal />
                 <PhoneSendStatus taskId={exportResult.taskId} copy={t.android} />
                 <div className="footer-actions"><SaveToPhoneButton taskId={exportResult.taskId} copy={t.android} /><button className="secondary" onClick={() => void window.ttcut.revealOutput(exportResult.outputPath)}>{t.openFolder}</button><button className="primary" onClick={reset}>{t.cutAnother}</button></div>
                 {exportResult.warning && (
                   <section className="export-warning" role="alert" aria-labelledby="export-warning-title">
                     <div className="export-warning-heading">
-                      <span aria-hidden="true">!</span>
+                      <span aria-hidden="true"><Icon name="warning" /></span>
                       <div><strong id="export-warning-title">{t.exportWarningTitle}</strong><p>{t.exportWarningDetail}</p></div>
                       <button className="secondary" type="button" onClick={() => void window.ttcut.revealLogs()}>{t.logs}</button>
                     </div>
@@ -1313,7 +1393,7 @@ export function App() {
 
             {step === 'error' && error && (
               <div className="empty-state error-state">
-                <span>!</span><h1>{t.errorTitle}</h1><p>{localizedError(error.artifacts
+                <span><Icon name="warning" size={24} /></span><h1>{t.errorTitle}</h1><p>{localizedError(error.artifacts
                   ? error.artifacts.requestedOutputs.rallyVideos && error.artifacts.requestedOutputs.premiereXml
                     ? 'CUSTOM_ARTIFACT_EXPORT_FAILED' : error.artifacts.requestedOutputs.premiereXml
                       ? 'PREMIERE_XML_FAILED' : 'RALLY_VIDEOS_EXPORT_FAILED'
@@ -1337,30 +1417,19 @@ export function App() {
             )}
           </section>
         ))}
+        {supportPromptVisible && (
+          <SupportPrompt
+            copy={t}
+            onSponsor={() => void window.ttcut.openExternalUrl(DONATION_URL)}
+            onReject={() => setSupportPromptVisible(false)}
+            onSnooze={() => {
+              suppressSupportPromptForThirtyDays();
+              setSupportPromptVisible(false);
+            }}
+          />
+        )}
       </main>
 
-      {view === 'auto' && step === 'select' && (
-        <div className="capture-help">
-          <button type="button" className="capture-help-trigger" aria-label={t.captureGuideTitle}>
-            <span aria-hidden="true">?</span>
-          </button>
-          <div className="capture-help-card" role="tooltip">
-            <h2>{t.captureGuideTitle}</h2>
-            <img src={captureGuideImage} alt={t.captureGuideImageAlt} />
-          </div>
-        </div>
-      )}
-      {supportPromptVisible && (
-        <SupportPrompt
-          copy={t}
-          onSponsor={() => void window.ttcut.openExternalUrl(DONATION_URL)}
-          onReject={() => setSupportPromptVisible(false)}
-          onSnooze={() => {
-            suppressSupportPromptForThirtyDays();
-            setSupportPromptVisible(false);
-          }}
-        />
-      )}
       {toast && <div className="toast" role="status">{toast}</div>}
       {updatePromptVisible && updateState.version && (
         <UpdatePrompt
@@ -1375,10 +1444,10 @@ export function App() {
         />
       )}
       {languageTransition && <div className="language-loader"><span /></div>}
-      {missingComponents && <div className="modal-backdrop"><div className="modal" role="dialog" aria-modal="true" aria-label={t.componentCheckTitle}><h2>{t.componentCheckTitle}</h2><p>{interpolate(t.missingComponentsMessage, { components: missingComponents.join(settings.language === 'zh-CN' ? '、' : ', ') })}</p><p>{t.componentCheckHelp}</p><div><button className="secondary" onClick={() => void window.ttcut.revealLogs()}>{t.logs}</button><button className="primary" onClick={() => setMissingComponents(null)}>{t.confirm}</button></div></div></div>}
-      {historyConfirmation && <div className="modal-backdrop"><div className="modal" role="dialog" aria-modal="true"><h2>{historyConfirmation.kind === 'clear' ? t.clearHistoryTitle : t.deleteHistoryTitle}</h2><p>{historyConfirmation.kind === 'clear' ? t.clearHistoryConfirm : deleteHistoryMessage(historyConfirmation.entry, historyEntries, t, settings.language)}</p><div><button className="secondary" onClick={() => setHistoryConfirmation(null)}>{t.cancel}</button><button className="primary destructive-confirm" onClick={() => void confirmHistoryAction()}>{t.confirmDelete}</button></div></div></div>}
+      {missingComponents && <Modal onDismiss={() => setMissingComponents(null)}><div className="modal" role="dialog" aria-modal="true" aria-label={t.componentCheckTitle}><h2>{t.componentCheckTitle}</h2><p>{interpolate(t.missingComponentsMessage, { components: missingComponents.join(settings.language === 'zh-CN' ? '、' : ', ') })}</p><p>{t.componentCheckHelp}</p><div><button className="secondary" onClick={() => void window.ttcut.revealLogs()}>{t.logs}</button><button className="primary" onClick={() => setMissingComponents(null)}>{t.confirm}</button></div></div></Modal>}
+      {historyConfirmation && <Modal onDismiss={() => setHistoryConfirmation(null)}><div className="modal" role="dialog" aria-modal="true" aria-labelledby="historyConfirmation-title"><h2 id="historyConfirmation-title">{historyConfirmation.kind === 'clear' ? t.clearHistoryTitle : t.deleteHistoryTitle}</h2><p>{historyConfirmation.kind === 'clear' ? t.clearHistoryConfirm : deleteHistoryMessage(historyConfirmation.entry, historyEntries, t, settings.language)}</p><div><button className="secondary" onClick={() => setHistoryConfirmation(null)}>{t.cancel}</button><button className="primary destructive-confirm" onClick={() => void confirmHistoryAction()}>{t.confirmDelete}</button></div></div></Modal>}
       {phoneImportOpen && <PhoneImportDialog copy={t.android} onClose={() => setPhoneImportOpen(false)} onImported={(videos) => { setPhoneImportOpen(false); void loadSelectedVideos(async () => videos, { analyze: true }); }} />}
-      {closeDialog && <div className="modal-backdrop"><div className="modal" role="dialog" aria-modal="true"><h2>{t.closeTitle}</h2><p>{t.closeDetail}{phoneTransferring ? `${settings.language === 'zh-CN' ? '' : ' '}${t.android.exitPending}` : ''}</p><div><button className="secondary" onClick={() => { setCloseDialog(false); void window.ttcut.confirmClose('cancel'); }}>{t.cancel}</button><button className="secondary" onClick={() => { setCloseDialog(false); void window.ttcut.confirmClose('minimize'); }}>{t.minimize}</button><button className="primary" onClick={() => void window.ttcut.confirmClose('exit')}>{t.exit}</button></div></div></div>}
+      {closeDialog && <Modal onDismiss={() => { setCloseDialog(false); void window.ttcut.confirmClose('cancel'); }}><div className="modal" role="dialog" aria-modal="true" aria-labelledby="closeDialog-title"><h2 id="closeDialog-title">{t.closeTitle}</h2><p>{t.closeDetail}{phoneTransferring ? `${settings.language === 'zh-CN' ? '' : ' '}${t.android.exitPending}` : ''}</p><div><button className="secondary" onClick={() => { setCloseDialog(false); void window.ttcut.confirmClose('cancel'); }}>{t.cancel}</button><button className="secondary" onClick={() => { setCloseDialog(false); void window.ttcut.confirmClose('minimize'); }}>{t.minimize}</button><button className="primary" onClick={() => void window.ttcut.confirmClose('exit')}>{t.exit}</button></div></div></Modal>}
     </div>
   );
 }

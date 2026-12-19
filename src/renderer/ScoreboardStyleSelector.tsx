@@ -21,11 +21,11 @@ export function ScoreboardStyleSelector({ value, onChange, translations: t }: {
       <div className="scoreboard-style-preview" aria-hidden="true">
         <div className={`custom-scoreboard is-${style}`} style={{ '--scoreboard-aspect': scoreboardAspectRatio(style), '--scoreboard-games-color': scoreboardGamesColor(style) } as React.CSSProperties}>
           <ScoreboardFields style={style} names={[t.scoreboardPreviewLeft, t.scoreboardPreviewRight]} score={{ left: 1, right: 1, left_games: 0, right_games: 0 }}
-            enabled={false} winnerEnabled={false} editable={false} showControls={false}
-            labels={{ name: '', games: '', points: '', winner: '' }} onName={noop} onScore={noop} onWinner={noop} onEditStart={noop} />
+            enabled={false} editable={false}
+            labels={{ name: '', games: '', points: '' }} onName={noop} onScore={noop} onEditStart={noop} />
         </div>
       </div>
-      <span className="scoreboard-style-choice"><input type="radio" aria-label={labels[style]} name="settings-scoreboard-style" value={style} checked={value === style} onChange={() => onChange(style)} /><span>{value === style ? t.scoreboardStyleSelected : t.scoreboardStyleSelect}</span></span>
+      <span className="scoreboard-style-choice"><input type="radio" aria-label={labels[style]} name="settings-scoreboard-style" value={style} checked={value === style} onChange={() => onChange(style)} /><span>{labels[style]}</span></span>
     </label>)}
   </div>;
 }

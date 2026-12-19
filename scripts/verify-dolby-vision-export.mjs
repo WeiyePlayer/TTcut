@@ -174,11 +174,12 @@ try {
     const toggle = page.getByRole('button', { name: 'Scoreboard', exact: true });
     if ((await toggle.getAttribute('aria-pressed') === 'true') !== scoreboard) await toggle.click();
     await expect(toggle).toHaveAttribute('aria-pressed', String(scoreboard));
-    const start = page.getByRole('button', { name: 'Start cutting', exact: true });
-    await start.focus();
-    for (const checkbox of await page.locator('.custom-export-options input[type=checkbox]').all()) {
-      if (await checkbox.isChecked()) await checkbox.locator('..').click();
-    }
+    await page.getByRole('button', { name: 'Export options', exact: true }).click();
+    const combined = page.getByRole('checkbox', { name: 'Combined video', exact: true });
+    if (!await combined.isChecked()) await combined.locator('..').click();
+    await expect(combined).toBeChecked();
+    await page.keyboard.press('Escape');
+    const start = page.getByRole('button', { name: 'Export video', exact: true });
     await page.screenshot({ path: path.join(run, `${label}-editor.png`) });
     const previous = report.events.length;
     const began = Date.now();

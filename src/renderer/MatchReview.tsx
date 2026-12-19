@@ -16,7 +16,6 @@ function clock(seconds: number): string {
  */
 export function MatchReview({ t }: { t: Messages['agent'] }) {
   const [matches, setMatches] = useState<MatchReviewSummary[] | null>(null);
-  const [skipped, setSkipped] = useState<string[]>([]);
   const [frame, setFrame] = useState<{ key: string; url: string | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -28,8 +27,8 @@ export function MatchReview({ t }: { t: Messages['agent'] }) {
     return () => window.clearInterval(timer);
   }, []);
 
-  const match = matches?.find((candidate) => candidate.items.some((item) => !skipped.includes(`${candidate.match_id}/${item.point_id}`))) ?? null;
-  const item = match?.items.find((candidate) => !skipped.includes(`${match.match_id}/${candidate.point_id}`)) ?? null;
+  const match = matches?.find(candidate => candidate.items.length > 0);
+  const item = match?.items[0];
   const key = match && item ? `${match.match_id}/${item.point_id}` : null;
   useEffect(() => {
     if (!match || !item || !key) return;
@@ -41,7 +40,7 @@ export function MatchReview({ t }: { t: Messages['agent'] }) {
     return () => { active = false; };
   }, [key]);
 
-  const decide = async (decision: 'left' | 'right' | 'let' | 'not_a_point') => {
+  const decide = async (decision: 'left' | 'right' | 'not_a_point') => {
     if (!match || !item) return;
     setBusy(true);
     setNotice(null);
@@ -64,7 +63,7 @@ export function MatchReview({ t }: { t: Messages['agent'] }) {
       {total > 0 && <span className="match-review-count">{interpolate(t.reviewRemaining, { count: total })}</span>}
     </div>
     {notice && <div className="notice" role="status"><span>{notice}</span></div>}
-    {matches !== null && !item && <p className="agent-detail">{total > 0 ? t.reviewAllSkipped : t.reviewEmpty}</p>}
+    {matches !== null && !item && <p className="agent-detail">{t.reviewEmpty}</p>}
     {match && item && <div className="match-review-item">
       <div className="match-review-frame">
         {frame?.key === key && frame.url ? <img src={frame.url} alt={t.reviewFrameAlt} />
@@ -76,11 +75,9 @@ export function MatchReview({ t }: { t: Messages['agent'] }) {
         <p className="match-review-reason">{reason}</p>
         <p className="agent-detail">{item.winner ? interpolate(t.reviewSuggestion, { name: match.players[item.winner] }) : t.reviewNoSuggestion}{item.note ? ` · ${item.note}` : ''}</p>
         <div className="match-review-actions">
-          <button type="button" className="primary" disabled={busy} onClick={() => void decide('left')}>{interpolate(t.reviewWon, { name: match.players.left })}</button>
-          <button type="button" className="primary" disabled={busy} onClick={() => void decide('right')}>{interpolate(t.reviewWon, { name: match.players.right })}</button>
-          <button type="button" className="secondary" disabled={busy} onClick={() => void decide('let')}>{t.reviewLet}</button>
-          <button type="button" className="secondary" disabled={busy} onClick={() => void decide('not_a_point')}>{t.reviewNotAPoint}</button>
-          <button type="button" className="secondary" disabled={busy} onClick={() => setSkipped((current) => [...current, key!])}>{t.reviewSkip}</button>
+          <button type="button" className="primary" disabled={busy} title={interpolate(t.reviewWon, { name: match.players.left })} onClick={() => void decide('left')}>{interpolate(t.reviewWon, { name: match.players.left })}</button>
+          <button type="button" className="primary" disabled={busy} title={interpolate(t.reviewWon, { name: match.players.right })} onClick={() => void decide('right')}>{interpolate(t.reviewWon, { name: match.players.right })}</button>
+          <button type="button" className="secondary" disabled={busy} onClick={() => void decide('not_a_point')}>{t.reviewExclude}</button>
         </div>
       </div>
     </div>}

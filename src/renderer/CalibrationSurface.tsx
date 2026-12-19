@@ -37,6 +37,7 @@ export function CalibrationSurface({
   const currentFrame = frame?.source === video.mediaUrl ? frame : null;
   const hasFrame = Boolean(currentFrame?.loaded);
   const canCalibrate = frameMode ? hasFrame : preview.status === 'ready';
+  const lens = useRef<HTMLCanvasElement>(null);
   const dragging = useRef<PointName | null>(null);
 
   const requestFrame = useCallback((seconds: number, generation = ++frameGeneration.current) => {
@@ -117,11 +118,40 @@ export function CalibrationSurface({
     return { left: `${x}px`, top: `${y}px` };
   };
 
+  const magnify = (point: CalibrationPoint) => {
+    const canvas = lens.current;
+    const source = frameMode ? frameRef.current : videoRef.current;
+    const media = displayedMedia();
+    if (!canvas || !source || !media) return;
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    const fitted = fittedVideoRectangle(media.rect, media.width, media.height);
+    const span = 56 / fitted.width;
+    const x = point[0] / metadata.width;
+    const y = point[1] / metadata.height;
+    const width = media.width * span;
+    const height = media.height * 56 / fitted.height;
+    canvas.style.left = x > .5 ? '12px' : 'auto';
+    canvas.style.right = x > .5 ? 'auto' : '12px';
+    canvas.hidden = false;
+    context.clearRect(0, 0, 224, 224);
+    context.drawImage(source, x * media.width - width / 2, y * media.height - height / 2, width, height, 0, 0, 224, 224);
+    context.fillStyle = 'white';
+    context.fillRect(111, 90, 2, 44);
+    context.fillRect(90, 111, 44, 2);
+  };
+
+  const stopDragging = () => {
+    dragging.current = null;
+    if (lens.current) lens.current.hidden = true;
+  };
+
   const setAtPointer = (event: ReactPointerEvent, name?: PointName) => {
     if (!canCalibrate) return;
     const next = toSource(event.clientX, event.clientY);
     if (!next) return;
     const target = name ?? pointOrder.find((item) => !points[item]);
+    if (name) magnify(next);
     if (target) onPointsChange({ ...points, [target]: next });
   };
 
@@ -157,7 +187,7 @@ export function CalibrationSurface({
         onPointerMove={(event) => {
           if (dragging.current) setAtPointer(event, dragging.current);
         }}
-        onPointerUp={() => { dragging.current = null; }}
+        onPointerUp={stopDragging} onPointerCancel={stopDragging} onLostPointerCapture={stopDragging}
       >
         <CompatibleVideo hdr={Boolean(metadata.native_video && metadata.native_video.hdr !== 'sdr')} ref={videoRef} src={preview.url} style={frameMode ? { visibility: 'hidden' } : undefined} preload={preview.url === video.mediaUrl ? 'metadata' : 'auto'} muted playsInline />
         {frameMode && currentFrame && <img ref={frameRef} src={currentFrame.url} alt=""
@@ -179,6 +209,7 @@ export function CalibrationSurface({
             <polygon points={polygon.map(([x, y]) => `${x},${y}`).join(' ')} />
           </svg>
         )}
+        <canvas ref={lens} hidden className="calibration-lens" aria-hidden="true" width={224} height={224} />
         {pointOrder.map((name, index) => points[name] && (
           <button
             type="button"
@@ -191,13 +222,6 @@ export function CalibrationSurface({
               event.currentTarget.setPointerCapture(event.pointerId);
               dragging.current = name;
               event.stopPropagation();
-            }}
-            onPointerMove={(event) => {
-              if (dragging.current === name) setAtPointer(event, name);
-            }}
-            onPointerUp={(event) => {
-              event.currentTarget.releasePointerCapture(event.pointerId);
-              dragging.current = null;
             }}
           >{index + 1}</button>
         ))}

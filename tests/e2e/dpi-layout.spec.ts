@@ -255,8 +255,8 @@ test('neutral controls use the shared hover surface without overriding semantic 
       card.style.removeProperty('grid-template-columns');
       return { defaultRows, compactRows };
     });
-    expect(aboutActionRows.defaultRows).toEqual([5]);
-    expect(aboutActionRows.compactRows).toEqual([3, 2]);
+    expect(aboutActionRows.defaultRows).toEqual([4]);
+    expect(aboutActionRows.compactRows).toEqual([3, 1]);
     await expect(page.locator('.timing-settings-card')).toHaveCount(1);
     await expect(page.locator('.timing-settings-card').getByRole('heading', { name: '回合前时间' })).toBeVisible();
     await expect(page.locator('.timing-settings-card').getByRole('heading', { name: '回合后时间' })).toBeVisible();
@@ -409,12 +409,12 @@ test('neutral controls use the shared hover surface without overriding semantic 
     await hoverColor('#hover-color-fixture .mode-selected-probe', 'rgb(248, 251, 255)');
     await hoverColor('#hover-color-fixture .segmented-selected-probe', 'rgb(255, 255, 255)');
     await expect(page.locator('#hover-color-fixture .glass-radio-group')).toBeVisible();
-    await expect(page.locator('#hover-color-fixture .glass-radio-group')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(page.locator('#hover-color-fixture .glass-radio-group')).toHaveCSS('background-color', 'rgb(243, 243, 243)');
     await expect(page.locator('#hover-color-fixture .glass-radio-group input:checked')).toHaveCount(1);
-    await expect(page.locator('#hover-color-fixture .glass-radio-group .glass-glider')).toHaveCSS('border-radius', '16px');
+    await expect(page.locator('#hover-color-fixture .glass-radio-group .glass-glider')).toHaveCSS('border-radius', '6px');
     await expect(page.locator('#hover-color-fixture .export-checkbox-control')).toHaveCSS('width', '16px');
     await expect(page.locator('#hover-color-fixture .export-checkbox-control svg')).toHaveCount(0);
-    await expect(page.locator('#hover-color-fixture .rally-checkbox-control')).toHaveCSS('width', '14px');
+    await expect(page.locator('#hover-color-fixture .rally-checkbox-control')).toHaveCSS('width', '16px');
     await expect(page.locator('#hover-color-fixture .rally-checkbox-control svg')).toHaveCount(0);
     await expect(page.locator('#hover-color-fixture .rally-checkbox .export-checkbox-gloss')).toHaveCount(0);
     const rallyListLayout = await page.locator('#rally-list-layout-fixture .table-scroll').evaluate((scroll) => {

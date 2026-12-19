@@ -162,7 +162,7 @@ try {
     await expect(cell(0, 'points')).toHaveText('4'); await expect(cell(1, 'games')).toHaveText('5');
     if (!scoreEditOnly) {
       // Keep the existing export/score-inheritance acceptance independent of this regression.
-      await page.getByRole('button', { name: 'Back', exact: true }).click();
+      await page.getByRole('button', { name: 'Back to modes', exact: true }).click();
       await page.evaluate(({ id, draft }) => window.ttcut.saveCustomEditorDraft(id, draft), { id, draft });
       await page.reload(); await page.waitForFunction(() => Boolean(window.ttcut)); await openEditor();
     }
@@ -236,7 +236,7 @@ try {
     await page.mouse.up();
   });
   await check('page navigation and process restart restore the complete draft', async () => {
-    const before = await saved(); await page.getByRole('button', { name: 'Back', exact: true }).click();
+    const before = await saved(); await page.getByRole('button', { name: 'Back to modes', exact: true }).click();
     await page.locator('.mode-card').filter({ hasText: 'Custom' }).click(); assert.deepEqual(await saved(), before);
     await stop(); await launch(); await openEditor(); assert.deepEqual(await saved(), before);
     await page.screenshot({ path: path.join(run, 'restored-editor.png') });
@@ -244,7 +244,7 @@ try {
   let combined;
   await check('UI export burns the correct per-rally scoreboard through the Swift worker', async () => {
     await page.evaluate(() => { window.__events = []; window.ttcut.onTaskEvent(event => window.__events.push(event)); });
-    await page.getByRole('button', { name: 'Start cutting', exact: true }).click();
+    await page.getByRole('button', { name: 'Export video', exact: true }).click();
     await page.waitForFunction(() => window.__events.some(event => ['export-result', 'error'].includes(event.type)), null, { timeout: 180000 });
     const result = await page.evaluate(() => window.__events.find(event => ['export-result', 'error'].includes(event.type)));
     assert.equal(result.type, 'export-result', JSON.stringify(result)); combined = result.data.outputPath;
@@ -263,13 +263,13 @@ try {
   });
   await check('separate rally exports keep scoreboards and Premiere XML remains valid', async () => {
     // Reopen the draft in the actual renderer so it generates bundled-font PNGs again.
-    await openEditor(); await page.getByRole('button', { name: 'Start cutting', exact: true }).hover();
+    await openEditor(); await page.getByRole('button', { name: 'Export options', exact: true }).click();
     await page.locator('label.export-checkbox').filter({ hasText: 'Export rally videos' }).click();
     await expect(page.getByRole('checkbox', { name: 'Export rally videos', exact: true })).toBeChecked();
     await page.locator('label.export-checkbox').filter({ hasText: 'Export XML' }).click();
     await expect(page.getByRole('checkbox', { name: 'Export XML', exact: true })).toBeChecked();
     await page.evaluate(() => { window.__events = []; window.ttcut.onTaskEvent(event => window.__events.push(event)); });
-    await page.getByRole('button', { name: 'Start cutting', exact: true }).click();
+    await page.getByRole('button', { name: 'Clips + XML', exact: true }).click();
     await page.waitForFunction(() => window.__events.some(event => ['export-result', 'error'].includes(event.type)), null, { timeout: 180000 });
     const result = await page.evaluate(() => window.__events.find(event => ['export-result', 'error'].includes(event.type)));
     assert.equal(result.type, 'export-result', JSON.stringify(result)); assert.equal(result.data.rallyVideos.length, 2);
@@ -278,11 +278,14 @@ try {
     for (const item of result.data.rallyVideos) assert.ok((await stat(item.outputPath)).size > 1000);
   });
   await check('reset requires confirmation and writes fresh defaults', async () => {
-    await openEditor(); await page.getByRole('button', { name: 'Reset edits', exact: true }).click();
+    await openEditor();
+    await page.getByRole('button', { name: 'More', exact: true }).click();
+    await page.getByRole('button', { name: 'Reset edits', exact: true }).click();
     const before = await saved(); await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
     assert.deepEqual(await saved(), before);
+    await page.getByRole('button', { name: 'More', exact: true }).click();
     await page.getByRole('button', { name: 'Reset edits', exact: true }).click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Confirm', exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Reset edits', exact: true }).click();
     await expect.poll(async () => (await saved()).scoreboard.enabled).toBe(false);
     assert.equal((await saved()).playbackMode, 'source');
   });

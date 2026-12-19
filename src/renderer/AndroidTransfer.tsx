@@ -1,3 +1,5 @@
+import { Icon } from './Icon';
+import { Modal } from './Modal';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { AndroidTransferApi, SelectedVideo } from '../shared/api';
 import type {
@@ -368,7 +370,7 @@ export function PhoneTargetPicker({ copy, onPick, onClose }: { copy: Copy; onPic
     if (storage) setTarget({ deviceId: state.devices[0]!.deviceId, storageId: storage });
   }, [state, target]);
   return (
-    <div className="modal-backdrop" onKeyDown={(event) => { if (event.key === 'Escape') onClose(); }}>
+    <Modal onDismiss={onClose}>
       <div className="modal phone-picker" role="dialog" aria-modal="true" aria-labelledby="phone-picker-title">
         <h2 id="phone-picker-title">{copy.choosePhone}</h2>
         {state?.devices.length
@@ -379,7 +381,7 @@ export function PhoneTargetPicker({ copy, onPick, onClose }: { copy: Copy; onPic
           <button className="primary" type="button" disabled={!target} onClick={() => { if (target) onPick(target); }}>{copy.confirm}</button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -760,7 +762,7 @@ export function PhoneImportDialog({ copy, onClose, onImported }: {
   const truncatedFolders = listing.recent?.truncatedFolders ?? [];
 
   return (
-    <div className="modal-backdrop" onKeyDown={(event) => { if (event.key === 'Escape') close(); }}>
+    <Modal onDismiss={() => { if (job?.status !== 'running') close(); }}>
       <div className="modal phone-import" role="dialog" aria-modal="true" aria-labelledby="phone-import-title">
         <header className="phone-import-header">
           <h2 id="phone-import-title">{copy.importFromPhone}</h2>
@@ -845,7 +847,7 @@ export function PhoneImportDialog({ copy, onClose, onImported }: {
                   <li key={video.objectId}>
                     <span className="phone-name" title={`${video.folder}/${video.name}`}>{video.name}</span>
                     <span className="phone-meta">{video.folder}</span>
-                    <button className="text-button" type="button" aria-label={interpolate(copy.removeSelected, { name: video.name })} onClick={() => toggle(video)}>×</button>
+                    <button className="text-button" type="button" aria-label={interpolate(copy.removeSelected, { name: video.name })} onClick={() => toggle(video)}><Icon name="remove" size={16} /></button>
                   </li>
                 ))}
               </ul>
@@ -877,7 +879,7 @@ export function PhoneImportDialog({ copy, onClose, onImported }: {
           </div>
         </footer>
       </div>
-    </div>
+    </Modal>
   );
 }
 

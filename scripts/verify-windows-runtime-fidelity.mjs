@@ -156,7 +156,7 @@ try {
   const entry = page.locator('.history-open').filter({ hasText: path.basename(source) });
   await entry.click();
   await page.getByRole('button', { name: /All rallies/ }).click();
-  await page.getByRole('button', { name: 'Start cutting', exact: true }).click();
+  await page.getByRole('button', { name: 'Export video', exact: true }).click();
   // Reload recreates the preload event listener; use the actual completed UI here.
   const preview = page.locator('video.output-preview');
   await preview.waitFor({ state: 'visible', timeout: 120_000 });
@@ -191,7 +191,7 @@ try {
     ]);
   }
   assert.deepEqual(handles, [[0, 1.2], [1.7, 3.5]]);
-  await page.getByRole('button', { name: 'Start cutting', exact: true }).click();
+  await page.getByRole('button', { name: 'Export video', exact: true }).click();
   const customResult = await waitFor(() => report.events.find((event) => event.type === 'export-result' && event.data?.analysisId === exclusionId), 120_000);
   assert.equal(customResult.data.timing.segmentCount, 2);
   assert.equal(customResult.data.timing.targetSeconds, 3);

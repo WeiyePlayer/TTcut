@@ -128,13 +128,13 @@ try {
     await page.locator('.history-open').filter({ hasText: path.basename(source) }).click();
     await page.getByRole('button', { name: /Custom/ }).click();
     await page.getByRole('button', { name: 'Scoreboard', exact: true }).click();
-    const start = page.getByRole('button', { name: 'Start cutting', exact: true });
+    const start = page.locator('.custom-export-launcher .floating-launch-start');
     const selectOutput = async (name) => {
       const checkbox = page.getByRole('checkbox', { name, exact: true });
       if (!await checkbox.isChecked()) await checkbox.locator('..').click();
       await expect(checkbox).toBeChecked();
     };
-    await start.focus();
+    await page.getByRole('button', { name: 'Export options', exact: true }).click();
     // Changing the output triggers autosave. Remove the cache before that edit.
     await rm(cached);
     await selectOutput('Export XML');
@@ -159,7 +159,7 @@ try {
     await page.getByRole('button', { name: /Custom/ }).click();
     const scoreboard = page.getByRole('button', { name: 'Scoreboard', exact: true });
     if (await scoreboard.getAttribute('aria-pressed') !== 'true') await scoreboard.click();
-    await start.focus();
+    await page.getByRole('button', { name: 'Export options', exact: true }).click();
     await selectOutput('Export XML');
     await selectOutput('Export rally videos');
     const previous = report.events.length;

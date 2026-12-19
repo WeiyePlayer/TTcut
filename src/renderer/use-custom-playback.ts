@@ -108,9 +108,9 @@ export function useCustomPlayback({ videoRef, preview, clips, mode, duration, on
     }
   }, [setLoopTarget]);
 
-  const switchMode = useCallback(() => {
+  const switchMode = useCallback((mode?: CustomPlaybackMode) => {
     const state = current.current;
-    const next = state.mode === 'source' ? 'rallies' : state.mode === 'rallies' ? 'loop' : 'source';
+    const next = mode ?? (state.mode === 'source' ? 'rallies' : state.mode === 'rallies' ? 'loop' : 'source');
     state.mode = next;
     temporaryClipId.current = null;
     setLoopTarget(next === 'loop' ? chooseLoopTarget(state.clips, state.preview.getPlaybackIntent().time) : null);

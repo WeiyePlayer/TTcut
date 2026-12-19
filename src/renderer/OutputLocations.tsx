@@ -94,8 +94,9 @@ function phoneStatusText(outcome: PhoneSendOutcome, copy: Messages): string | nu
  * phone confirmed it) and the original on this computer. Paths come from the export result, the
  * send job and the recorded source, never from names guessed in the renderer.
  */
-export function OutputLocations({ result, sourcePath, analysisId, copy }: {
+export function OutputLocations({ result, sourcePath, analysisId, copy, hideVideoReveal = false }: {
   result: ExportResult;
+  hideVideoReveal?: boolean;
   sourcePath: string | null;
   analysisId: string | null;
   copy: Messages;
@@ -110,14 +111,14 @@ export function OutputLocations({ result, sourcePath, analysisId, copy }: {
   return (
     <div className="card output-locations">
       {videoPaths.length === 1 && (
-        <LocationRow label={copy.computerOutput} actions={<><button className="text-button" type="button" onClick={() => reveal(videoPaths[0]!)}>{copy.revealPath}</button><CopyButton text={videoPaths[0]!} copy={copy} /></>}>
+        <LocationRow label={copy.computerOutput} actions={<>{(!hideVideoReveal || custom) && <button className="text-button" type="button" onClick={() => reveal(videoPaths[0]!)}>{copy.revealPath}</button>}<CopyButton text={videoPaths[0]!} copy={copy} /></>}>
           <PathText value={videoPaths[0]!} />
         </LocationRow>
       )}
       {videoPaths.length > 1 && (
         <LocationRow label={copy.computerOutput}>
           <PathGroup folder={custom ? result.outputDirectory : commonFolder(videoPaths)} paths={videoPaths} copy={copy}
-            actions={<button className="text-button" type="button" onClick={() => void window.ttcut.openOutputDirectory(custom ? result.outputDirectory : commonFolder(videoPaths))}>{copy.revealPath}</button>} />
+            actions={!hideVideoReveal && <button className="text-button" type="button" onClick={() => void window.ttcut.openOutputDirectory(custom ? result.outputDirectory : commonFolder(videoPaths))}>{copy.revealPath}</button>} />
         </LocationRow>
       )}
       {custom && result.premiereXml && (
