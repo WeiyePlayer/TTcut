@@ -117,9 +117,9 @@ def analyze(request: dict, *, directml_batch_size: int | None = None) -> dict:
     choice = request["calibration_choice"]
     table_analysis = None
     if choice["method"] == "automatic":
-        table_weight_path = os.environ.get("TTCUT_TABLE_ANALYZE_WEIGHTS", "").strip()
+        table_weight_path = os.environ.get("TTCUT_TABLENET_D2_WEIGHTS", "").strip()
         if not table_weight_path:
-            raise TableModelResourceError("Bundled table analysis model path is not configured.")
+            raise TableModelResourceError("Bundled TableNet D2 model path is not configured.")
 
         def table_progress(stage: str, current: int, total: int) -> None:
             percent = min(100.0, current / total * 100) if total else 0.0
@@ -542,7 +542,7 @@ def analyze_fast_with_provider_fallback(request: dict) -> dict:
             from .directml_probe import remember_failure
             traceback.print_exception(fallback, file=sys.stderr)
             reason = f"DirectML runtime failure: {fallback}; cause={fallback.__cause__}"
-            remember_failure(os.environ.get("TTCUT_MOBILENET_V4_WEIGHTS", ""), reason)
+            remember_failure(getattr(fallback, "model_path", ""), reason)
             os.environ["TTCUT_DIRECTML_FALLBACK_REASON"] = reason
             print(f"{reason}. Restarting once on CPU.", file=sys.stderr, flush=True)
             _emit_provider_fallback(task_id)

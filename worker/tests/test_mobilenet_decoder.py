@@ -8,6 +8,7 @@ import pytest
 
 from ttcut_worker.errors import ModelResourceError
 from ttcut_worker.mobilenet_decoder import (
+    C3_MAX_SERVE_LEAD_SECONDS,
     POLICY_FILENAME,
     POLICY_SHA256,
     c3_clips,
@@ -37,16 +38,29 @@ def test_decoder_matches_reference_exactly(case):
     assert recognized["labels"].tolist() == case["labels"]
     assert recognized["segments"] == case["segments"]
     assert recognized["rallies"] == case["raw_rallies"]
+    legacy = c3_clips(recognized["rallies"], case["duration"], C3_MAX_SERVE_LEAD_SECONDS)
+    assert len(legacy) == len(case["c3_clips"])
+    for actual, expected in zip(legacy, case["c3_clips"]):
+        assert actual["start_sec"] == pytest.approx(expected["start_sec"], abs=1e-6)
     clips = c3_clips(recognized["rallies"], case["duration"])
-    assert len(clips) == len(case["c3_clips"])
-    for actual, expected in zip(clips, case["c3_clips"]):
+    assert len(clips) == len(case["c5_clips"])
+    for actual, expected in zip(clips, case["c5_clips"]):
         assert actual["rally_id"] == expected["rally_id"]
         assert actual["kind"] == expected["kind"]
         assert actual["start_sec"] == pytest.approx(expected["start_sec"], abs=1e-6)
         assert actual["end_sec"] == pytest.approx(expected["end_sec"], abs=1e-6)
     _, rallies = ttcut_rallies(recognized, case["duration"])
-    assert len(rallies) == len(case["c3_clips"])
-    for rally, expected in zip(rallies, case["c3_clips"]):
+    assert len(rallies) == len(case["c5_clips"])
+    for rally, expected, old in zip(rallies, case["c5_clips"], case["c3_clips"]):
+        # C5 only delays serve_and_play starts by 0..1 s; ids, kinds and ends never change.
+        delay = rally["default_clip_start_time_seconds"] - old["start_sec"]
+        assert -1e-9 <= delay <= 1.0 + 1e-9
+        assert rally["default_clip_end_time_seconds"] == pytest.approx(old["end_sec"], abs=1e-9)
+        if rally["kind"] == "serve_and_play":
+            lead = float(next(p for p in rally["phases"] if p["label"] == "play")["start_sec"]) - rally["start_time_seconds"]
+            assert delay == pytest.approx(min(1.0, max(0.0, lead - 1.5)), abs=1e-9)
+        else:
+            assert delay == pytest.approx(0.0, abs=1e-12)
         assert rally["source_rally_id"] == expected["rally_id"]
         assert rally["kind"] == expected["kind"]
         assert rally["default_clip_start_time_seconds"] == pytest.approx(expected["start_sec"], abs=1e-6)
@@ -54,10 +68,12 @@ def test_decoder_matches_reference_exactly(case):
     exports = merge_intervals(
         [(r["default_clip_start_time_seconds"], r["default_clip_end_time_seconds"]) for r in rallies]
     )
-    assert len(exports) == len(case["export_intervals"])
-    for (start, end), (exp_start, exp_end) in zip(exports, case["export_intervals"]):
+    assert len(exports) == len(case["c5_export_intervals"])
+    for (start, end), (exp_start, exp_end) in zip(exports, case["c5_export_intervals"]):
         assert start == pytest.approx(exp_start, abs=1e-6)
         assert end == pytest.approx(exp_end, abs=1e-6)
+    union = lambda intervals: sum(end - start for start, end in intervals)
+    assert union(exports) <= union(case["export_intervals"]) + 1e-9
 
 
 def test_real_venue_slices_and_c3_v2_kinds_are_present():
@@ -124,10 +140,12 @@ def test_c3_filtering_thresholds_and_boundaries():
         # rally whose play is truncated below 1.5 s by video duration -> DROPPED
         raw_rally(9, "serve_and_play", [("serve", 38.0, 39.0), ("play", 39.0, 41.0)]),
     ]
+    legacy = {c["rally_id"]: c for c in c3_clips(raw, 40.0, C3_MAX_SERVE_LEAD_SECONDS)}
+    assert legacy[4]["start_sec"] == pytest.approx(16.5)
     clips = c3_clips(raw, 40.0)
     by_id = {c["rally_id"]: c for c in clips}
     assert set(by_id) == {4, 6, 7, 8}
-    assert by_id[4]["kind"] == "serve_and_play" and by_id[4]["start_sec"] == pytest.approx(16.5) and by_id[4]["end_sec"] == pytest.approx(20.7)
+    assert by_id[4]["kind"] == "serve_and_play" and by_id[4]["start_sec"] == pytest.approx(17.5) and by_id[4]["end_sec"] == pytest.approx(20.7)
     assert by_id[6]["kind"] == "play_only" and by_id[6]["start_sec"] == pytest.approx(29.4) and by_id[6]["end_sec"] == pytest.approx(32.2)
     assert by_id[7]["kind"] == "play_only" and by_id[7]["start_sec"] == pytest.approx(0.0) and by_id[7]["end_sec"] == pytest.approx(2.7)
     assert by_id[8]["kind"] == "serve_and_play" and by_id[8]["start_sec"] == pytest.approx(37.0) and by_id[8]["end_sec"] == pytest.approx(40.0)
@@ -187,7 +205,49 @@ def test_split_rally_merging_rules():
     assert by_id[5]["start_sec"] == pytest.approx(20.0) and by_id[5]["end_sec"] == pytest.approx(23.2)
     assert by_id[7]["end_sec"] == pytest.approx(33.7) and by_id[8]["start_sec"] == pytest.approx(34.0)
     assert by_id[10]["start_sec"] == pytest.approx(44.47) and by_id[10]["end_sec"] == pytest.approx(47.7)
-    assert by_id[11]["kind"] == "serve_and_play" and by_id[11]["start_sec"] == pytest.approx(51.3) and by_id[11]["end_sec"] == pytest.approx(55.8)
+    assert by_id[11]["kind"] == "serve_and_play" and by_id[11]["start_sec"] == pytest.approx(52.3) and by_id[11]["end_sec"] == pytest.approx(55.8)
+
+
+def _rally(rid: int, phases: list[tuple[str, float, float]]) -> dict:
+    labels = {lbl for lbl, _, _ in phases}
+    kind = "serve_and_play" if labels == {"serve", "play"} else "serve_only" if labels == {"serve"} else "play_only"
+    return {
+        "rally_id": rid, "start_sec": phases[0][1], "end_sec": phases[-1][2],
+        "duration_sec": phases[-1][2] - phases[0][1], "has_serve": "serve" in labels,
+        "has_play": "play" in labels, "kind": kind, "touches_video_start": False, "touches_video_end": False,
+        "phases": [
+            {"label": lbl, "start_frame": round(s * 6) + 1, "end_frame": max(round(s * 6) + 1, round(e * 6)),
+             "start_sec": s, "end_sec": e, "duration_sec": e - s}
+            for lbl, s, e in phases
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("phases", "duration", "c3", "c5"),
+    [
+        ([("serve", 10, 10.8), ("play", 10.8, 14)], 60, (10, 14.2), (10, 14.2)),
+        ([("serve", 10, 11.5), ("play", 11.5, 13)], 60, (10, 13.2), (10, 13.2)),
+        ([("serve", 10, 12), ("play", 12, 15)], 60, (10, 15.2), (10.5, 15.2)),
+        ([("serve", 15, 19), ("play", 19, 20.5)], 60, (16.5, 20.7), (17.5, 20.7)),
+        ([("serve", 10, 12), ("play", 12, 13.4)], 60, None, None),
+        ([("play", 0.2, 2.2)], 60, (0, 2.4), (0, 2.4)),
+        ([("play", 25, 26.9)], 60, None, None),
+        ([("serve", 37, 38), ("play", 38, 39.9)], 40, (37, 40), (37, 40)),
+        ([("serve", 38, 39), ("play", 39, 41)], 40, None, None),
+        # Second play long enough on its own: T is still the first play start.
+        ([("serve", 10, 13), ("play", 13, 13.6), ("play", 14, 17)], 60, (10.5, 17.2), (11.5, 17.2)),
+    ],
+)
+def test_c5_hand_computed_boundaries(phases, duration, c3, c5):
+    for lead, expected in ((C3_MAX_SERVE_LEAD_SECONDS, c3), (1.5, c5)):
+        clips = c3_clips([_rally(1, phases)], duration, lead)
+        _, rallies = ttcut_rallies({"rallies": [_rally(1, phases)], "segments": []}, duration, lead)
+        if expected is None:
+            assert clips == [] and rallies == []
+            continue
+        assert (clips[0]["start_sec"], clips[0]["end_sec"]) == pytest.approx(expected)
+        assert (rallies[0]["default_clip_start_time_seconds"], rallies[0]["default_clip_end_time_seconds"]) == pytest.approx(expected)
 
 
 def test_merge_intervals_respects_tolerance_without_bridging_positive_gaps():
@@ -229,7 +289,8 @@ def test_full_five_venues_match_handoff_fixtures():
         "njttc": 78,
         "whu-elite": 87,
     }
-    total_frames = total_raw = total_clips = total_exports = 0
+    expected_delayed = {"joplin": 51, "kaiqiu-purple": 42, "liverpool-league": 27, "njttc": 69, "whu-elite": 48}
+    total_frames = total_raw = total_clips = total_exports = total_delayed = 0
     for venue in ("joplin", "kaiqiu-purple", "liverpool-league", "njttc", "whu-elite"):
         data = json.loads((fixtures_dir / f"{venue}.json").read_text(encoding="utf-8"))
         probs = np.asarray(data["probs"], dtype=np.float64)
@@ -240,7 +301,14 @@ def test_full_five_venues_match_handoff_fixtures():
         assert len(rallies) == expected_counts[venue], venue
         assert all(r["kind"] != "serve_only" for r in rallies), venue
         clips = c3_clips(rec["rallies"], float(data["duration"]))
-        assert len(rallies) == len(clips), venue
+        legacy = c3_clips(rec["rallies"], float(data["duration"]), C3_MAX_SERVE_LEAD_SECONDS)
+        assert len(rallies) == len(clips) == len(legacy), venue
+        delayed = sum(new["start_sec"] - old["start_sec"] > 1e-9 for new, old in zip(clips, legacy))
+        assert delayed == expected_delayed[venue], venue
+        total_delayed += delayed
+        if venue == "joplin":
+            assert (legacy[0]["start_sec"], legacy[0]["end_sec"]) == pytest.approx((19.833333, 24.533333), abs=1e-6)
+            assert (clips[0]["start_sec"], clips[0]["end_sec"]) == pytest.approx((20.833333, 24.533333), abs=1e-6)
         for actual, expected in zip(rallies, clips):
             assert actual["source_rally_id"] == expected["rally_id"]
             assert actual["kind"] == expected["kind"]
@@ -254,4 +322,4 @@ def test_full_five_venues_match_handoff_fixtures():
         total_raw += len(rec["rallies"])
         total_clips += len(rallies)
         total_exports += len(exports)
-    assert (total_frames, total_raw, total_clips, total_exports) == (31802, 383, 323, 323)
+    assert (total_frames, total_raw, total_clips, total_exports, total_delayed) == (31802, 383, 323, 323, 237)

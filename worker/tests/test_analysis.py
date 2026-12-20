@@ -8,17 +8,11 @@ import cv2
 import numpy as np
 import pytest
 
-from ttcut_worker import calibration_worker
+from ttcut_worker import calibration_worker, tablenet_d2
 from ttcut_worker.calibration import TableCalibration
-from ttcut_worker.errors import AutoCalibrationError
+from ttcut_worker.errors import AutoCalibrationError, InvalidRequestError, TableModelResourceError
 from ttcut_worker.rallies import group_rallies
-from ttcut_worker.table_analyze import (
-    PLANAR_KEYPOINT_INDICES,
-    SEMANTIC_CORNER_INDICES,
-    TABLE_CORNERS_CM,
-    TABLE_KEYPOINTS_CM,
-    _select_geometric_consensus,
-)
+from ttcut_worker.table_analyze import analyze_table
 from ttcut_worker.types import TrajectoryPoint
 from ttcut_worker.video import VideoInfo
 from ttcut_worker.visibility_rallies import VisibilityRallySummary
@@ -70,58 +64,95 @@ def test_rally_gap_is_inclusive_and_singletons_are_ignored():
     ]
 
 
-def test_automatic_calibration_selects_the_geometry_supported_corner_peaks():
-    true_corners = np.asarray([
-        [250.0, 120.0], [390.0, 130.0], [520.0, 360.0], [120.0, 340.0],
-    ], dtype=np.float32)
-    homography = cv2.getPerspectiveTransform(TABLE_CORNERS_CM, true_corners)
-    projected = cv2.perspectiveTransform(
-        TABLE_KEYPOINTS_CM[list(PLANAR_KEYPOINT_INDICES)].reshape(-1, 1, 2),
-        homography,
-    ).reshape(-1, 2)
-    labels = [f"sample_{index:02d}" for index in range(1, 12)]
+TRUE_CORNERS = [[250.0, 120.0], [390.0, 125.0], [520.0, 300.0], [120.0, 300.0]]
 
-    def cluster(point, activation=0.7):
-        return {
-            "point": np.asarray(point, dtype=np.float32),
-            "support": 11,
-            "mean_activation": activation,
-            "selected_samples": labels,
-            "valid_candidate_count": 12,
-        }
 
-    clusters = {
-        point_index: [cluster(point)]
-        for point_index, point in zip(PLANAR_KEYPOINT_INDICES, projected)
+def fake_table_model(monkeypatch, predictions, size=(640, 360)):
+    class Model:
+        model_path = Path("tablenet_d2.onnx")
+        model_sha256 = "d" * 64
+        runtime_version = "1.24.3"
+        load_seconds = 0.01
+
+    loaded = []
+    monkeypatch.setattr(tablenet_d2, "load_model", lambda path: loaded.append(str(path)) or Model())
+    monkeypatch.setattr(tablenet_d2, "decode_samples", lambda video, duration, hdr, progress: [
+        {"index": i, "requested_time_seconds": (i + 0.5) * duration / 12, "actual_time_seconds": (i + 0.5) * duration / 12,
+         "frame": np.zeros((size[1], size[0], 3), np.uint8), "failure_reason": None}
+        for i in range(12)
+    ])
+    monkeypatch.setattr(tablenet_d2, "run_samples", lambda model, samples, progress: predictions)
+    return loaded
+
+
+def table_prediction(offset=(0.0, 0.0), reliable=True):
+    corners = [[x + offset[0], y + offset[1]] for x, y in TRUE_CORNERS]
+    return {
+        "presence": 0.98 if reliable else 0.2, "truncation": 0.02, "visibility": [0.9] * 4,
+        "corner_scores": [0.8] * 4, "point_scores": [0.8] * 9, "points": corners + [[0.0, 0.0]] * 5,
+        "corners": corners, "quad_valid": True, "failure_reason": None if reliable else "table_absent",
+        "forward_seconds": 0.01,
     }
-    distractors = {
-        4: [40.0, 50.0],
-        5: [600.0, 55.0],
-        1: [560.0, 330.0],
-        0: [80.0, 350.0],
+
+
+def test_automatic_calibration_uses_the_d2_median_of_consistent_frames(monkeypatch):
+    predictions = [table_prediction((i % 3 - 1.0, 0.5)) for i in range(9)] + [
+        table_prediction((40.0, 0.0)), table_prediction(reliable=False), None,
+    ]
+    loaded = fake_table_model(monkeypatch, predictions)
+    stages = []
+    calibration_result, record = analyze_table(
+        "match.mp4", "tablenet_d2.onnx", "auto",
+        {"duration_seconds": 12.0, "fps": 30.0, "frame_count": 360, "variable_frame_rate": False},
+        lambda stage, current, total: stages.append(stage),
+    )
+    assert loaded == ["tablenet_d2.onnx"]
+    assert np.allclose(np.asarray(calibration_result.points), np.asarray(TRUE_CORNERS) + [0.0, 0.5])
+    assert record["schema_version"] == 4
+    assert record["model"] == {
+        "id": "tablenet_d2", "version": "frozen_D2_v1", "filename": "tablenet_d2.onnx",
+        "checkpoint_sha256": tablenet_d2.CHECKPOINT_SHA256,
     }
-    for point_index in SEMANTIC_CORNER_INDICES:
-        clusters[point_index].insert(0, cluster(distractors[point_index], activation=1.1))
+    assert record["aggregation_rule"] == "tablenet_d2_median_v1"
+    assert (record["aggregation"]["reliable_count"], record["aggregation"]["consistent_count"]) == (10, 9)
+    assert len(record["sampling"]) == 12
+    assert [sample["consistent"] for sample in record["sampling"]] == [True] * 9 + [False] * 3
+    assert record["sampling"][10]["failure_reason"] == "table_absent"
+    assert record["sampling"][11]["failure_reason"] == "missing_frame"
+    assert record["video_info"]["width"] == 640 and record["video_info"]["hdr"] is False
+    assert stages[0] == "table_model"
 
-    calibration, _selected, consensus = _select_geometric_consensus(clusters, 640, 480, 11)
 
-    assert np.allclose(np.asarray(calibration.points), true_corners)
-    assert consensus["semantic_support"] == 11
-    assert consensus["score"] >= 5.5
+@pytest.mark.parametrize(("predictions", "reason"), [
+    ([table_prediction()] * 5 + [None] * 7, "too_few_reliable_frames"),
+    ([table_prediction()] * 5 + [table_prediction((30.0 * i, 0.0)) for i in range(1, 8)], "too_few_consistent_frames"),
+    # Two equal camera positions never share one calibration (the median sits between them).
+    ([table_prediction()] * 6 + [table_prediction((60.0, 0.0))] * 6,
+     "too_few_consistent_frames|conflicting_camera_positions"),
+])
+def test_automatic_calibration_rejections_hand_off_to_manual(monkeypatch, predictions, reason):
+    fake_table_model(monkeypatch, predictions)
+    with pytest.raises(AutoCalibrationError, match=reason) as caught:
+        analyze_table("match.mp4", "tablenet_d2.onnx", "cpu",
+                      {"duration_seconds": 12.0, "fps": 30.0, "frame_count": None, "variable_frame_rate": True},
+                      lambda *_args: None)
+    assert caught.value.code == "AUTO_CALIBRATION_FAILED"
 
 
-def test_automatic_calibration_rejects_background_supported_false_table():
-    # Real multi-table 4K footage: the old frame-relative tolerance accepted a
-    # floor corner and a collapsed far edge, then analyzed the wrong ROI.
-    fixture = json.loads((Path(__file__).parent / "fixtures/img3324-table-peaks.json").read_text())
-    clusters = {
-        int(key): [{"point": np.asarray(row[:2], dtype=np.float32),
-                    "support": row[2], "mean_activation": row[3]}
-                   for row in rows]
-        for key, rows in fixture["clusters"].items()
-    }
-    with pytest.raises(AutoCalibrationError, match="consistent table geometry"):
-        _select_geometric_consensus(clusters, fixture["width"], fixture["height"], fixture["sample_count"])
+def test_missing_table_model_is_a_table_resource_error(tmp_path):
+    with pytest.raises(TableModelResourceError):
+        analyze_table(tmp_path / "match.mp4", tmp_path / "missing.onnx", "cpu",
+                      {"duration_seconds": 12.0, "fps": 30.0, "frame_count": None, "variable_frame_rate": True},
+                      lambda *_args: None)
+
+
+def test_standard_request_accepts_an_optional_hdr_flag():
+    request = valid_request()
+    request["video_metadata"]["hdr"] = True
+    assert validate_request(request) is request
+    request["video_metadata"]["hdr"] = 1
+    with pytest.raises(InvalidRequestError):
+        validate_request(request)
 
 
 def hybrid_request():
@@ -275,14 +306,17 @@ def test_calibration_worker_runs_table_model(monkeypatch):
     progress = []
 
     def fake_analyze_table(video_path, weight_path, device, metadata, callback):
-        callback("table_sampling", 11, 11)
+        callback("table_sampling", 12, 12)
         progress.append((video_path, weight_path, device, metadata))
-        return calibration(), {"schema_version": 2, "diagnostic": "geometric-consensus"}
+        return calibration(), {"schema_version": 4, "diagnostic": "d2-median"}
 
-    monkeypatch.setenv("TTCUT_TABLE_ANALYZE_WEIGHTS", "table.pt")
+    monkeypatch.delenv("TTCUT_TABLENET_D2_WEIGHTS", raising=False)
+    with pytest.raises(TableModelResourceError):
+        calibration_worker.calibrate(request)
+    monkeypatch.setenv("TTCUT_TABLENET_D2_WEIGHTS", "tablenet_d2.onnx")
     monkeypatch.setattr(calibration_worker, "analyze_table", fake_analyze_table)
     result = calibration_worker.calibrate(request)
-    assert progress == [(request["video_path"], "table.pt", "cpu", request["video_metadata"])]
+    assert progress == [(request["video_path"], "tablenet_d2.onnx", "cpu", request["video_metadata"])]
     assert result["calibration"]["video_width"] == 274
 
 

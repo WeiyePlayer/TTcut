@@ -1,9 +1,10 @@
-"""Balanced Viterbi temporal decoder and C3 default clip policy for MobileNetV4.
+"""Balanced Viterbi temporal decoder and C5 default clip policy for MobileNetV4.
 
 NumPy-only port of ``reference/v4_student/temporal_decoder.py``,
 ``reference/rally_detection/decoder.py`` and ``reference/v4_student/c3_policy.py``
-for strategy ``E5a_sm_moving_average0.50_vit_sc0.15_m1.15_cb0.70`` + ``C3``.
-Must not import Torch or Pillow.
+for strategy ``E5a_sm_moving_average0.50_vit_sc0.15_m1.15_cb0.70``. The shipping clip
+policy is ``c5_v1``: C3 v2 with the serve lead capped at 1.5 s before the first play
+(``max(rally_start, first_play_start - 1.5)``). Must not import Torch or Pillow.
 """
 from __future__ import annotations
 
@@ -19,20 +20,37 @@ from .errors import ModelResourceError
 CLASSES = ("serve", "play", "other")
 SERVE, PLAY, OTHER = 0, 1, 2
 
-POLICY_FILENAME = "rally_decoder_v4_balanced_viterbi_ep08_6fps.json"
-POLICY_SHA256 = "07818555c062683faa71f0caf2b6713168d269a00bb055454eedc9a86a66e9c1"
-CHECKPOINT_SHA256 = "ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9"
-MODEL_ID = "mobilenetv4_conv_medium_v2_ep08_ema"
+POLICY_FILENAME = "rally_decoder_v5_balanced_viterbi_dual1250_6fps.json"
+POLICY_SHA256 = "03d9d899b71720cc3d35735e1ad0a23aa75e8b2a1eb05122028920b12509321e"
+CHECKPOINT_SHA256 = "19fcdcb5df4e456359dca65b65a5b78a912f3d2406e9023a3d71ddb9ad169d6f"
+MODEL_ID = "mobilenetv4_conv_medium_dual_s1250_ema"
 DECODER_ID = "E5a_sm_moving_average0.50_vit_sc0.15_m1.15_cb0.70"
 ALGORITHM = "balanced_viterbi_v1"
-CLIP_POLICY_ID = "c3_v2"
+CLIP_POLICY_ID = "c5_v1"
 ANALYSIS_FPS = 6.0
+VIEWS = ("center_4x3", "full_frame")
+PREPROCESSING = {
+    "center_4x3": {
+        "sdr": "ffmpeg_setpts_fps6_near_center4x3_bicubic_340x255_imagenet_v1",
+        "hdr": "ffmpeg_setpts_fps6_near_hable_center4x3_bicubic_340x255_imagenet_v1",
+        "input_width": 340,
+        "input_height": 255,
+    },
+    "full_frame": {
+        "sdr": "ffmpeg_setpts_fps6_near_fullfit_bicubic_448x252_pad0_imagenet_v1",
+        "hdr": "ffmpeg_setpts_fps6_near_hable_fullfit_bicubic_448x252_pad0_imagenet_v1",
+        "input_width": 448,
+        "input_height": 252,
+    },
+}
 
 KEEP_SERVE_ONLY = False
 SPLIT_MERGE_MAX_GAP_SECONDS = 1.5
 MIN_PLAY_WITH_SERVE_SECONDS = 1.5
 MIN_PLAY_WITHOUT_SERVE_SECONDS = 2.0
-MAX_SERVE_LEAD_SECONDS = 2.5
+# Three independent 1.5 s parameters: only the serve lead changed from C3 (2.5 s).
+MAX_SERVE_LEAD_SECONDS = 1.5
+C3_MAX_SERVE_LEAD_SECONDS = 2.5
 FALLBACK_LEAD_SECONDS = 0.6
 POST_ROLL_SECONDS = 0.2
 MERGE_TOLERANCE_SECONDS = 1e-6
@@ -90,7 +108,8 @@ def validate_policy(policy: object) -> None:
         if not isinstance(policy, dict):
             raise ValueError("policy")
         if (
-            policy["schema_version"] != 2
+            policy["schema_version"] != 3
+            or policy["preprocessing"] != PREPROCESSING
             or list(policy["class_order"]) != list(CLASSES)
             or float(policy["analysis_fps"]) != ANALYSIS_FPS
             or policy["checkpoint_sha256"] != CHECKPOINT_SHA256
@@ -495,8 +514,12 @@ def merge_split_rallies(
     return merged
 
 
-def c3_clips(raw_rallies: list[dict], duration_sec: float) -> list[dict]:
-    """Apply C3 v2 split-rally merge, filtering, and default clip boundaries."""
+def c3_clips(
+    raw_rallies: list[dict],
+    duration_sec: float,
+    max_serve_lead_seconds: float = MAX_SERVE_LEAD_SECONDS,
+) -> list[dict]:
+    """Split-rally merge, filtering and default clip boundaries (C5 by default, C3 with 2.5 s)."""
     duration = float(duration_sec)
     in_bounds = [rally for rally in raw_rallies if float(rally["start_sec"]) < duration]
     clips: list[dict] = []
@@ -518,11 +541,11 @@ def c3_clips(raw_rallies: list[dict], duration_sec: float) -> list[dict]:
         if kind == "serve_only":
             if not KEEP_SERVE_ONLY:
                 continue
-            clip_start = max(start, end - MAX_SERVE_LEAD_SECONDS)
+            clip_start = max(start, end - max_serve_lead_seconds)
         elif kind == "serve_and_play":
             if not play or play_seconds + 1e-9 < MIN_PLAY_WITH_SERVE_SECONDS:
                 continue
-            clip_start = max(start, max(start, float(play[0]["start_sec"])) - MAX_SERVE_LEAD_SECONDS)
+            clip_start = max(start, max(start, float(play[0]["start_sec"])) - max_serve_lead_seconds)
         elif kind == "play_only":
             if play_seconds + 1e-9 < MIN_PLAY_WITHOUT_SERVE_SECONDS:
                 continue
@@ -540,8 +563,12 @@ def c3_clips(raw_rallies: list[dict], duration_sec: float) -> list[dict]:
     return clips
 
 
-def ttcut_rallies(recognized: dict, duration: float) -> tuple[list[dict], list[dict]]:
-    """Clip raw segments to ``duration`` and apply C3 v2 merge, filtering, and default bounds."""
+def ttcut_rallies(
+    recognized: dict,
+    duration: float,
+    max_serve_lead_seconds: float = MAX_SERVE_LEAD_SECONDS,
+) -> tuple[list[dict], list[dict]]:
+    """Clip raw segments to ``duration`` and apply the merge, filtering and C5 default bounds."""
     duration = float(duration)
 
     def clipped(values: list[dict], lower: float = 0.0, upper: float = duration) -> list[dict]:
@@ -575,11 +602,12 @@ def ttcut_rallies(recognized: dict, duration: float) -> tuple[list[dict], list[d
         if kind == "serve_only":
             if not KEEP_SERVE_ONLY:
                 continue
-            clip_start = max(start, end - MAX_SERVE_LEAD_SECONDS)
+            clip_start = max(start, end - max_serve_lead_seconds)
         elif kind == "serve_and_play":
             if not play_phases or play_duration + 1e-9 < MIN_PLAY_WITH_SERVE_SECONDS:
                 continue
-            clip_start = max(start, float(play_phases[0]["start_sec"]) - MAX_SERVE_LEAD_SECONDS)
+            # T is the first retained play phase; a later, longer play never moves the start.
+            clip_start = max(start, float(play_phases[0]["start_sec"]) - max_serve_lead_seconds)
         elif kind == "play_only":
             if play_duration + 1e-9 < MIN_PLAY_WITHOUT_SERVE_SECONDS:
                 continue

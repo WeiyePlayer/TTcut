@@ -20,9 +20,9 @@ def calibrate(request: dict) -> dict:
     task_id = request["task_id"]
     if request["calibration_choice"]["method"] != "automatic":
         raise InvalidRequestError("Calibration worker requires automatic calibration.")
-    table_weight_path = os.environ.get("TTCUT_TABLE_ANALYZE_WEIGHTS", "").strip()
+    table_weight_path = os.environ.get("TTCUT_TABLENET_D2_WEIGHTS", "").strip()
     if not table_weight_path:
-        raise TableModelResourceError("Bundled table analysis model path is not configured.")
+        raise TableModelResourceError("Bundled TableNet D2 model path is not configured.")
 
     def table_progress(stage: str, current: int, total: int) -> None:
         percent = min(100.0, current / total * 100) if total else 0.0

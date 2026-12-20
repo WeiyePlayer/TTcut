@@ -7,7 +7,7 @@ const sourceRoot = path.join(root, 'resources');
 const destination = path.join(root, '.runtime', 'resources');
 const manifest = JSON.parse(await readFile(path.join(sourceRoot, 'model-manifest.json'), 'utf8'));
 
-if (manifest.schema_version !== 3 || manifest.models?.length !== 3 || manifest.policies?.length !== 1) {
+if (manifest.schema_version !== 4 || manifest.models?.length !== 4 || manifest.policies?.length !== 1) {
   throw new Error('ONNX model manifest schema is invalid.');
 }
 await rm(destination, { recursive: true, force: true });
