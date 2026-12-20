@@ -23,7 +23,7 @@ def main():
     run(python, ROOT / "scripts/build_native_dependencies.py")
     compiled = ROOT / "Resources/Models/compiled"
     compiled.mkdir(parents=True, exist_ok=True)
-    for name in ["BlurBall", "Table"]:
+    for name in ["BlurBall", "TableNetD2", "MobileNetV4Dual4x3", "MobileNetV4DualFull"]:
         package = ROOT / "Resources/Models" / (name + ".mlpackage")
         # Rebuild BlurBall so an existing FP32 package cannot survive migration.
         args = ["--verify-only"] if package.exists() and name != "BlurBall" else []
@@ -33,6 +33,7 @@ def main():
         run("xcrun", "coremlcompiler", "compile", package, compiled)
     run(python, ROOT / "scripts/make_parity_fixtures.py")
     run(python, ROOT / "scripts/make_preprocessing_fixtures.py")
+    # make_tablenet_d2_parity_fixture.py needs a local match video; its output is committed.
     print("Ready: run npm run build:native:mac from the repository root.")
 
 if __name__ == "__main__": main()

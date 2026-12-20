@@ -54,6 +54,7 @@ final class MobileNetSamplingTests: XCTestCase {
   func testSampledVideoFramesMatchPythonWorker() throws {
     struct Case: Decodable {
       var path: String, rotation: Int, hdr: Bool, fps: Double
+      var view: String?
       var frames: [String]
     }
     struct Fixture: Decodable { var cases: [Case] }
@@ -62,25 +63,27 @@ final class MobileNetSamplingTests: XCTestCase {
     }
     let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: URL(fileURLWithPath: file)))
     for item in fixture.cases {
+      let full = item.view == "full_frame"
+      let (width, height): (Int32, Int32) = full ? (448, 252) : (340, 255)
       guard
         let reader = tt_reader_open_sampled(
-          item.path, Int32(item.rotation), item.hdr ? 1 : 0, item.fps, 6)
+          item.path, Int32(item.rotation), item.hdr ? 1 : 0, item.fps, 6, full ? 1 : 0)
       else { return XCTFail(String(cString: tt_last_error())) }
       defer { tt_reader_close(reader) }
       var actual: [String] = []
-      var output = [Float](repeating: 0, count: 3 * 255 * 340)
+      var output = [Float](repeating: 0, count: 3 * Int(width * height))
       var frame = TTFrame()
       while true {
         let status = tt_reader_next(reader, &frame)
         XCTAssertGreaterThanOrEqual(status, 0, String(cString: tt_last_error()))
         if status <= 0 { break }
-        XCTAssertEqual(frame.width, 340)
-        XCTAssertEqual(frame.height, 255)
+        XCTAssertEqual(frame.width, width)
+        XCTAssertEqual(frame.height, height)
         XCTAssertEqual(frame.time, Double(actual.count) / 6, accuracy: 1e-9)
         XCTAssertEqual(tt_prepare_mobilenet_v4(&frame, &output), 0)
         actual.append(digest(output))
       }
-      let name = URL(fileURLWithPath: item.path).lastPathComponent
+      let name = URL(fileURLWithPath: item.path).lastPathComponent + " " + (item.view ?? "center_4x3")
       XCTAssertEqual(actual.count, item.frames.count, "\(name) frame count")
       let mismatched = zip(actual, item.frames).enumerated().filter { $0.element.0 != $0.element.1 }.map(\.offset)
       XCTAssertTrue(mismatched.isEmpty, "\(name) differs at frames \(mismatched.prefix(10))")

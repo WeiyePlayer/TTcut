@@ -15,13 +15,17 @@ FAST_CHECKPOINT = '19fcdcb5df4e456359dca65b65a5b78a912f3d2406e9023a3d71ddb9ad169
 TABLE_CHECKPOINT = '0328853bb00bd37b37fee36ca95eeefcabd4f54b1b7351011e0cf784ed84d8df'
 FAST_POLICY = ROOT / 'resources/models/rally_decoder_v5_balanced_viterbi_dual1250_6fps.json'
 FAST_POLICY_SHA256 = '03d9d899b71720cc3d35735e1ad0a23aa75e8b2a1eb05122028920b12509321e'
-MODELS = {'BlurBall': None, 'TableNetD2': TABLE_CHECKPOINT, 'MobileNetV4Dual4x3': FAST_CHECKPOINT, 'MobileNetV4DualFull': FAST_CHECKPOINT}
-for name, checkpoint in MODELS.items():
- if checkpoint is None: continue
+# name -> (checkpoint, Core ML compute precision); D2 stays FP32 like the Windows ONNX reference.
+MODELS = {'BlurBall': None, 'TableNetD2': (TABLE_CHECKPOINT, 'Float32'),
+          'MobileNetV4Dual4x3': (FAST_CHECKPOINT, 'Float16'), 'MobileNetV4DualFull': (FAST_CHECKPOINT, 'Float16')}
+for name, expected in MODELS.items():
+ if expected is None: continue
+ checkpoint, precision = expected
  metadata = json.loads((NATIVE / 'Resources/Models/compiled' / f'{name}.mlmodelc/metadata.json').read_text())
- if (len(metadata) != 1 or 'Float16' not in metadata[0].get('computePrecision', '')
+ computed = metadata[0].get('computePrecision', '') if len(metadata) == 1 else ''
+ if (precision not in computed or (precision == 'Float32' and 'Float16' in computed)
    or metadata[0].get('userDefinedMetadata', {}).get('checkpoint_sha256') != checkpoint):
-  raise RuntimeError(f'{name} must be the FP16 conversion of its frozen checkpoint; see macos/ELECTRON.md')
+  raise RuntimeError(f'{name} must be the {precision} conversion of its frozen checkpoint; see macos/ELECTRON.md')
 if hashlib.sha256(FAST_POLICY.read_bytes()).hexdigest() != FAST_POLICY_SHA256:
  raise RuntimeError(f'Fast-mode decoder policy changed: {FAST_POLICY}')
 def run(*args): return subprocess.check_output(list(map(str,args)),text=True).strip()

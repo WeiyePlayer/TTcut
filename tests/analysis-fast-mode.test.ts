@@ -59,6 +59,10 @@ beforeEach(() => {
         const request = JSON.parse(line) as { task_id: string };
         state.requests.push(request);
         queueMicrotask(() => {
+          // The real worker reports the D2 view choice before loading the rally model.
+          for (const [stage, current, total] of [['view_selection', 0, 24], ['view_selection', 24, 24], ['load_model', 1, 1]] as const) {
+            stdout.emit('data', `${JSON.stringify({ type: 'progress', task_id: request.task_id, stage, current, total, percent: current / total * 100 })}\n`);
+          }
           stdout.emit('data', `${JSON.stringify({ type: 'result', task_id: request.task_id, data: state.result })}\n`);
           child.emit('close', 0, null);
         });

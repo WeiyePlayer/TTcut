@@ -35,7 +35,7 @@ struct TTReader {
     AVFrame *mapped = nullptr;
     AVFilterGraph *graph = nullptr;
     AVFilterContext *input = nullptr, *output = nullptr;
-    int stream = -1, rotation = 0, hdr = 0, sampleFps = 0;
+    int stream = -1, rotation = 0, hdr = 0, sampleFps = 0, fullFrame = 0;
     bool eof = false, flushed = false;
     int64_t lastPts = AV_NOPTS_VALUE, lastDuration = 0;
     int64_t index = 0;
@@ -81,10 +81,10 @@ TTReader *tt_reader_open(const char *path, int rotation, int hdr, double fps, in
     r->start = stream->start_time == AV_NOPTS_VALUE ? 0 : stream->start_time * av_q2d(stream->time_base);
     return r.release();
 }
-TTReader *tt_reader_open_sampled(const char *path, int rotation, int hdr, double fps, int sampleFps) {
+TTReader *tt_reader_open_sampled(const char *path, int rotation, int hdr, double fps, int sampleFps, int fullFrame) {
     if (sampleFps <= 0) { fail("invalid sampling rate"); return nullptr; }
     TTReader *r = tt_reader_open(path, rotation, hdr, fps, 0);
-    if (r) r->sampleFps = sampleFps;
+    if (r) { r->sampleFps = sampleFps; r->fullFrame = fullFrame ? 1 : 0; }
     return r;
 }
 static int createGraph(TTReader *r) {
@@ -113,15 +113,21 @@ static int createGraph(TTReader *r) {
         const std::string upright = r->rotation == 90 ? "transpose=clock," : r->rotation == 180 ? "hflip,vflip,"
             : r->rotation == 270 ? "transpose=cclock," : "";
         const int width = quarter ? r->frame->height : r->frame->width, height = quarter ? r->frame->width : r->frame->height;
-        const int unit = std::min(width / 4, height / 3);
-        if (unit <= 0) return fail("video dimensions are too small for 4:3 center crop");
-        const int cropW = 4 * unit, cropH = 3 * unit;
-        const int left = (width - cropW) / 2, top = (height - cropH) / 2;
+        std::string view;
+        if (r->fullFrame) {
+            // view_filter(FULL_FRAME) in mobilenet_sampling.py, verbatim.
+            view = "scale=448:252:force_original_aspect_ratio=decrease:flags=bicubic,"
+                   "pad=448:252:(ow-iw)/2:(oh-ih)/2:black,format=rgb24";
+        } else {
+            const int unit = std::min(width / 4, height / 3);
+            if (unit <= 0) return fail("video dimensions are too small for 4:3 center crop");
+            const int cropW = 4 * unit, cropH = 3 * unit;
+            const int left = (width - cropW) / 2, top = (height - cropH) / 2;
+            view = "crop=" + std::to_string(cropW) + ":" + std::to_string(cropH) + ":"
+                + std::to_string(left) + ":" + std::to_string(top) + ",scale=340:255:flags=bicubic,format=rgb24";
+        }
         chain = upright + "setpts=PTS-STARTPTS,fps=fps=" + std::to_string(r->sampleFps)
-            + ":start_time=0:round=near" + (r->hdr ? std::string(",") + tonemap : "")
-            + ",crop=" + std::to_string(cropW) + ":" + std::to_string(cropH) + ":"
-            + std::to_string(left) + ":" + std::to_string(top)
-            + ",scale=340:255:flags=bicubic,format=rgb24";
+            + ":start_time=0:round=near" + (r->hdr ? std::string(",") + tonemap : "") + "," + view;
     }
     AVFilterInOut *inputs = avfilter_inout_alloc(), *outputs = avfilter_inout_alloc();
     outputs->name = av_strdup("in"); outputs->filter_ctx = r->input; outputs->pad_idx = 0;
@@ -290,41 +296,26 @@ int tt_prepare_blurball(const TTFrame *f, int x, int y, int w, int h, int mw, in
     } catch (const std::exception &e) { return fail(e.what()); }
 }
 int tt_prepare_mobilenet_v4(const TTFrame *f, float *out) {
-    if (!f || !f->bytes || !out || f->width != 340 || f->height != 255) return fail("invalid fast-mode frame");
+    const bool crop = f && f->width == 340 && f->height == 255, full = f && f->width == 448 && f->height == 252;
+    if (!f || !f->bytes || !out || !(crop || full)) return fail("invalid fast-mode frame");
     try {
         cv::Mat rgb(f->height, f->width, CV_8UC3, const_cast<uint8_t *>(f->bytes), f->stride);
         normalize(rgb, out); return 0;
     } catch (const std::exception &e) { return fail(e.what()); }
 }
-int tt_prepare_table(const TTFrame *f, float *out) {
+int tt_prepare_tablenet_d2(const TTFrame *f, int tw, int th, double scale, double ox, double oy, float *out) {
+    if (!f || !f->bytes || !out || tw <= 0 || th <= 0 || !std::isfinite(scale) || scale <= 0) return fail("invalid table frame");
     try {
-        cv::Mat frame(f->height, f->width, CV_8UC3, const_cast<uint8_t *>(f->bytes), f->stride), rgb, resized;
-        cv::cvtColor(frame, rgb, cv::COLOR_BGR2RGB); cv::resize(rgb, resized, cv::Size(1600,896), 0,0,cv::INTER_LINEAR);
-        normalize(resized, out); return 0;
-    } catch (const std::exception &e) { return fail(e.what()); }
-}
-int tt_table_peak_candidates(const float *data, int w, int h, int iw, int ih, float threshold, TTDetection *out, int capacity) {
-    if (!data || !out || w <= 0 || h <= 0 || iw <= 0 || ih <= 0 || capacity <= 0 || !std::isfinite(threshold))
-        return fail("invalid table peak request");
-    try {
-        cv::Mat heat(h, w, CV_32F, const_cast<float *>(data)), pooled;
-        cv::dilate(heat, pooled, cv::getStructuringElement(cv::MORPH_RECT, cv::Size(9, 9)));
-        struct Peak { int index; float value; };
-        std::vector<Peak> peaks;
-        for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
-            const float value = heat.at<float>(y, x);
-            if (std::isfinite(value) && value >= threshold && value == pooled.at<float>(y, x))
-                peaks.push_back({y * w + x, value});
-        }
-        std::sort(peaks.begin(), peaks.end(), [](const Peak &a, const Peak &b) {
-            return a.value != b.value ? a.value > b.value : a.index < b.index;
-        });
-        const int count = std::min(capacity, static_cast<int>(peaks.size()));
-        for (int i = 0; i < count; ++i) {
-            const int x = peaks[i].index % w, y = peaks[i].index / w;
-            out[i] = {(x + 0.5) * iw / w - 0.5, (y + 0.5) * ih / h - 0.5, peaks[i].value};
-        }
-        return count;
+        // Mirrors tablenet_d2.preprocess: the thumbnail uses area averaging (Pillow BILINEAR thumbnail),
+        // then a centre-convention affine letterbox with constant 114 padding.
+        cv::Mat frame(f->height, f->width, CV_8UC3, const_cast<uint8_t *>(f->bytes), f->stride), rgb, thumb, boxed;
+        cv::cvtColor(frame, rgb, cv::COLOR_BGR2RGB);
+        if (tw != f->width || th != f->height) cv::resize(rgb, thumb, cv::Size(tw, th), 0, 0, cv::INTER_AREA);
+        else thumb = rgb;
+        const double shift = 0.5 * scale - 0.5;
+        cv::Mat matrix = (cv::Mat_<double>(2, 3) << scale, 0, ox + shift, 0, scale, oy + shift);
+        cv::warpAffine(thumb, boxed, matrix, cv::Size(512, 288), cv::INTER_LINEAR, cv::BORDER_CONSTANT, cv::Scalar(114, 114, 114));
+        normalize(boxed, out); return 0;
     } catch (const std::exception &e) { return fail(e.what()); }
 }
 int tt_decode_heatmap(const float *data, int w, int h, float threshold, int rx, int ry, int rw, int rh, TTDetection *out, int capacity) {

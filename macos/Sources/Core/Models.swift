@@ -208,30 +208,6 @@ public struct Rally: Codable, Equatable, Identifiable, Sendable {
   }
 }
 
-public struct TableKeypoint: Codable, Sendable {
-  public var index: Int
-  public var position: Point
-  public var activation: Double
-  public var valid: Bool
-  public init(index: Int, position: Point, activation: Double, valid: Bool) {
-    self.index = index
-    self.position = position
-    self.activation = activation
-    self.valid = valid
-  }
-}
-public struct TableSample: Codable, Sendable {
-  public var label: String
-  public var time: Double
-  public var frameIndex: Int
-  public var points: [TableKeypoint]
-  public init(label: String, time: Double, frameIndex: Int, points: [TableKeypoint]) {
-    self.label = label
-    self.time = time
-    self.frameIndex = frameIndex
-    self.points = points
-  }
-}
 public struct CutRange: Codable, Equatable, Sendable {
   public var start: Double
   public var end: Double
@@ -279,7 +255,10 @@ public struct WorkerEvent: Codable, Sendable {
   public var bounceTimes: [Double]?
   public var rallyTimebaseVersion: Int?
   public var observedPauses: [ObservedPause]?
-  public var tableSamples: [TableSample]?
+  /// Standard-mode TableNet D2 calibration record (samples + aggregation).
+  public var tableAnalysis: TableNetD2.NativeTableAnalysis?
+  /// Fast-mode whole-video view decision.
+  public var viewSelection: TableNetD2.ViewSelection?
   public var fastSegments: [SmallPhase]?
   public var fastRallies: [FastRally]?
   public var fastModel: FastModelInfo?
@@ -296,14 +275,16 @@ public struct FastModelInfo: Codable, Equatable, Sendable {
   public var precision: String
   public var batchSize: Int
   public var samplingFrameCount: Int
+  public var view: FastView
   public var inputWidth: Int
   public var inputHeight: Int
   public var osVersion: String
   public var preprocessing: String
   public init(
-    computeUnits: String, precision: String, batchSize: Int, samplingFrameCount: Int, inputWidth: Int,
-    inputHeight: Int, osVersion: String, preprocessing: String
+    computeUnits: String, precision: String, batchSize: Int, samplingFrameCount: Int, view: FastView,
+    inputWidth: Int, inputHeight: Int, osVersion: String, preprocessing: String
   ) {
+    self.view = view
     self.computeUnits = computeUnits
     self.precision = precision
     self.batchSize = batchSize

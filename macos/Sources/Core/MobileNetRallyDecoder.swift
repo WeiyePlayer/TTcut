@@ -73,28 +73,46 @@ public struct C3Clip: Equatable, Sendable {
   public var playDurationSec: Double
 }
 
-/// Swift port of worker/ttcut_worker/mobilenet_decoder.py (Balanced Viterbi + C3).
+/// Fast-mode rally-model input chosen once per video by TableNet D2.
+public enum FastView: String, Codable, CaseIterable, Sendable {
+  case center4x3 = "center_4x3"
+  case fullFrame = "full_frame"
+
+  public var inputWidth: Int { self == .center4x3 ? 340 : 448 }
+  public var inputHeight: Int { self == .center4x3 ? 255 : 252 }
+  /// Compiled Core ML model name (without `.mlmodelc`).
+  public var modelName: String { self == .center4x3 ? "MobileNetV4Dual4x3" : "MobileNetV4DualFull" }
+  public func preprocessing(hdr: Bool) -> String {
+    switch (self, hdr) {
+    case (.center4x3, false): return "ffmpeg_setpts_fps6_near_center4x3_bicubic_340x255_imagenet_v1"
+    case (.center4x3, true): return "ffmpeg_setpts_fps6_near_hable_center4x3_bicubic_340x255_imagenet_v1"
+    case (.fullFrame, false): return "ffmpeg_setpts_fps6_near_fullfit_bicubic_448x252_pad0_imagenet_v1"
+    case (.fullFrame, true): return "ffmpeg_setpts_fps6_near_hable_fullfit_bicubic_448x252_pad0_imagenet_v1"
+    }
+  }
+}
+
+/// Swift port of worker/ttcut_worker/mobilenet_decoder.py (Balanced Viterbi + C5).
 public struct MobileNetRallyDecoder: Sendable {
-  public static let policyFilename = "rally_decoder_v4_balanced_viterbi_ep08_6fps.json"
-  public static let policySHA256 = "07818555c062683faa71f0caf2b6713168d269a00bb055454eedc9a86a66e9c1"
-  public static let checkpointSHA256 = "ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9"
-  public static let modelID = "mobilenetv4_conv_medium_v2_ep08_ema"
+  public static let policyFilename = "rally_decoder_v5_balanced_viterbi_dual1250_6fps.json"
+  public static let policySHA256 = "03d9d899b71720cc3d35735e1ad0a23aa75e8b2a1eb05122028920b12509321e"
+  public static let checkpointSHA256 = "19fcdcb5df4e456359dca65b65a5b78a912f3d2406e9023a3d71ddb9ad169d6f"
+  public static let modelID = "mobilenetv4_conv_medium_dual_s1250_ema"
   public static let decoderID = "E5a_sm_moving_average0.50_vit_sc0.15_m1.15_cb0.70"
   public static let algorithm = "balanced_viterbi_v1"
-  public static let clipPolicyID = "c3_v2"
+  public static let clipPolicyID = "c5_v1"
   public static let analysisFPS = 6.0
-  public static let inputWidth = 340
-  public static let inputHeight = 255
   public static let keepServeOnly = false
   public static let splitMergeMaxGapSeconds = 1.5
   public static let minPlayWithServeSeconds = 1.5
   public static let minPlayWithoutServeSeconds = 2.0
-  public static let maxServeLeadSeconds = 2.5
+  /// C5: a serve-and-play clip starts at most 1.5 s before the first play.
+  public static let maxServeLeadSeconds = 1.5
+  /// The historical C3 lead, kept for parity fixtures of saved v5 results.
+  public static let c3MaxServeLeadSeconds = 2.5
   public static let fallbackLeadSeconds = 0.6
   public static let postRollSeconds = 0.2
   public static let mergeToleranceSeconds = 1e-6
-  public static let preprocessing = "ffmpeg_setpts_fps6_near_center4x3_bicubic_340x255_imagenet_v1"
-  public static let hdrPreprocessing = "ffmpeg_setpts_fps6_near_hable_center4x3_bicubic_340x255_imagenet_v1"
 
   static let classes = ["serve", "play", "other"]
   static let serveClass = 0
@@ -120,6 +138,12 @@ public struct MobileNetRallyDecoder: Sendable {
       var causal_smooth: Bool
       var post_lookback: String?
     }
+    struct ViewPreprocessing: Decodable {
+      var sdr: String
+      var hdr: String
+      var input_width: Int
+      var input_height: Int
+    }
     struct ClipPolicy: Decodable {
       var id: String
       var keep_serve_only: Bool
@@ -139,7 +163,7 @@ public struct MobileNetRallyDecoder: Sendable {
     var decoder_id: String
     var algorithm: String
     var clip_policy_id: String
-    var preprocessing: String
+    var preprocessing: [String: ViewPreprocessing]
     var decoder: DecoderConfig
     var clip_policy: ClipPolicy
   }
@@ -159,7 +183,13 @@ public struct MobileNetRallyDecoder: Sendable {
       throw TTError("MODEL_RESOURCE_ERROR", "Bundled rally policy SHA-256 mismatch.")
     }
     guard let policy = try? JSONDecoder().decode(Policy.self, from: data),
-      policy.schema_version == 2,
+      policy.schema_version == 3,
+      Set(policy.preprocessing.keys) == Set(FastView.allCases.map(\.rawValue)),
+      FastView.allCases.allSatisfy({ view in
+        let entry = policy.preprocessing[view.rawValue]!
+        return entry.sdr == view.preprocessing(hdr: false) && entry.hdr == view.preprocessing(hdr: true)
+          && entry.input_width == view.inputWidth && entry.input_height == view.inputHeight
+      }),
       policy.class_order == Self.classes,
       policy.analysis_fps == Self.analysisFPS,
       policy.checkpoint_sha256 == Self.checkpointSHA256,
@@ -596,8 +626,10 @@ public struct MobileNetRallyDecoder: Sendable {
     return merged
   }
 
-  /// C3 v2 split-rally merge, filtering, and default clip intervals.
-  public static func c3Clips(_ rawRallies: [RecognizedRally], duration: Double) -> [C3Clip] {
+  /// Split-rally merge, filtering, and default clip intervals; C5 by default, C3 with a 2.5 s lead.
+  public static func c3Clips(
+    _ rawRallies: [RecognizedRally], duration: Double, maxServeLead: Double = maxServeLeadSeconds
+  ) -> [C3Clip] {
     let inBounds = rawRallies.filter { $0.startSec < duration }
     var clips: [C3Clip] = []
     for rally in mergeSplitRallies(inBounds, maxGapSeconds: splitMergeMaxGapSeconds) {
@@ -615,10 +647,10 @@ public struct MobileNetRallyDecoder: Sendable {
       switch rally.kind {
       case "serve_only":
         guard keepServeOnly else { continue }
-        clipStart = max(start, end - maxServeLeadSeconds)
+        clipStart = max(start, end - maxServeLead)
       case "serve_and_play":
         guard playSeconds + 1e-9 >= minPlayWithServeSeconds, let firstPlay = playPhases.first else { continue }
-        clipStart = max(start, max(start, firstPlay.startSec) - maxServeLeadSeconds)
+        clipStart = max(start, max(start, firstPlay.startSec) - maxServeLead)
       case "play_only":
         guard playSeconds + 1e-9 >= minPlayWithoutServeSeconds else { continue }
         clipStart = max(0.0, start - fallbackLeadSeconds)
@@ -654,10 +686,12 @@ public struct MobileNetRallyDecoder: Sendable {
     return merged
   }
 
-  /// Clip raw segments to media duration and apply C3 v2 merge, filtering, and default clip bounds.
+  /// Clip raw segments to media duration and apply the split merge, filtering, and C5 default clip
+  /// bounds (`max(S, T - 1.5)` for serve-and-play).
   public static func ttcutRallies(
     _ recognized: RecognizedTimeline,
-    duration: Double
+    duration: Double,
+    maxServeLead: Double = maxServeLeadSeconds
   ) -> (segments: [SmallPhase], rallies: [FastRally]) {
     func clipped(_ values: [SmallPhase], lower: Double = 0.0, upper: Double = duration) -> [SmallPhase] {
       values.compactMap { phase in
@@ -689,10 +723,10 @@ public struct MobileNetRallyDecoder: Sendable {
       switch source.kind {
       case "serve_only":
         guard keepServeOnly else { continue }
-        clipStart = max(start, end - maxServeLeadSeconds)
+        clipStart = max(start, end - maxServeLead)
       case "serve_and_play":
         guard playSeconds + 1e-9 >= minPlayWithServeSeconds, let firstPlay = playPhases.first else { continue }
-        clipStart = max(start, firstPlay.startSec - maxServeLeadSeconds)
+        clipStart = max(start, firstPlay.startSec - maxServeLead)
       case "play_only":
         guard playSeconds + 1e-9 >= minPlayWithoutServeSeconds else { continue }
         clipStart = max(0.0, start - fallbackLeadSeconds)

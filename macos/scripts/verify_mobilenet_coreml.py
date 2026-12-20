@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Real-video gate: Core ML MobileNetV4 vs ONNX CPU FP32 through Balanced Viterbi + C3.
+"""Real-video gate: Core ML MobileNetV4 dual vs ONNX CPU FP32 through Balanced Viterbi + C5.
 
 Both engines score identical Python-worker inputs (which TTNative reproduces byte
 for byte), and the shared Balanced Viterbi + C3 decoder turns scores into rallies
-and export intervals. Run on macOS with numpy, onnxruntime, and coremltools:
+and export intervals. ``--view`` picks the centre 4:3 or full-frame model pair. Run on macOS
+with numpy, onnxruntime, and coremltools:
 
-  TTCUT_FFMPEG=.runtime/macos/bin/ffmpeg python macos/scripts/verify_mobilenet_coreml.py \
-      --package macos/Resources/Models/MobileNetV4_ep08_fp16.mlpackage --report out.json VIDEO...
+  TTCUT_FFMPEG=.runtime/macos/bin/ffmpeg python macos/scripts/verify_mobilenet_coreml.py --view full_frame \
+      --package macos/Resources/Models/MobileNetV4DualFull.mlpackage --report out.json VIDEO...
 """
 from __future__ import annotations
 
@@ -29,8 +30,10 @@ from ttcut_worker.mobilenet_decoder import (  # noqa: E402
     recognize,
     ttcut_rallies,
 )
-from ttcut_worker.mobilenet_onnx import INPUT_HEIGHT, INPUT_WIDTH, softmax  # noqa: E402
-from ttcut_worker.mobilenet_sampling import sampled_frames  # noqa: E402
+from ttcut_worker.mobilenet_onnx import softmax  # noqa: E402
+from ttcut_worker.mobilenet_sampling import INPUT_SIZES, sampled_frames  # noqa: E402
+
+ONNX = {"center_4x3": "mobilenetv4_dual1250_4x3_fp32.onnx", "full_frame": "mobilenetv4_dual1250_full_fp32.onnx"}
 
 BATCH = 16
 
@@ -42,6 +45,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--package", type=Path, action="append", required=True)
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--view", choices=sorted(ONNX), default="center_4x3")
     parser.add_argument("videos", nargs="+", type=Path)
     args = parser.parse_args()
 
@@ -50,7 +54,7 @@ def main() -> int:
     options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     options.enable_mem_pattern = False
     onnx_session = ort.InferenceSession(
-        str(ROOT / "resources/models/mobilenetv4_v2_ep08_fp32.onnx"),
+        str(ROOT / "resources/models" / ONNX[args.view]),
         options,
         providers=["CPUExecutionProvider"],
     )
@@ -60,7 +64,7 @@ def main() -> int:
         units = ct.ComputeUnit.CPU_ONLY if precision == "float32" else ct.ComputeUnit.CPU_AND_NE
         packages[package.stem] = ct.models.MLModel(str(package), compute_units=units)
 
-    report = {"packages": [str(p) for p in args.package], "videos": []}
+    report = {"view": args.view, "packages": [str(p) for p in args.package], "videos": []}
     for video in args.videos:
         info = probe(video)
         scores: dict[str, list[np.ndarray]] = {"onnx": [], **{name: [] for name in packages}}
@@ -77,7 +81,7 @@ def main() -> int:
                 seconds[name] += time.perf_counter() - started
 
         batch: list[np.ndarray] = []
-        for frame in sampled_frames(video, info["width"], info["height"], info["hdr"]):
+        for frame in sampled_frames(video, info["width"], info["height"], info["hdr"], args.view):
             batch.append(frame)
             if len(batch) == BATCH:
                 flush(batch)
@@ -105,8 +109,8 @@ def main() -> int:
         entry = {
             "video": video.name,
             "frames": len(results["onnx"]["probabilities"]),
-            "input_width": INPUT_WIDTH,
-            "input_height": INPUT_HEIGHT,
+            "input_width": INPUT_SIZES[args.view][0],
+            "input_height": INPUT_SIZES[args.view][1],
             "hdr": info["hdr"],
             "rotation": info["rotation"],
             "onnx_clip_count": len(results["onnx"]["clips"]),

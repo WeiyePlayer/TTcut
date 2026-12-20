@@ -1426,7 +1426,7 @@ const workerBase = z.object({
 export const workerEventSchema = z.discriminatedUnion('type', [
   workerBase.extend({
     type: z.literal('progress'),
-    stage: z.enum(['probe', 'table_sampling', 'table_model', 'table_inference', 'load_model', 'provider_fallback', 'analysis', 'candidate_analysis', 'interval_union', 'refinement_analysis', 'postprocess']),
+    stage: z.enum(['probe', 'table_sampling', 'table_model', 'table_inference', 'view_selection', 'load_model', 'provider_fallback', 'analysis', 'candidate_analysis', 'interval_union', 'refinement_analysis', 'postprocess']),
     current: z.number().int().nonnegative(),
     total: z.number().int().nonnegative(),
     percent: finiteNumber.min(0).max(100),

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Record the Python worker's MobileNetV4 fast-mode model inputs for macOS parity checks.
 
-Writes per-frame SHA-256 digests of the float32 CHW (3, 255, 340) tensors produced by
-worker/ttcut_worker/mobilenet_sampling.py. ``--synthetic`` writes the small
+Writes per-frame SHA-256 digests of the float32 CHW tensors produced by
+worker/ttcut_worker/mobilenet_sampling.py for both fast-mode views (centre 4:3 340x255 and
+aspect-fit full frame 448x252). ``--synthetic`` writes the small
 committed fixture; video digests stay local because the videos are not in Git:
 
   TTCUT_FFMPEG=.runtime/macos/bin/ffmpeg python macos/scripts/make_mobilenet_sampling_fixtures.py \
@@ -71,6 +72,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--synthetic", action="store_true")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--views", nargs="+", default=list(mobilenet_sampling.INPUT_SIZES))
     parser.add_argument("videos", nargs="*", type=Path)
     args = parser.parse_args()
     if args.synthetic:
@@ -87,10 +89,11 @@ def main() -> int:
         cases = []
         for video in args.videos:
             info = probe(video)
-            frames = [digest(frame) for frame in mobilenet_sampling.sampled_frames(
-                video, info["width"], info["height"], info["hdr"])]
-            cases.append({"path": str(video.resolve()), **info, "frames": frames})
-            print(f"{video.name}: {len(frames)} frames, rotation {info['rotation']}, hdr {info['hdr']}")
+            for view in args.views:
+                frames = [digest(frame) for frame in mobilenet_sampling.sampled_frames(
+                    video, info["width"], info["height"], info["hdr"], view)]
+                cases.append({"path": str(video.resolve()), "view": view, **info, "frames": frames})
+                print(f"{video.name} {view}: {len(frames)} frames, rotation {info['rotation']}, hdr {info['hdr']}")
         args.output.write_text(json.dumps({"cases": cases}) + "\n", encoding="utf-8")
     return 0
 
