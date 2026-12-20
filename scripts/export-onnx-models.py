@@ -206,6 +206,9 @@ def verified_policy(path: Path) -> dict:
 
 
 def main() -> int:
+    # torch.onnx prints Unicode status icons even to redirected Windows GBK logs.
+    if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description="Export TTcut production models to verified ONNX files.")
     parser.add_argument("--models", type=Path, default=ROOT / "resources" / "models")
     parser.add_argument("--manifest", type=Path, default=ROOT / "resources" / "model-manifest.json")

@@ -17,7 +17,14 @@ vi.mock('electron', () => ({ dialog: {}, app: { getPath: (name: string) => (name
 vi.mock('../src/main/logger', () => ({ logLine: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../src/main/history', () => ({ getHistoryStore: () => ({ open: async (id: string) => state.records.get(id), markVisible: state.markVisible }) }));
 vi.mock('../src/main/media-protocol', () => ({ registerMediaPath: (value: string) => `media:${value}` }));
-vi.mock('../src/main/probe', () => ({ probeVideo: vi.fn() }));
+vi.mock('../src/main/probe', () => ({
+  // Windows re-probes legacy histories without media_fidelity before rendering.
+  probeVideo: async (file: string) => {
+    const record = [...state.records.values()].find(({ source }) => source.path === file);
+    if (!record) throw new Error(`Unexpected probe: ${file}`);
+    return record.analysis.video;
+  },
+}));
 vi.mock('../src/main/components', () => ({ resolveUsableMediaComponents: vi.fn().mockResolvedValue({ ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', mediaEncoder: 'libx264' }) }));
 vi.mock('../src/main/export', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/main/export')>(),

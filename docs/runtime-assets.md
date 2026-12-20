@@ -45,8 +45,8 @@ node scripts/stage-windows-resources.mjs
 `resources/model-manifest.json`（schema 4）记录 opset、转换工具版本、ONNX 文件名、
 大小、SHA-256、源 `.pt` 哈希及输入输出契约，两份回合模型另记 `view`。源 `.pt` 只用于转换和
 回归，不进入暂存目录或安装包。转换脚本执行 ONNX checker 与 CPU 数值回归。
-当前清单中 D2 与两份回合模型的摘要来自 macOS arm64 导出；正式发布前须在 Windows
-构建机用清单记录的导出环境重新导出并提交清单。
+当前清单中 D2 与两份回合模型的摘要来自 Windows AMD64 导出，使用清单中的工具版本和
+`onnxscript==0.7.2`、`onnx-ir==1.2.0`。交接包中的 macOS 导出文件仅用于基线对照。
 
 BlurBall 图使用动态批次与宽高，输出 scale-0 logits。CPU 批次为 4；
 DirectML 批次固定为 16，尾批补零并裁剪输出。
