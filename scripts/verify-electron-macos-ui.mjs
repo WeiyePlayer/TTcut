@@ -36,15 +36,17 @@ try {
       await page.getByRole('button',{name:'完成标定',exact:true}).click();
     }
     for(const row of await page.locator('.batch-row').all()) await row.locator('.batch-mode-options button').nth(2).click();
-    await expect(page.locator('.batch-start')).toBeEnabled();
+    await expect(page.locator('.batch-start.primary')).toBeEnabled();
   });
   await check('batch cancellation, remaining queue and retry',async()=>{
-    await page.locator('.batch-start').click();
+    await page.locator('.batch-start.primary').click();
     const active=page.locator('.batch-row.processing');await expect(active).toHaveCount(1,{timeout:30000});
     await active.locator('.batch-cover').click();
     await expect(page.locator('.batch-row.cancelled')).toHaveCount(1,{timeout:30000});
-    await expect(page.locator('.batch-start')).toBeEnabled({timeout:180000});
-    await page.locator('.batch-start').click();
+    await expect(page.locator('.batch-start.primary')).toBeEnabled({timeout:180000});
+    const prompt = page.getByRole('button',{name:'拒绝',exact:true});
+    if (await prompt.isVisible()) await prompt.click();
+    await page.locator('.batch-start.primary').click();
     await page.evaluate(()=>{window.__retainedBatch=true;return window.ttcut.close();});
     await page.waitForFunction(async()=>!(await window.ttcut.bootstrap()).windowState.visible);
     await expect(page.locator('.batch-row.done')).toHaveCount(2,{timeout:180000});

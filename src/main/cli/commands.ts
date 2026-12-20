@@ -60,7 +60,8 @@ export function createCliCommandHandlers(deps: CliCommandDependencies): CliHandl
       const desktop = (feature: Feature) => ({ ...feature, scope: 'desktop' as const });
       const features: Record<string, Feature & { scope: 'cli' | 'desktop' }> = {
         settings_resolve: cli({ status: 'available' }),
-        // Computer videos: analyze, then export separately or merged next to the sources.
+        // Computer videos: analyze (fast by default; standard when bounces or calibration are asked for),
+        // then export separately or merged next to the sources.
         jobs: cli(analysis.status !== 'available' ? analysis : media.status !== 'available' ? media : { status: 'available' }),
         // Finished analyses: list rallies, then render an export plan built from them.
         rallies: cli({ status: 'available' }),

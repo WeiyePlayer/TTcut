@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Generate Balanced Viterbi + C3 parity fixtures from the frozen handoff reference.
+"""Generate Balanced Viterbi + C3/C5 parity fixtures from the frozen handoff reference.
 
 Expected values come from the frozen reference implementation
 (``v4_student.temporal_decoder`` + ``rally_detection.decoder`` + ``c3_policy``),
 never from TTcut's ports. Writes a compact committed fixture containing real
 slices from all five validation venues (covering serve_and_play, serve_only, and
-play_only) plus deterministic C3 edge cases.
+play_only) plus deterministic edge cases. C3 (2.5 s serve lead) is kept as the historical
+comparison; C5 (1.5 s, the shipping ``c5_v1`` policy) is computed independently here.
 
   python macos/scripts/make_mobilenet_parity_fixtures.py \
       --reference /path/to/TTcut-ep08-C3/reference \
@@ -21,7 +22,7 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-POLICY = ROOT / "resources/models/rally_decoder_v4_balanced_viterbi_ep08_6fps.json"
+POLICY = ROOT / "resources/models/rally_decoder_v5_balanced_viterbi_dual1250_6fps.json"
 OUTPUT = ROOT / "macos/Tests/Core/Fixtures/mobilenet-v4-parity.json"
 FPS = 6.0
 
@@ -48,7 +49,9 @@ def merge_split_rallies(raw_rallies: list[dict], max_gap_sec: float = 1.5) -> li
     return merged
 
 
-def reference_c3_clips(raw_rallies: list[dict], duration_sec: float) -> tuple[list[dict], list[list[float]]]:
+def reference_clips(
+    raw_rallies: list[dict], duration_sec: float, max_serve_lead: float,
+) -> tuple[list[dict], list[list[float]]]:
     duration = float(duration_sec)
     in_bounds = [r for r in raw_rallies if float(r["start_sec"]) < duration]
     clips: list[dict] = []
@@ -71,7 +74,7 @@ def reference_c3_clips(raw_rallies: list[dict], duration_sec: float) -> tuple[li
         if kind == "serve_and_play":
             if not play_phases or play_dur + 1e-9 < 1.5:
                 continue
-            clip_start = max(start, max(start, float(play_phases[0]["start_sec"])) - 2.5)
+            clip_start = max(start, max(start, float(play_phases[0]["start_sec"])) - max_serve_lead)
         elif kind == "play_only":
             if play_dur + 1e-9 < 2.0:
                 continue
@@ -196,7 +199,8 @@ def main() -> int:
         labels, _ = decode_viterbi(probs64, FPS, cfg)
         segs = segments(labels, FPS, probs64)
         raw = assemble_rallies(segs, len(labels) / FPS)
-        clips, exports = reference_c3_clips(raw, duration)
+        clips, exports = reference_clips(raw, duration, 2.5)
+        c5_clips, c5_exports = reference_clips(raw, duration, 1.5)
         cases.append({
             "name": name,
             "fps": FPS,
@@ -207,6 +211,8 @@ def main() -> int:
             "raw_rallies": raw,
             "c3_clips": clips,
             "export_intervals": exports,
+            "c5_clips": c5_clips,
+            "c5_export_intervals": c5_exports,
         })
     OUTPUT.write_text(json.dumps({"policy": POLICY.name, "cases": cases}, separators=(",", ":")) + "\n", encoding="utf-8")
     kinds = {}

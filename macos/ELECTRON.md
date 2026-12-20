@@ -2,7 +2,7 @@
 
 The Mac application uses the existing Electron UI. Native analysis and media helpers are built with Swift Package Manager; there is no second SwiftUI application or Sparkle runtime.
 
-BlurBall defaults to FP16 with CPU/Neural Engine, four asynchronous predictions and four prefetched windows, including both full and two-stage analysis. Postprocessing consumes predictions in frame order. Table remains FP32 CPU. Existing FP32 Core ML history stays readable. See [acceptance and measured limits](../docs/performance/macos-fp16-adoption-2026-09-05.md).
+BlurBall defaults to FP16 with CPU/Neural Engine, four asynchronous predictions and four prefetched windows, including both full and two-stage analysis. Postprocessing consumes predictions in frame order. TableNet D2 is FP32 CPU. Existing FP32 Core ML history stays readable. See [acceptance and measured limits](../docs/performance/macos-fp16-adoption-2026-09-05.md).
 
 When upgrading existing local FP32 assets, regenerate and compile BlurBall before staging:
 
@@ -11,14 +11,16 @@ macos/.venv/bin/python macos/scripts/convert_models.py BlurBall
 xcrun coremlcompiler compile macos/Resources/Models/BlurBall.mlpackage macos/Resources/Models/compiled
 ```
 
-Fast processing mode uses MobileNetV4 (MobileNetV4-Conv-Medium V2 ep08 EMA), an FP16 CPU/Neural Engine conversion of `resources/models/mobilenetv4_v2_ep08_best_f1.pt` (verified 0 label mismatches and 0.0 s boundary diff across all 5 validation venues / 31,802 frames / 333 C3 clips), plus the Balanced Viterbi + C3 decoder policy JSON:
+Fast processing mode first runs TableNet D2 (`TableNetD2.mlmodelc`, FP32 CPU) on twelve samples to choose, once per video, the centre 4:3 view or the aspect-fit full frame ([design](../docs/fast-mode-v3-c5.md)). It then scores 6 Hz frames with the matching FP16 CPU/Neural Engine conversion of the dual-view MobileNetV4-Conv-Medium Step 1250 EMA checkpoint (`resources/models/mobilenetv4_dual1250_selected.pt`): `MobileNetV4Dual4x3.mlmodelc` (340x255) or `MobileNetV4DualFull.mlmodelc` (448x252). Balanced Viterbi + C5 uses the decoder policy JSON staged under `Policies/`. Standard-mode automatic calibration uses the same D2 model and takes the median of mutually consistent frames.
 
 ```sh
-macos/.venv/bin/python macos/scripts/convert_models.py MobileNetV4
-xcrun coremlcompiler compile macos/Resources/Models/MobileNetV4.mlpackage macos/Resources/Models/compiled
+for name in TableNetD2 MobileNetV4Dual4x3 MobileNetV4DualFull; do
+  macos/.venv/bin/python macos/scripts/convert_models.py $name
+  xcrun coremlcompiler compile macos/Resources/Models/$name.mlpackage macos/Resources/Models/compiled
+done
 ```
 
-Staging rejects a compiled BlurBall or MobileNetV4 model without FP16 computation, or a MobileNetV4 model bound to another checkpoint. Conversion uses a separate FP16 tensor tolerance (`atol=0.005`, `rtol=0.01` for BlurBall; probability max-abs `0.02` for MobileNetV4); it is a numerical screening check, not a guarantee of unchanged rally boundaries. Table retains its FP32 tolerance.
+Staging rejects a compiled BlurBall or rally model without FP16 computation, a TableNet D2 model that is not FP32, or a model bound to another checkpoint. Conversion uses separate tolerances (`atol=0.005`, `rtol=0.01` for BlurBall; probability max-abs `0.02` for the rally models; `1e-3` absolute plus relative for D2 outputs); it is a numerical screening check, not a guarantee of unchanged rally boundaries. `macos/scripts/verify_mobilenet_coreml.py --view center_4x3|full_frame` compares Core ML with ONNX CPU FP32 on real videos through the decoder. `macos/scripts/make_tablenet_d2_parity_fixture.py` freezes D2 raw outputs that the Swift decoder must reproduce within 1e-3 px. The native sampled reader reproduces the Python FFmpeg chain for both views byte for byte (`MobileNetSamplingTests`).
 
 ```sh
 npm run build:native:mac
@@ -27,7 +29,7 @@ npm run package:mac
 npm run make:mac
 ```
 
-Run on an Apple Silicon Mac with Xcode command-line tools, the repository's existing Node dependencies, `macos/Vendor/native`, and the compiled BlurBall/Table models. `macos/scripts/bootstrap.py`, native dependency/model preparation scripts and their lock files remain the reproducible asset preparation route; Python is a development dependency only. `stage-macos-runtime.py` builds both helpers, stages only their media libraries/models, rewrites install names, checks arm64, signs helpers and writes an integrity manifest. Runtime binaries are separate from ASAR and Electron's own media libraries.
+Run on an Apple Silicon Mac with Xcode command-line tools, the repository's existing Node dependencies, `macos/Vendor/native`, and the compiled BlurBall, TableNetD2 and dual rally models. `macos/scripts/bootstrap.py`, native dependency/model preparation scripts and their lock files remain the reproducible asset preparation route; Python is a development dependency only. `stage-macos-runtime.py` builds both helpers, stages only their media libraries/models, rewrites install names, checks arm64, signs helpers and writes an integrity manifest. Runtime binaries are separate from ASAR and Electron's own media libraries.
 
 Forge packages the application. `make-macos.mjs` signs the assembled Electron app and invokes the existing electron-builder v26 with a separate Mac configuration and publishing disabled. Output is `out/TTcut-darwin-arm64/TTcut.app`, `TTcut-${version}-arm64-Setup.dmg`, and `TTcut-${version}-arm64-Setup.zip` under `out/make/macos/arm64/`. The release manifest excludes updater metadata because macOS in-app updates are disabled. `--skip-native` reuses a staged runtime; use only when native source/assets have not changed. `--app-only` omits DMG/ZIP generation.
 

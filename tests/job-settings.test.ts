@@ -20,13 +20,34 @@ describe('job settings resolution', () => {
       defaults,
     );
     expect(resolved.effective_settings).toMatchObject({
-      pre_roll_seconds: 5, post_roll_seconds: 4, scoreboard_style: 'classic-green', analysis_mode: 'standard', calibration_method: 'automatic',
+      pre_roll_seconds: 5, post_roll_seconds: 4, scoreboard_style: 'classic-green', analysis_mode: 'fast', calibration_method: 'none',
     });
     expect(resolved.sources).toMatchObject({
-      pre_roll_seconds: 'settings', post_roll_seconds: 'request', scoreboard_style: 'request', analysis_mode: 'default', calibration_method: 'default',
+      pre_roll_seconds: 'settings', post_roll_seconds: 'request', scoreboard_style: 'request', analysis_mode: 'default', calibration_method: 'derived',
     });
     expect(resolved.overrides).toEqual([]);
     expect(resolved.persisted).toBe(false);
+  });
+
+  it('runs fast by default and never inherits the desktop analysis mode', () => {
+    for (const configured of [{}, { analysis_mode: 'standard' as const }, { analysis_mode: 'fast' as const }]) {
+      const resolved = resolveJobSettings(configured, {}, defaults);
+      expect(resolved.effective_settings.analysis_mode).toBe('fast');
+      expect(resolved.sources.analysis_mode).toBe('default');
+      expect(resolved.overrides).toEqual([]);
+    }
+    const tier = resolveJobSettings({ analysis_mode: 'standard' }, { highlight: { kind: 'duration_tier', tier: 'rally' } }, defaults);
+    expect(tier.effective_settings.analysis_mode).toBe('fast');
+    const standard = resolveJobSettings({}, { analysis_mode: 'standard' }, defaults);
+    expect(standard.effective_settings).toMatchObject({ analysis_mode: 'standard', calibration_method: 'automatic' });
+    expect(standard.sources.analysis_mode).toBe('request');
+  });
+
+  it('derives standard analysis when calibration is asked for', () => {
+    const resolved = resolveJobSettings({}, { calibration_method: 'manual' }, defaults);
+    expect(resolved.effective_settings).toMatchObject({ analysis_mode: 'standard', calibration_method: 'manual' });
+    expect(resolved.sources.analysis_mode).toBe('derived');
+    expect(resolved.overrides).toEqual([{ key: 'analysis_mode', from: 'fast', to: 'standard', reason: 'calibration_requested' }]);
   });
 
   it('reports the page highlight defaults when no condition is given', () => {
@@ -35,7 +56,7 @@ describe('job settings resolution', () => {
     expect(resolved.sources.highlight).toBe('default');
   });
 
-  it('switches a saved fast mode to standard for this job when bounces are asked for, without touching the settings', () => {
+  it('switches the default fast mode to standard for this job when bounces are asked for, without touching the settings', () => {
     const configured: Partial<AppSettings> = { analysis_mode: 'fast' };
     const resolved = resolveJobSettings(configured, { highlight: { kind: 'bounces', op: 'gt', value: 8 } }, defaults);
     expect(resolved.effective_settings.analysis_mode).toBe('standard');

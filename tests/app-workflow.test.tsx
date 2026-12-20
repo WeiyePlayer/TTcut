@@ -1359,6 +1359,43 @@ describe('App workflow notices and multi-task entry', () => {
     expect(screen.getByRole('button', { name: 'Loop playback' })).toBeVisible();
   });
 
+  it('resets custom edits with the before and after rally settings changed meanwhile', async () => {
+    bootstrap.settings.language = 'en';
+    const selected = { path: 'C:\\video\\first.mp4', name: 'first.mp4', size: 100, mediaUrl: 'ttcut-media://first' };
+    selectVideos.mockResolvedValue([selected]);
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'From computer' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Start analysis' }));
+    act(() => taskListener?.({
+      type: 'analysis-result', taskId: 'analysis-task-1', analysisId: '11111111-1111-4111-8111-111111111111', calibration,
+      data: { schema_version: 1, video: { ...metadata(selected.path), duration_seconds: 30 }, calibration, rallies: [
+        { id: 'rally_001', index: 1, bounce_count: 5, start_time_seconds: 10, end_time_seconds: 12 },
+      ] },
+    }));
+    fireEvent.click(await screen.findByRole('button', { name: /Custom/ }));
+    const edge = (name: string) => Number(screen.getByRole('slider', { name }).getAttribute('aria-valuenow'));
+    // Medium before (2.5 s), short after (1 s) plus the 1 s bounce tail.
+    expect(edge('Resize clip start 1')).toBe(7.5);
+    expect(edge('Resize clip end 1')).toBe(14);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Before rally' })).getByRole('radio', { name: 'Long' }));
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: 'After rally' })).getByRole('radio', { name: 'Long' }));
+    await waitFor(() => expect(window.ttcut.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      pre_roll_seconds: 5, post_roll_seconds: 4,
+    })));
+    fireEvent.click(screen.getByRole('button', { name: 'Auto Cut' }));
+    // The open draft keeps its clips until the user resets it.
+    expect(edge('Resize clip start 1')).toBe(7.5);
+    expect(edge('Resize clip end 1')).toBe(14);
+
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset edits' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Reset edits' }));
+    expect(edge('Resize clip start 1')).toBe(5);
+    expect(edge('Resize clip end 1')).toBe(17);
+  });
+
   it('keeps the export support prompt visible across pages until it is rejected', async () => {
     render(<App />);
     await screen.findByRole('heading', { name: '选择比赛视频' });

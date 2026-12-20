@@ -166,13 +166,21 @@ MOBILENET_V4_BATCHES = (32, 16, 8, 4, 2, 1)
 MOBILENET_V4_CPU_BATCH = 16
 
 
-def select_mobilenet_v4_configuration(model: str | Path, *, retain_session: bool = False) -> dict:
-    """Probe fast-mode MobileNetV4 at its fixed 340x255 spatial input.
+def select_mobilenet_v4_configuration(
+    model: str | Path,
+    *,
+    retain_session: bool = False,
+    input_height: int = 255,
+    input_width: int = 340,
+) -> dict:
+    """Probe fast-mode MobileNetV4 at one view's fixed spatial input (340x255 or 448x252).
 
-    The cache file is keyed by ``model_sha256``, isolating V4 probe results from
-    BlurBall and legacy MobileNetV3-Small entries.
+    The cache file is keyed by ``model_sha256``, isolating each view's ONNX from the other,
+    from BlurBall and from legacy MobileNetV3-Small entries.
     """
-    from .mobilenet_onnx import INPUT_HEIGHT, INPUT_WIDTH, LoadedMobileNetV4
+    from .mobilenet_onnx import LoadedMobileNetV4
+
+    INPUT_HEIGHT, INPUT_WIDTH = input_height, input_width  # noqa: N806
 
     model = Path(model)
     path = cache_path(model)
@@ -198,6 +206,8 @@ def select_mobilenet_v4_configuration(model: str | Path, *, retain_session: bool
                 "directml",
                 model,
                 batch_size=batch,
+                input_height=INPUT_HEIGHT,
+                input_width=INPUT_WIDTH,
             )
             sample = np.linspace(-2.0, 2.5, 3 * INPUT_HEIGHT * INPUT_WIDTH, dtype=np.float32).reshape(
                 1, 3, INPUT_HEIGHT, INPUT_WIDTH

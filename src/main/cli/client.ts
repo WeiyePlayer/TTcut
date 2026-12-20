@@ -22,7 +22,7 @@ export type ParsedCli =
   | { kind: 'watch'; jobId: string; target?: 'import'; intervalSeconds: number; maxWaitSeconds: number | null; jsonl: boolean; json: boolean; launch: boolean; timeoutSeconds: number }
   | { kind: 'error'; json: boolean; message: string };
 
-const SETTINGS_HELP = `      --analysis-mode standard|fast
+const SETTINGS_HELP = `      --analysis-mode standard|fast   (default fast; bounces or --calibration switch to standard)
       --calibration automatic|manual
       --pre-roll 1.5|2.5|5          --post-roll 0.5|1|2|4
       --normalize-vfr | --no-normalize-vfr

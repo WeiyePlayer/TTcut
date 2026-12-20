@@ -106,13 +106,12 @@ def validate_request(value: object) -> dict:
         ):
             raise ValueError("video_path")
         metadata = value["video_metadata"]
-        if not isinstance(metadata, dict) or set(metadata) != {
-            "duration_seconds",
-            "fps",
-            "frame_count",
-            "variable_frame_rate",
-        }:
+        standard_metadata = {"duration_seconds", "fps", "frame_count", "variable_frame_rate"}
+        # ``hdr`` is optional: it selects the Hable tone map for TableNet D2 calibration samples.
+        if not isinstance(metadata, dict) or set(metadata) not in (standard_metadata, standard_metadata | {"hdr"}):
             raise ValueError("video_metadata")
+        if "hdr" in metadata and not isinstance(metadata["hdr"], bool):
+            raise ValueError("hdr")
         if (
             not isinstance(metadata["duration_seconds"], (int, float))
             or isinstance(metadata["duration_seconds"], bool)

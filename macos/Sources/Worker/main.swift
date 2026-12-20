@@ -46,7 +46,8 @@ final class Decoder {
     guard tt_reader_seek(handle, time) == 0 else { throw nativeError() }
     for _ in 0..<max(1, Int(ceil(video.fps * 10))) {
       guard var frame = try next() else { throw TTError("AUTO_CALIBRATION_SEEK_EOF") }
-      if frame.time + 0.5 / video.fps < time { continue }
+      // Like `ffmpeg -ss` input seeking in tablenet_d2._ffmpeg_frame: the first frame at or after the target.
+      if frame.time < time - 1e-6 { continue }
       guard abs(frame.time - time) <= max(2 / video.fps, 0.05) else {
         throw TTError("AUTO_CALIBRATION_SEEK_OVERSHOT")
       }
@@ -127,6 +128,77 @@ final class Inference {
   }
 }
 
+/// Core ML TableNet D2 (`TableNetD2.mlmodelc`, FP32 CPU) on display-oriented decoded frames.
+final class TableNetD2Runner {
+  let model: MLModel
+  let loadSeconds: Double
+  init(directory: String) throws {
+    let started = Date()
+    let compiled = URL(fileURLWithPath: directory).appendingPathComponent(TableNetD2.modelName + ".mlmodelc")
+    guard FileManager.default.fileExists(atPath: compiled.path) else { throw TTError("MODEL_MISSING", compiled.path) }
+    let config = MLModelConfiguration()
+    config.computeUnits = .cpuOnly
+    model = try MLModel(contentsOf: compiled, configuration: config)
+    loadSeconds = Date().timeIntervalSince(started)
+  }
+  static func values(_ array: MLMultiArray) throws -> [Float] {
+    guard array.dataType == .float32 else { throw TTError("MODEL_OUTPUT_SHAPE") }
+    let shape = array.shape.map(\.intValue)
+    let strides = array.strides.map(\.intValue)
+    let pointer = array.dataPointer.assumingMemoryBound(to: Float.self)
+    var output = [Float](repeating: 0, count: array.count)
+    // Row-major copy honouring the array's strides.
+    for flat in 0..<array.count {
+      var rest = flat
+      var offset = 0
+      for axis in stride(from: shape.count - 1, through: 0, by: -1) {
+        offset += rest % shape[axis] * strides[axis]
+        rest /= shape[axis]
+      }
+      output[flat] = pointer[offset]
+    }
+    guard output.allSatisfy(\.isFinite) else { throw TTError("INFERENCE_ERROR", "TableNet D2 produced non-finite values") }
+    return output
+  }
+  func predict(_ input: [Float], box: TableNetD2.Letterbox, width: Int, height: Int) throws -> TableNetD2.Prediction {
+    let array = try MLMultiArray(
+      shape: [1, 3, TableNetD2.inputHeight, TableNetD2.inputWidth].map(NSNumber.init), dataType: .float32)
+    guard array.count == input.count else { throw TTError("MODEL_INPUT_SHAPE") }
+    input.withUnsafeBufferPointer {
+      array.dataPointer.copyMemory(from: $0.baseAddress!, byteCount: input.count * 4)
+    }
+    let output = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: [
+      "frames": MLFeatureValue(multiArray: array)
+    ]))
+    func named(_ name: String) throws -> [Float] {
+      guard let value = output.featureValue(for: name)?.multiArrayValue else { throw TTError("MODEL_OUTPUT_MISSING", name) }
+      return try Self.values(value)
+    }
+    let heatmaps = try named("heatmaps")
+    let visibility = try named("visibility")
+    let presence = try named("presence")
+    let truncation = try named("truncation")
+    guard heatmaps.count == TableNetD2.keypointCount * TableNetD2.heatmapWidth * TableNetD2.heatmapHeight,
+      visibility.count == 4, presence.count == 1, truncation.count == 1
+    else { throw TTError("MODEL_OUTPUT_SHAPE") }
+    return TableNetD2.predictFrame(
+      heatmaps: heatmaps, visibility: visibility, presence: presence[0], truncation: truncation[0], box: box,
+      width: width, height: height)
+  }
+}
+
+/// Twelve D2 samples: requested/actual times, decode failures and preprocessed inputs.
+struct TableNetD2Samples {
+  var requested: [Double] = []
+  var actual: [Double?] = []
+  var decodeFailures: [String?] = []
+  var inputs: [[Float]?] = []
+  var predictions: [TableNetD2.Prediction?] = []
+  var forwardSeconds: [Double?] = []
+  var samplingSeconds = 0.0
+  var inferenceSeconds = 0.0
+}
+
 final class Worker {
   let request: AnalysisRequest
   init(_ request: AnalysisRequest) { self.request = request }
@@ -144,75 +216,145 @@ final class Worker {
     event.total = total
     emit(event)
   }
-  func calibrate() throws -> (Calibration, [TableSample]) {
-    progress("table_model", 0, 1)
-    let predictor = try Inference(
-      directory: request.modelsDirectory, name: "Table", units: .cpuOnly)
-    let decoder = try Decoder(request.video)
+  /// Decode the twelve display-oriented samples (`sample_times`) and preprocess them for D2.
+  func sampleTableNetD2(progress report: (String, Int) -> Void) throws -> TableNetD2Samples {
     let video = request.video
-    let count = video.frameCount ?? Int(ceil(video.duration * video.fps))
-    let ratios = [0.05, 0.14, 0.23, 0.32, 0.41, 0.50, 0.59, 0.68, 0.77, 0.86, 0.95]
-    var samples: [TableSample] = []
-    var candidateSamples: [TableCandidateSample] = []
-    var sampledFrameIndices = Set<Int>()
-    var sampledTimestamps = Set<Int64>()
-    progress("table_sampling", 0, ratios.count)
-    progress("table_inference", 0, ratios.count)
-    for (index, ratio) in ratios.enumerated() {
-      let target: Double
-      if !video.variableFrameRate, count > 0 {
-        let frameIndex = Int((Double(count - 1) * ratio).rounded(.toNearestOrEven))
-        target = Double(frameIndex) / video.fps
-      } else {
-        target = video.duration * ratio
+    var samples = TableNetD2Samples()
+    samples.requested = TableNetD2.sampleTimes(duration: video.duration)
+    let box = TableNetD2.Letterbox(width: video.width, height: video.height)
+    let started = Date()
+    let decoder = try Decoder(video)
+    var seen = Set<Int64>()
+    report("table_sampling", 0)
+    for (index, seconds) in samples.requested.enumerated() {
+      var frame: TTFrame
+      do {
+        frame = try decoder.sample(at: seconds)
+      } catch let error as TTError where error.code.hasPrefix("AUTO_CALIBRATION_SEEK") {
+        samples.actual.append(nil)
+        samples.decodeFailures.append("missing_frame")
+        samples.inputs.append(nil)
+        report("table_sampling", index + 1)
+        continue
       }
-      var frame = try decoder.sample(at: max(0, target))
-      guard frame.time.isFinite,
-        sampledFrameIndices.insert(Int(frame.index)).inserted,
-        sampledTimestamps.insert(Int64((frame.time * 1_000_000).rounded())).inserted
-      else {
-        throw TTError(
-          "AUTO_CALIBRATION_FAILED",
-          "自动标定需要十一个不同的视频位置，请手动标定 / Manual calibration required")
+      samples.actual.append(frame.time)
+      // The same picture never votes twice.
+      guard seen.insert(Int64((frame.time * 1_000_000).rounded())).inserted else {
+        samples.decodeFailures.append("duplicate_pts")
+        samples.inputs.append(nil)
+        report("table_sampling", index + 1)
+        continue
       }
-      progress("table_sampling", index + 1, ratios.count)
-      var input = [Float](repeating: 0, count: 3 * 1600 * 896)
-      guard tt_prepare_table(&frame, &input) == 0 else { throw nativeError() }
-      let output = try predictor.predict(input, shape: [1, 3, 896, 1600])
-      var points: [TableKeypoint] = []
-      var candidates: [[TablePeakCandidate]] = []
-      for channel in 0..<13 {
-        let plane = try Inference.plane(output, channel: channel)
-        let best = plane.pixels.indices.max { plane.pixels[$0] < plane.pixels[$1] }!
-        let activation = Double(plane.pixels[best])
-        let x = Double(
-          (Float(best % plane.width) + 0.5) * Float(video.width) / Float(plane.width) - 0.5)
-        let y = Double(
-          (Float(best / plane.width) + 0.5) * Float(video.height) / Float(plane.height) - 0.5)
-        points.append(
-          TableKeypoint(
-            index: channel, position: Point(x, y), activation: activation,
-            valid: activation.isFinite && activation >= 0.1 && x >= 0 && x < Double(video.width)
-              && y >= 0 && y < Double(video.height)))
-        var peaks = [TTDetection](repeating: TTDetection(), count: 12)
-        let peakCount = tt_table_peak_candidates(
-          plane.pixels, Int32(plane.width), Int32(plane.height), Int32(video.width),
-          Int32(video.height), 0.15, &peaks, Int32(peaks.count))
-        guard peakCount >= 0 else { throw nativeError() }
-        candidates.append(peaks.prefix(Int(peakCount)).map {
-          TablePeakCandidate(point: Point($0.x, $0.y), activation: $0.confidence)
-        })
-      }
-      let label = String(format: "sample_%02d", index + 1)
-      samples.append(
-        TableSample(
-          label: label, time: frame.time, frameIndex: Int(frame.index), points: points))
-      candidateSamples.append(TableCandidateSample(label: label, candidates: candidates))
-      progress("table_inference", index + 1, ratios.count)
+      var input = [Float](repeating: 0, count: 3 * TableNetD2.inputWidth * TableNetD2.inputHeight)
+      guard tt_prepare_tablenet_d2(
+        &frame, Int32(box.thumbWidth), Int32(box.thumbHeight), box.scale, box.offsetX, box.offsetY, &input) == 0
+      else { throw nativeError() }
+      samples.decodeFailures.append(nil)
+      samples.inputs.append(input)
+      report("table_sampling", index + 1)
     }
-    let consensus = try TableAggregation.calibration(
-      candidateSamples, width: video.width, height: video.height)
-    return (consensus.calibration, samples)
+    samples.samplingSeconds = Date().timeIntervalSince(started)
+    return samples
+  }
+
+  func inferTableNetD2(
+    _ samples: inout TableNetD2Samples, runner: TableNetD2Runner, progress report: (String, Int) -> Void
+  ) throws {
+    let video = request.video
+    let box = TableNetD2.Letterbox(width: video.width, height: video.height)
+    let started = Date()
+    report("table_inference", 0)
+    for (index, input) in samples.inputs.enumerated() {
+      if let input {
+        let forward = Date()
+        samples.predictions.append(try runner.predict(input, box: box, width: video.width, height: video.height))
+        samples.forwardSeconds.append(Date().timeIntervalSince(forward))
+      } else {
+        samples.predictions.append(nil)
+        samples.forwardSeconds.append(nil)
+      }
+      report("table_inference", index + 1)
+    }
+    samples.inferenceSeconds = Date().timeIntervalSince(started)
+  }
+
+  /// Standard mode: TableNet D2 on twelve samples, median of mutually consistent frames.
+  func calibrate() throws -> (Calibration, TableNetD2.NativeTableAnalysis) {
+    progress("table_model", 0, 1)
+    let runner = try TableNetD2Runner(directory: request.modelsDirectory)
+    progress("table_model", 1, 1)
+    let count = TableNetD2.sampleCount
+    var samples = try sampleTableNetD2 { progress($0, $1, count) }
+    try inferTableNetD2(&samples, runner: runner) { progress($0, $1, count) }
+    let video = request.video
+    switch TableNetD2.aggregateCalibration(samples.predictions, width: video.width, height: video.height) {
+    case .failure(let rejection):
+      throw rejection.error
+    case .success(let outcome):
+      let consistent = Set(outcome.details.consistentFrames)
+      let records = (0..<count).map { index in
+        TableNetD2.SampleRecord(
+          index: index, requestedTimeSeconds: samples.requested[index], actualTimeSeconds: samples.actual[index],
+          decodeFailure: samples.decodeFailures[index], prediction: samples.predictions[index],
+          forwardSeconds: samples.forwardSeconds[index], consistent: consistent.contains(index))
+      }
+      let analysis = TableNetD2.NativeTableAnalysis(
+        hdr: video.hdr != .sdr, sampling: records,
+        aggregation: TableNetD2.Aggregation(
+          reliableCount: outcome.details.reliableCount, consistentCount: outcome.details.consistentCount,
+          tolerancePixels: outcome.details.tolerancePixels, corners: outcome.corners.map { [$0.x, $0.y] }))
+      return (Calibration(width: video.width, height: video.height, points: outcome.corners), analysis)
+    }
+  }
+
+  /// Fast mode: choose the rally-model view once for the whole video.
+  func selectView() throws -> TableNetD2.ViewSelection {
+    let video = request.video
+    let total = 2 * TableNetD2.sampleCount
+    progress("view_selection", 0, total)
+    if TableNetD2.cropEqualsFrame(width: video.width, height: video.height) {
+      progress("view_selection", total, total)
+      return TableNetD2.cropEqualsFrameSelection(width: video.width, height: video.height)
+    }
+    // A missing or unloadable model is a component error, never a silent fallback.
+    let runner = try TableNetD2Runner(directory: request.modelsDirectory)
+    var model = TableNetD2.ViewModel()
+    model.modelFilename = TableNetD2.modelName + ".mlmodelc"
+    var timing = TableNetD2.ViewTiming(modelLoadSeconds: runner.loadSeconds)
+    func staged(_ stage: String, _ current: Int) {
+      progress("view_selection", (stage == "table_sampling" ? 0 : TableNetD2.sampleCount) + current, total)
+    }
+    var samples = TableNetD2Samples()
+    do {
+      samples = try sampleTableNetD2(progress: staged)
+      timing.samplingSeconds = samples.samplingSeconds
+      try inferTableNetD2(&samples, runner: runner, progress: staged)
+      timing.inferenceSeconds = samples.inferenceSeconds
+    } catch {
+      // One bad video keeps the safe full frame, records why and keeps all twelve positions.
+      progress("view_selection", total, total)
+      var failed = TableNetD2.emptySelection(
+        width: video.width, height: video.height, view: FastView.fullFrame.rawValue, reason: "inference_error")
+      failed.model = model
+      failed.timing = timing
+      let requested = TableNetD2.sampleTimes(duration: video.duration)
+      failed.samples = (0..<TableNetD2.sampleCount).map { index in
+        TableNetD2.ViewSample(
+          index: index, requestedTimeSeconds: requested[index],
+          actualTimeSeconds: samples.actual.indices.contains(index) ? samples.actual[index] : nil,
+          reliable: false, failureReason: "inference_error")
+      }
+      let message = (error as? TTError).map { "\($0.code): \($0.message)" } ?? "\(error)"
+      failed.error = String(message.prefix(2000))
+      return failed
+    }
+    progress("view_selection", total, total)
+    var decision = TableNetD2.selectView(samples.predictions, width: video.width, height: video.height)
+    decision.samples = TableNetD2.viewSamples(
+      decision.samples, requested: samples.requested, actual: samples.actual, decodeFailures: samples.decodeFailures)
+    decision.model = model
+    decision.timing = timing
+    return decision
   }
   func trajectories(
     calibration: Calibration, predictor: Inference, threshold: Float, intervals: [CutRange]?,
@@ -286,7 +428,8 @@ final class Worker {
     }
     return points
   }
-  /// Fast mode: 6 Hz center-4:3 340x255 MobileNetV4-Conv-Medium + Balanced Viterbi + C3.
+  /// Fast mode: TableNet D2 chooses the centre 4:3 (340x255) or aspect-fit full frame (448x252)
+  /// once per video, then 6 Hz Step 1250 MobileNetV4-Conv-Medium + Balanced Viterbi + C5.
   /// Sampling and preprocessing match worker/ttcut_worker/mobilenet_sampling.py byte for byte.
   func runFast() throws {
     guard let runtime = request.runtimeDirectory else { throw TTError("INVALID_REQUEST") }
@@ -295,23 +438,26 @@ final class Worker {
     guard unit > 0 else {
       throw TTError("INVALID_VIDEO", "Video dimensions are too small for 4:3 center crop")
     }
-    progress("load_model", 0, 1)
     let decoder = try MobileNetRallyDecoder(
       policyURL: URL(fileURLWithPath: runtime).appendingPathComponent("Policies")
         .appendingPathComponent(MobileNetRallyDecoder.policyFilename))
+    let selection = try selectView()
+    guard let view = FastView(rawValue: selection.view) else { throw TTError("INVALID_VIEW") }
+    progress("load_model", 0, 1)
     let config = MLModelConfiguration()
     config.computeUnits = .cpuAndNeuralEngine
-    let compiled = URL(fileURLWithPath: request.modelsDirectory).appendingPathComponent("MobileNetV4.mlmodelc")
+    let compiled = URL(fileURLWithPath: request.modelsDirectory).appendingPathComponent(view.modelName + ".mlmodelc")
     guard FileManager.default.fileExists(atPath: compiled.path) else { throw TTError("MODEL_MISSING", compiled.path) }
     let model = try MLModel(contentsOf: compiled, configuration: config)
     progress("load_model", 1, 1)
     guard
-      let reader = tt_reader_open_sampled(video.path, Int32(video.rotation), video.hdr == .sdr ? 0 : 1, video.fps, 6)
+      let reader = tt_reader_open_sampled(
+        video.path, Int32(video.rotation), video.hdr == .sdr ? 0 : 1, video.fps, 6, view == .fullFrame ? 1 : 0)
     else { throw nativeError() }
     defer { tt_reader_close(reader) }
     let batchSize = 16
-    let inputWidth = MobileNetRallyDecoder.inputWidth
-    let inputHeight = MobileNetRallyDecoder.inputHeight
+    let inputWidth = view.inputWidth
+    let inputHeight = view.inputHeight
     let planeSize = inputHeight * inputWidth
     let frameValues = 3 * planeSize
     let streamDuration = (video.videoDuration ?? 0) > 0 ? min(video.videoDuration!, video.duration) : video.duration
@@ -388,11 +534,12 @@ final class Worker {
     event.fastSegments = segments
     event.fastRallies = rallies
     let os = ProcessInfo.processInfo.operatingSystemVersion
+    event.viewSelection = selection
     event.fastModel = FastModelInfo(
       computeUnits: "cpuAndNeuralEngine", precision: "float16", batchSize: batchSize,
-      samplingFrameCount: scores.count, inputWidth: inputWidth, inputHeight: inputHeight,
+      samplingFrameCount: scores.count, view: view, inputWidth: inputWidth, inputHeight: inputHeight,
       osVersion: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
-      preprocessing: video.hdr == .sdr ? MobileNetRallyDecoder.preprocessing : MobileNetRallyDecoder.hdrPreprocessing)
+      preprocessing: view.preprocessing(hdr: video.hdr != .sdr))
     emit(event)
   }
   func run() async throws {
@@ -405,10 +552,10 @@ final class Worker {
       return
     }
     if request.operation == "calibrate" {
-      let (calibration, samples) = try calibrate()
+      let (calibration, analysis) = try calibrate()
       var event = WorkerEvent(type: "result", taskID: request.taskID)
       event.calibration = calibration
-      event.tableSamples = samples
+      event.tableAnalysis = analysis
       emit(event)
       return
     }

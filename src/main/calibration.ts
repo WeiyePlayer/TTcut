@@ -11,6 +11,7 @@ import {
 import type { AppEvent } from '../shared/api';
 import { resolveUsableAnalysisComponents } from './components';
 import { logLine } from './logger';
+import { HDR_TRANSFERS } from './hdr-transfers';
 import { probeVideo } from './probe';
 import { hasActiveTasks, spawnTracked } from './processes';
 import { analysisProcessEnvironment } from './analysis-environment';
@@ -43,6 +44,7 @@ export async function startAutoCalibration(
       fps: metadata.fps,
       frame_count: metadata.frame_count ?? null,
       variable_frame_rate: metadata.variable_frame_rate,
+      hdr: HDR_TRANSFERS.has(metadata.color_transfer ?? ''),
     },
     calibration_choice: { method: 'automatic' },
   });
@@ -50,7 +52,8 @@ export async function startAutoCalibration(
     module: 'ttcut_worker.calibration_worker', worker: components.worker,
   }, {
     ...analysisProcessEnvironment(process.env),
-    TTCUT_TABLE_ANALYZE_WEIGHTS: components.tableAnalyzeWeights,
+    TTCUT_TABLENET_D2_WEIGHTS: components.tableNetD2Weights,
+    ...(components.ffmpeg ? { TTCUT_FFMPEG: components.ffmpeg } : {}),
   }, components.runtimeVariant);
   const child = spawnTracked(taskId, components.python, launch.args, { cwd: components.worker, env: launch.env });
   child.stdout.setEncoding('utf8');

@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Convert BlurBall & MobileNetV4 to FP16 CPU/NE, Table to FP32 CPU; screen fixed inputs."""
+"""Convert BlurBall and the dual-view fast-mode models to FP16 CPU/NE, TableNet D2 to FP32 CPU.
+
+Every conversion is screened against the PyTorch reference on fixed inputs; the report lands in
+macos/output/verification/<name>-conversion.json.
+"""
 from __future__ import annotations
 import argparse
 import hashlib
@@ -14,11 +18,9 @@ import coremltools as ct
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "worker"))
 from ttcut_worker.blurball_model import create_blurball
-from ttcut_worker.table_model import FixedTableModel
-import ttcut_worker.table_model as table_module
-from coreml_table_adapter import matching
 sys.path.insert(0, str(ROOT / "scripts"))
-from mobilenet_v4_model import CHECKPOINT_SHA256 as MOBILENET_V4_SHA256, load_student
+from mobilenet_v4_model import DUAL_CHECKPOINT_SHA256, load_dual_student
+from tablenet_d2_model import CHECKPOINT_SHA256 as TABLENET_D2_SHA256, OUTPUT_NAMES as D2_OUTPUTS, load_tablenet_d2
 
 torch.set_num_threads(4)
 torch.manual_seed(42)
@@ -33,30 +35,22 @@ class BallOutput(torch.nn.Module):
 
 def convert(name: str, verify_only: bool):
     is_ball = name == "BlurBall"
-    filename = "blurball_best.pt" if is_ball else "table_analyze.pt"
-    weights = ROOT / "resources/models" / filename
-    model = create_blurball() if is_ball else FixedTableModel()
+    if not is_ball:
+        raise ValueError(name)
+    weights = ROOT / "resources/models/blurball_best.pt"
+    model = create_blurball()
     checkpoint = torch.load(weights, map_location="cpu", weights_only=True)
     model.load_state_dict(checkpoint["model_state_dict"], strict=True)
-    model = (BallOutput(model) if is_ball else model).eval()
-    shape = (1, 9, 160, 280) if is_ball else (1, 3, 896, 1600)
+    model = BallOutput(model).eval()
+    shape = (1, 9, 160, 280)
     example = torch.rand(shape, dtype=torch.float32)
     destination = ROOT / "macos/Resources/Models"
     destination.mkdir(parents=True, exist_ok=True)
     package = destination / f"{name}.mlpackage"
-    # Table token-matching order is sensitive to tiny GPU accumulation changes.
-    # Core ML CPU preserves the fixed FP32 reference tolerance on this model.
-    units = ct.ComputeUnit.CPU_AND_NE if is_ball else ct.ComputeUnit.CPU_ONLY
-    precision = "float16" if is_ball else "float32"
+    units = ct.ComputeUnit.CPU_AND_NE
+    precision = "float16"
     if not verify_only:
         print(f"Tracing {name} {shape}", flush=True)
-        original_matching = table_module.bipartite_soft_matching_random2d
-        if not is_ball:
-            with torch.inference_mode():
-                original_output = model(example)
-                table_module.bipartite_soft_matching_random2d = matching
-                adapted_output = model(example)  # also warms the static layout cache
-                torch.testing.assert_close(adapted_output, original_output, rtol=1e-3, atol=1e-4)
         with torch.inference_mode():
             traced = torch.jit.trace(model, example, check_trace=False)
         input_shape = (1, 9, ct.RangeDim(8, 360, 160), ct.RangeDim(8, 640, 280)) if is_ball else shape
@@ -72,7 +66,6 @@ def convert(name: str, verify_only: bool):
         converted.user_defined_metadata["checkpoint_sha256"] = hashlib.sha256(weights.read_bytes()).hexdigest()
         converted.user_defined_metadata["compute_precision"] = precision
         converted.save(str(package))
-        table_module.bipartite_soft_matching_random2d = original_matching
     else:
         converted = ct.models.MLModel(str(package), compute_units=units)
         if is_ball and converted.user_defined_metadata.get("compute_precision") != precision:
@@ -111,54 +104,69 @@ def convert(name: str, verify_only: bool):
         raise RuntimeError(f"{name} numerical comparison failed; inspect report")
     print(f"Verified {name}", flush=True)
 
-MOBILENET_V4_SHAPES = [(1, 3, 255, 340), (4, 3, 255, 340), (7, 3, 255, 340), (16, 3, 255, 340), (32, 3, 255, 340)]
+def save_report(report: dict, name: str) -> None:
+    report_path = ROOT / "macos/output/verification"
+    report_path.mkdir(parents=True, exist_ok=True)
+    (report_path / f"{name}-conversion.json").write_text(json.dumps(report, indent=2) + "\n")
+    if not report["passed"]:
+        raise RuntimeError(f"{name} numerical comparison failed; inspect report")
+    print(f"Verified {name}", flush=True)
 
 
-def convert_mobilenet_v4(verify_only: bool, precision: str):
-    """Fast mode: center-4:3 340x255 MobileNetV4-Conv-Medium V2 ep08 EMA logits.
+# view -> (Core ML name, input height, input width); both views come from one Step 1250 checkpoint.
+DUAL_VIEWS = {"center_4x3": ("MobileNetV4Dual4x3", 255, 340), "full_frame": ("MobileNetV4DualFull", 252, 448)}
 
-    FP16 on CPU/Neural Engine is the shipping profile: verified 0 label mismatches
-    and 0.0 s boundary diff across all 5 validation venues (docs/fast-mode-validation.md).
+
+def convert_dual(view: str, verify_only: bool, precision: str):
+    """Fast mode: Step 1250 EMA (serve, play, other) logits at one fixed view size.
+
+    FP16 on CPU/Neural Engine is the shipping profile, as for the previous single-view model.
     """
-    weights = ROOT / "resources/models/mobilenetv4_v2_ep08_best_f1.pt"
-    model = load_student(weights)
+    name, height, width = DUAL_VIEWS[view]
+    weights = ROOT / "resources/models/mobilenetv4_dual1250_selected.pt"
+    model = load_dual_student(weights)
     destination = ROOT / "macos/Resources/Models"
     destination.mkdir(parents=True, exist_ok=True)
-    package = destination / ("MobileNetV4.mlpackage" if precision == "float16" else f"MobileNetV4-{precision}.mlpackage")
+    package = destination / (f"{name}.mlpackage" if precision == "float16" else f"{name}-{precision}.mlpackage")
     units = ct.ComputeUnit.CPU_AND_NE if precision == "float16" else ct.ComputeUnit.CPU_ONLY
     if not verify_only:
-        example = torch.rand((1, 3, 255, 340), dtype=torch.float32)
+        example = torch.rand((1, 3, height, width), dtype=torch.float32)
         with torch.inference_mode():
             traced = torch.jit.trace(model, example, check_trace=False)
         converted = ct.convert(
             traced,
             inputs=[ct.TensorType(name="frames", dtype=np.float32,
-                                  shape=(ct.RangeDim(1, 32, 16), 3, 255, 340))],
+                                  shape=(ct.RangeDim(1, 32, 16), 3, height, width))],
             outputs=[ct.TensorType(name="logits", dtype=np.float32)],
             convert_to="mlprogram", minimum_deployment_target=ct.target.macOS15,
             compute_precision=ct.precision.FLOAT16 if precision == "float16" else ct.precision.FLOAT32,
             compute_units=units,
         )
-        converted.short_description = f"TTcut fast-mode MobileNetV4-Conv-Medium ep08 EMA (serve, play, other logits), {precision}"
-        converted.user_defined_metadata["checkpoint_sha256"] = MOBILENET_V4_SHA256
+        converted.short_description = (
+            f"TTcut fast-mode MobileNetV4-Conv-Medium dual-view Step 1250 EMA, {view} {width}x{height} "
+            f"(serve, play, other logits), {precision}")
+        converted.user_defined_metadata["checkpoint_sha256"] = DUAL_CHECKPOINT_SHA256
+        converted.user_defined_metadata["view"] = view
         converted.user_defined_metadata["compute_precision"] = precision
         converted.save(str(package))
     else:
         converted = ct.models.MLModel(str(package), compute_units=units)
-    if converted.user_defined_metadata.get("checkpoint_sha256") != MOBILENET_V4_SHA256:
-        raise RuntimeError("MobileNetV4 package is bound to a different checkpoint")
-    report = {"model": package.stem, "checkpoint_sha256": MOBILENET_V4_SHA256, "torch": torch.__version__,
-              "coremltools": ct.__version__, "precision": precision, "compute_units": str(units), "comparisons": []}
+    metadata = converted.user_defined_metadata
+    if metadata.get("checkpoint_sha256") != DUAL_CHECKPOINT_SHA256 or metadata.get("view") != view:
+        raise RuntimeError(f"{name} package is bound to a different checkpoint or view")
+    report = {"model": package.stem, "view": view, "checkpoint_sha256": DUAL_CHECKPOINT_SHA256,
+              "torch": torch.__version__, "coremltools": ct.__version__, "precision": precision,
+              "compute_units": str(units), "comparisons": []}
     limit = 1e-4 if precision == "float32" else 2e-2
     report["probability_max_abs_limit"] = limit
-    for case_shape in MOBILENET_V4_SHAPES:
-        inputs = np.random.default_rng(42).uniform(-2, 2, case_shape).astype(np.float32)
+    softmax = lambda v: np.exp(v - v.max(1, keepdims=True)) / np.exp(v - v.max(1, keepdims=True)).sum(1, keepdims=True)  # noqa: E731
+    for batch in (1, 4, 7, 16, 32):
+        inputs = np.random.default_rng(42).uniform(-2, 2, (batch, 3, height, width)).astype(np.float32)
         with torch.inference_mode():
             expected = model(torch.from_numpy(inputs)).numpy()
         result = converted.predict({"frames": inputs})["logits"]
-        softmax = lambda v: np.exp(v - v.max(1, keepdims=True)) / np.exp(v - v.max(1, keepdims=True)).sum(1, keepdims=True)
         difference = np.abs(softmax(expected) - softmax(result))
-        case = {"shape": case_shape, "logit_max_abs_error": float(np.abs(expected - result).max()),
+        case = {"shape": [batch, 3, height, width], "logit_max_abs_error": float(np.abs(expected - result).max()),
                 "probability_max_abs_error": float(difference.max()),
                 "top1_equal": bool((expected.argmax(1) == result.argmax(1)).all())}
         report["comparisons"].append(case)
@@ -168,23 +176,87 @@ def convert_mobilenet_v4(verify_only: bool, precision: str):
             break
     else:
         report["passed"] = True
-    report_path = ROOT / "macos/output/verification"
-    report_path.mkdir(parents=True, exist_ok=True)
-    (report_path / f"{package.stem}-conversion.json").write_text(json.dumps(report, indent=2) + "\n")
-    if not report["passed"]:
-        raise RuntimeError("MobileNetV4 numerical comparison failed; inspect report")
-    print(f"Verified {package.stem}", flush=True)
+    save_report(report, package.stem)
+
+
+class D2Outputs(torch.nn.Module):
+    """Raw D2 head outputs in ``OUTPUT_NAMES`` order; post-processing stays in Swift."""
+
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, tensor):
+        return self.model(tensor)
+
+
+def convert_tablenet_d2(verify_only: bool):
+    """TableNet D2 (frozen_D2_v1): FP32 on CPU only, like the Windows ONNX CPU reference."""
+    weights = ROOT / "resources/models/tablenet_d2_best_crop.pt"
+    model = D2Outputs(load_tablenet_d2(weights)).eval()
+    package = ROOT / "macos/Resources/Models/TableNetD2.mlpackage"
+    package.parent.mkdir(parents=True, exist_ok=True)
+    units = ct.ComputeUnit.CPU_ONLY
+    shape = (1, 3, 288, 512)
+    if not verify_only:
+        example = torch.rand(shape, dtype=torch.float32)
+        with torch.inference_mode():
+            traced = torch.jit.trace(model, example, check_trace=False)
+        converted = ct.convert(
+            traced,
+            inputs=[ct.TensorType(name="frames", shape=shape, dtype=np.float32)],
+            outputs=[ct.TensorType(name=name, dtype=np.float32) for name in D2_OUTPUTS],
+            convert_to="mlprogram", minimum_deployment_target=ct.target.macOS15,
+            compute_precision=ct.precision.FLOAT32, compute_units=units,
+        )
+        converted.short_description = "TTcut TableNet D2 frozen_D2_v1 (heatmaps, visibility, presence, truncation), float32"
+        converted.user_defined_metadata["checkpoint_sha256"] = TABLENET_D2_SHA256
+        converted.user_defined_metadata["compute_precision"] = "float32"
+        converted.save(str(package))
+    else:
+        converted = ct.models.MLModel(str(package), compute_units=units)
+    if converted.user_defined_metadata.get("checkpoint_sha256") != TABLENET_D2_SHA256:
+        raise RuntimeError("TableNetD2 package is bound to a different checkpoint")
+    report = {"model": "TableNetD2", "checkpoint_sha256": TABLENET_D2_SHA256, "torch": torch.__version__,
+              "coremltools": ct.__version__, "precision": "float32", "compute_units": str(units),
+              "tolerance": {"atol": 1e-3, "rtol": 1e-3}, "comparisons": []}
+    rng = np.random.default_rng(42)
+    for case_index in range(3):
+        inputs = rng.uniform(-2, 2, shape).astype(np.float32)
+        with torch.inference_mode():
+            expected = [value.numpy() for value in model(torch.from_numpy(inputs))]
+        result = converted.predict({"frames": inputs})
+        case = {"case": case_index}
+        passed = True
+        for name, value in zip(D2_OUTPUTS, expected):
+            actual = result[name].reshape(value.shape)
+            error = np.abs(actual - value)
+            case[f"{name}_max_abs_error"] = float(error.max())
+            passed &= bool(np.isfinite(actual).all() and (error <= 1e-3 + 1e-3 * np.abs(value)).all())
+        case["passed"] = passed
+        report["comparisons"].append(case)
+        print(json.dumps(case), flush=True)
+        if not passed:
+            report["passed"] = False
+            break
+    else:
+        report["passed"] = True
+    save_report(report, "TableNetD2")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("model", choices=["BlurBall", "Table", "MobileNetV4", "all"])
+    parser.add_argument("model", choices=["BlurBall", "TableNetD2", "MobileNetV4Dual4x3", "MobileNetV4DualFull", "all"])
     parser.add_argument("--verify-only", action="store_true")
     parser.add_argument("--mobilenet-precision", choices=["float16", "float32"], default="float16",
                         help="float32 for parity comparison; the runtime ships float16 CPU/NE")
     args = parser.parse_args()
-    for name in (["BlurBall", "Table", "MobileNetV4"] if args.model == "all" else [args.model]):
-        if name == "MobileNetV4":
-            convert_mobilenet_v4(args.verify_only, args.mobilenet_precision)
+    names = ["BlurBall", "TableNetD2", "MobileNetV4Dual4x3", "MobileNetV4DualFull"] if args.model == "all" else [args.model]
+    for name in names:
+        if name == "TableNetD2":
+            convert_tablenet_d2(args.verify_only)
+        elif name.startswith("MobileNetV4Dual"):
+            view = next(key for key, value in DUAL_VIEWS.items() if value[0] == name)
+            convert_dual(view, args.verify_only, args.mobilenet_precision)
         else:
             convert(name, args.verify_only)

@@ -26,11 +26,11 @@ if (required && !existsSync(signTool)) throw new Error(`Windows SDK SignTool is 
 if (required && !expectedThumbprint) throw new Error('Official signature verification requires WINDOWS_CERTIFICATE_THUMBPRINT.');
 
 function inspectSignature(file) {
-  const powershell = spawnSync('powershell.exe', [
+  const powershell = spawnSync(process.env.TTCUT_POWERSHELL_PATH ?? 'powershell.exe', [
     '-NoProfile',
     '-NonInteractive',
     '-Command',
-    '$env:PSModulePath=[Environment]::ExpandEnvironmentVariables("%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\Modules"); Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; $signature=Get-AuthenticodeSignature -LiteralPath $env:TTCUT_VERIFY_SIGNATURE_FILE; if($null -eq $signature.SignerCertificate){throw "Artifact is not signed."}; $chain=New-Object System.Security.Cryptography.X509Certificates.X509Chain; $chain.ChainPolicy.RevocationMode=[System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck; [void]$chain.Build($signature.SignerCertificate); [pscustomobject]@{Status=[string]$signature.Status;SignatureType=[string]$signature.SignatureType;Subject=[string]$signature.SignerCertificate.Subject;Thumbprint=[string]$signature.SignerCertificate.Thumbprint;TimestampSubject=[string]$signature.TimeStamperCertificate.Subject;ChainStatus=@($chain.ChainStatus|ForEach-Object{[string]$_.Status});CertificateRawData=[Convert]::ToBase64String($signature.SignerCertificate.RawData)}|ConvertTo-Json -Compress',
+    'if ($PSVersionTable.PSEdition -eq "Core") { $env:PSModulePath=Join-Path $PSHOME "Modules" } else { $env:PSModulePath=[Environment]::ExpandEnvironmentVariables("%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\Modules") }; Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; $signature=Get-AuthenticodeSignature -LiteralPath $env:TTCUT_VERIFY_SIGNATURE_FILE; if($null -eq $signature.SignerCertificate){throw "Artifact is not signed."}; $chain=New-Object System.Security.Cryptography.X509Certificates.X509Chain; $chain.ChainPolicy.RevocationMode=[System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck; [void]$chain.Build($signature.SignerCertificate); [pscustomobject]@{Status=[string]$signature.Status;SignatureType=[string]$signature.SignatureType;Subject=[string]$signature.SignerCertificate.Subject;Thumbprint=[string]$signature.SignerCertificate.Thumbprint;TimestampSubject=[string]$signature.TimeStamperCertificate.Subject;ChainStatus=@($chain.ChainStatus|ForEach-Object{[string]$_.Status});CertificateRawData=[Convert]::ToBase64String($signature.SignerCertificate.RawData)}|ConvertTo-Json -Compress',
   ], {
     encoding: 'utf8',
     windowsHide: true,

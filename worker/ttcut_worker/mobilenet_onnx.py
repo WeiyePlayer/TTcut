@@ -38,6 +38,8 @@ class LoadedMobileNetV4:
     runtime_version: str = "test"
     batch_size: int = 16
     fallback_reason: str = ""
+    input_height: int = INPUT_HEIGHT
+    input_width: int = INPUT_WIDTH
 
     def run(self, inputs: np.ndarray) -> np.ndarray:
         try:
@@ -66,7 +68,7 @@ class LoadedMobileNetV4:
         """Score a batch; a short DirectML tail is zero-padded to the fixed batch."""
         count = len(frames)
         batch = np.stack(frames).astype(np.float32, copy=False)
-        if batch.shape != (count, 3, INPUT_HEIGHT, INPUT_WIDTH):
+        if batch.shape != (count, 3, self.input_height, self.input_width):
             raise InferenceError(f"Unexpected MobileNetV4 input batch shape: {batch.shape}")
         if self.provider == "directml" and count < self.batch_size:
             padding = np.zeros((self.batch_size - count, *batch.shape[1:]), dtype=np.float32)
@@ -74,7 +76,12 @@ class LoadedMobileNetV4:
         return softmax(self.run(batch)[:count])
 
 
-def load_mobilenet_v4(weight_value: str | Path, requested_device: str) -> LoadedMobileNetV4:
+def load_mobilenet_v4(
+    weight_value: str | Path,
+    requested_device: str,
+    input_height: int = INPUT_HEIGHT,
+    input_width: int = INPUT_WIDTH,
+) -> LoadedMobileNetV4:
     from .directml_probe import MOBILENET_V4_CPU_BATCH, select_mobilenet_v4_configuration
 
     path = Path(weight_value)
@@ -83,7 +90,9 @@ def load_mobilenet_v4(weight_value: str | Path, requested_device: str) -> Loaded
     session = None
     reason = os.environ.get("TTCUT_DIRECTML_FALLBACK_REASON", "")
     if provider == "directml":
-        configuration = select_mobilenet_v4_configuration(path, retain_session=True)
+        configuration = select_mobilenet_v4_configuration(
+            path, retain_session=True, input_height=input_height, input_width=input_width,
+        )
         provider, batch_size = configuration["provider"], configuration["batch_size"]
         session = configuration.get("session")
         reason = configuration["reason"] or reason
@@ -97,4 +106,6 @@ def load_mobilenet_v4(weight_value: str | Path, requested_device: str) -> Loaded
         _ort().__version__,
         batch_size=batch_size,
         fallback_reason=reason,
+        input_height=input_height,
+        input_width=input_width,
     )

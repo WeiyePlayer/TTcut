@@ -24,7 +24,7 @@ export const DURATION_HIGHLIGHT_SECONDS = {
 } as const;
 export const BALL_MODEL_PROFILE_VALUES = ['tracknet_v1', 'blurball_v1'] as const;
 export const ANALYSIS_MODE_VALUES = ['standard', 'fast'] as const;
-export const ANALYSIS_MODE_DEFAULT = 'standard' as const;
+export const ANALYSIS_MODE_DEFAULT = 'fast' as const;
 export const MOBILENET_SMALL = {
   checkpoint_sha256: '3ae84a103f1ba6a7e1662c465a17ab2899f4764d5b4380a189da82774f4f459a',
   config_sha256: '1296809b240496f31e4df6e7c1a12ae3dfc44a6330f48c5ab9471f828a92cf5f',
@@ -37,6 +37,7 @@ export const MOBILENET_SMALL = {
   /** Same bytes on both platforms: OpenCV INTER_AREA, JPEG Q95 round trip, ImageNet RGB. */
   preprocessing: 'full_frame_cv2_area_height256_jpeg95_cv2_rgb_imagenet_v1',
 } as const;
+/** Read-only history: V2 ep08 + C3 (fixed centre 4:3), written as result schema 5. */
 export const MOBILENET_V4 = {
   checkpoint_sha256: 'ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9',
   config_sha256: '07818555c062683faa71f0caf2b6713168d269a00bb055454eedc9a86a66e9c1',
@@ -61,6 +62,74 @@ export const MOBILENET_V4 = {
   preprocessing: 'ffmpeg_setpts_fps6_near_center4x3_bicubic_340x255_imagenet_v1',
   /** Same chain with Hable HDR-to-SDR tone map before crop so Windows and macOS match on HDR. */
   hdr_preprocessing: 'ffmpeg_setpts_fps6_near_hable_center4x3_bicubic_340x255_imagenet_v1',
+} as const;
+
+export const FAST_VIEWS = ['center_4x3', 'full_frame'] as const;
+export type FastView = typeof FAST_VIEWS[number];
+
+/** New fast analyses: dual-view Step 1250 EMA + C5, one view chosen per video by TableNet D2 (schema 6). */
+export const MOBILENET_V4_DUAL = {
+  checkpoint_sha256: '19fcdcb5df4e456359dca65b65a5b78a912f3d2406e9023a3d71ddb9ad169d6f',
+  config_sha256: '03d9d899b71720cc3d35735e1ad0a23aa75e8b2a1eb05122028920b12509321e',
+  model_id: 'mobilenetv4_conv_medium_dual_s1250_ema',
+  decoder_id: MOBILENET_V4.decoder_id,
+  algorithm: MOBILENET_V4.algorithm,
+  clip_policy_id: 'c5_v1',
+  analysis_fps: 6,
+  keep_serve_only: false,
+  split_merge_max_gap_seconds: 1.5,
+  min_play_with_serve_seconds: 1.5,
+  min_play_without_serve_seconds: 2.0,
+  max_serve_lead_seconds: 1.5,
+  fallback_lead_seconds: 0.6,
+  post_roll_seconds: 0.2,
+  merge_tolerance_seconds: 1e-6,
+  policy_filename: 'rally_decoder_v5_balanced_viterbi_dual1250_6fps.json',
+  views: {
+    center_4x3: {
+      input_width: 340,
+      input_height: 255,
+      onnx_filename: 'mobilenetv4_dual1250_4x3_fp32.onnx',
+      coreml_filename: 'MobileNetV4Dual4x3.mlmodelc',
+      preprocessing: MOBILENET_V4.preprocessing,
+      hdr_preprocessing: MOBILENET_V4.hdr_preprocessing,
+    },
+    full_frame: {
+      input_width: 448,
+      input_height: 252,
+      onnx_filename: 'mobilenetv4_dual1250_full_fp32.onnx',
+      coreml_filename: 'MobileNetV4DualFull.mlmodelc',
+      /** Aspect-preserving bicubic fit inside 448x252 on black padding; no crop. */
+      preprocessing: 'ffmpeg_setpts_fps6_near_fullfit_bicubic_448x252_pad0_imagenet_v1',
+      hdr_preprocessing: 'ffmpeg_setpts_fps6_near_hable_fullfit_bicubic_448x252_pad0_imagenet_v1',
+    },
+  },
+} as const;
+
+/** TableNet D2 (`frozen_D2_v1`): fast-mode view selection and standard-mode automatic calibration. */
+export const TABLENET_D2 = {
+  model_id: 'tablenet_d2',
+  version: 'frozen_D2_v1',
+  checkpoint_sha256: '0328853bb00bd37b37fee36ca95eeefcabd4f54b1b7351011e0cf784ed84d8df',
+  onnx_filename: 'tablenet_d2.onnx',
+  coreml_filename: 'TableNetD2.mlmodelc',
+  view_method: 'tablenet_d2_video_v1',
+  aggregation_rule: 'tablenet_d2_median_v1',
+  sample_count: 12,
+  view_constants: {
+    sample_count: 12,
+    max_table_width_16x9: 0.528,
+    reference_crop_width: 0.75,
+    side_margin: 0.03,
+    segment_tolerance: 0.06,
+    min_reliable_frames: 6,
+    min_crop_votes: 7,
+    crop_equals_frame_tolerance: 0.01,
+    min_presence: 0.5,
+    max_truncation: 0.5,
+    min_corner_score: 0.2,
+    quad_margin_ratio: 0.6,
+  },
 } as const;
 const LEGACY_RESULT_MODEL_PROFILES = BALL_MODEL_PROFILE_VALUES;
 
@@ -261,12 +330,100 @@ const nativeTableAnalysisSchema = z.object({
   sampling: nativeTableSamplesSchema,
 }).strict();
 
+const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/);
+const tableNetD2FailureSchema = z.enum([
+  'missing_frame', 'duplicate_pts', 'inference_error', 'table_absent', 'table_truncated', 'invalid_quad', 'low_corner_score',
+]);
+const tableNetD2SampleSchema = z.object({
+  index: z.number().int().min(0).max(11),
+  requested_time_seconds: finiteNumber.nonnegative(),
+  actual_time_seconds: finiteNumber.nonnegative().nullable(),
+  reliable: z.boolean(),
+  failure_reason: tableNetD2FailureSchema.nullable(),
+  presence: finiteNumber.min(0).max(1).optional(),
+  truncation: finiteNumber.min(0).max(1).optional(),
+  visibility: z.array(finiteNumber).length(4).optional(),
+  corner_scores: z.array(finiteNumber).length(4).optional(),
+  point_scores: z.array(finiteNumber).length(9).optional(),
+  points: z.array(point).length(9).optional(),
+  corners: z.array(point).length(4).optional(),
+  forward_seconds: finiteNumber.nonnegative().optional(),
+  consistent: z.boolean(),
+}).strict().refine((sample) => sample.reliable === (sample.failure_reason === null), {
+  message: 'A TableNet D2 sample is reliable exactly when it has no failure reason',
+});
+const tableNetD2SamplesSchema = z.array(tableNetD2SampleSchema).length(TABLENET_D2.sample_count).superRefine((samples, context) => {
+  samples.forEach((sample, index) => {
+    if (sample.index !== index) context.addIssue({ code: 'custom', path: [index, 'index'], message: 'TableNet D2 samples must keep their order' });
+    if (sample.consistent && !sample.reliable) context.addIssue({ code: 'custom', path: [index, 'consistent'], message: 'Only reliable frames can be consistent' });
+  });
+});
+const tableNetD2AggregationSchema = z.object({
+  reliable_count: z.number().int().min(6).max(12),
+  consistent_count: z.number().int().min(6).max(12),
+  tolerance_pixels: finiteNumber.positive(),
+  corners: z.array(point).length(4),
+}).strict();
+const tableNetD2Refinement = (value: { sampling: z.infer<typeof tableNetD2SamplesSchema>; aggregation: z.infer<typeof tableNetD2AggregationSchema> }, context: z.RefinementCtx) => {
+  const reliable = value.sampling.filter((sample) => sample.reliable).length;
+  const consistent = value.sampling.filter((sample) => sample.consistent).length;
+  if (reliable !== value.aggregation.reliable_count || consistent !== value.aggregation.consistent_count) {
+    context.addIssue({ code: 'custom', message: 'TableNet D2 aggregation counts must match its samples' });
+  }
+};
+
+/** Windows standard-mode automatic calibration with TableNet D2 (median of consistent frames). */
+const tableAnalysisV4Schema = z.object({
+  schema_version: z.literal(4),
+  model: z.object({
+    id: z.literal(TABLENET_D2.model_id),
+    version: z.literal(TABLENET_D2.version),
+    filename: z.literal(TABLENET_D2.onnx_filename),
+    checkpoint_sha256: z.literal(TABLENET_D2.checkpoint_sha256),
+  }).strict(),
+  device: z.literal('cpu'),
+  provider: z.literal('cpu'),
+  model_sha256: sha256Schema,
+  runtime_version: z.string().min(1),
+  model_load_seconds: finiteNumber.nonnegative(),
+  video_info: z.object({
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+    duration_seconds: finiteNumber.positive(),
+    hdr: z.boolean(),
+    sample_count: z.literal(TABLENET_D2.sample_count),
+    sampling_seconds: finiteNumber.nonnegative(),
+    inference_seconds: finiteNumber.nonnegative(),
+  }).strict(),
+  aggregation_rule: z.literal(TABLENET_D2.aggregation_rule),
+  sampling: tableNetD2SamplesSchema,
+  aggregation: tableNetD2AggregationSchema,
+}).strict().superRefine(tableNetD2Refinement);
+
+/** macOS native counterpart of table analysis v4 (Core ML TableNet D2). */
+const nativeTableAnalysisV3Schema = z.object({
+  schema_version: z.literal(3),
+  engine: z.literal('coreml'),
+  compute_units: z.literal('cpuOnly'),
+  model_id: z.literal(TABLENET_D2.model_id),
+  checkpoint_sha256: z.literal(TABLENET_D2.checkpoint_sha256),
+  model_sha256: sha256Schema,
+  aggregation_rule: z.literal(TABLENET_D2.aggregation_rule),
+  hdr: z.boolean(),
+  sampling: tableNetD2SamplesSchema,
+  aggregation: tableNetD2AggregationSchema,
+}).strict().superRefine(tableNetD2Refinement);
+
 export const tableAnalysisSchema = z.union([
   tableAnalysisV1Schema,
   tableAnalysisV2Schema,
   tableAnalysisV3Schema,
+  tableAnalysisV4Schema,
   nativeTableAnalysisSchema,
+  nativeTableAnalysisV3Schema,
 ]);
+/** New automatic calibrations: only the TableNet D2 records are written. */
+export const currentTableAnalysisSchema = z.union([tableAnalysisV4Schema, nativeTableAnalysisV3Schema]);
 
 export const calibrationSchema = z.object({
   video_width: z.number().int().positive(),
@@ -303,6 +460,8 @@ const analysisVideoMetadataSchema = z.object({
   fps: finiteNumber.positive(),
   frame_count: z.number().int().positive().nullable(),
   variable_frame_rate: z.boolean(),
+  /** Optional on standard requests: TableNet D2 calibration samples use the Hable tone map. */
+  hdr: z.boolean().optional(),
 }).strict();
 
 export const analysisRequestV1Schema = z.object({
@@ -1038,7 +1197,16 @@ export const mobilenetV4AnalysisResultV5Schema = analysisResultBaseSchema.extend
     input_width: z.literal(MOBILENET_V4.input_width),
     input_height: z.literal(MOBILENET_V4.input_height),
   }).strict(),
-}).strict().superRefine((result, ctx) => {
+}).strict().superRefine((result, ctx) => checkMobilenetV4Result(result, ctx, MOBILENET_V4));
+
+type FastClipPolicy = typeof MOBILENET_V4 | typeof MOBILENET_V4_DUAL;
+
+/** Shared checks of MobileNetV4 fast results; default clips must follow ``policy`` within 1e-6 s. */
+function checkMobilenetV4Result(
+  result: z.infer<typeof mobilenetV4AnalysisResultV5Schema> | z.infer<typeof mobilenetV4AnalysisResultV6Schema>,
+  ctx: z.RefinementCtx,
+  policy: FastClipPolicy,
+): void {
   const invalid = (message: string) => ctx.addIssue({ code: 'custom', message });
   // Fast results are calibration-free and never claim ball tracking or board counts.
   if (result.calibration || result.table_analysis || result.model_provenance || result.inference_runtime) {
@@ -1094,28 +1262,149 @@ export const mobilenetV4AnalysisResultV5Schema = analysisResultBaseSchema.extend
     const playSeconds = smallPlayDuration(rally);
     let expectedDefaultStart: number;
     if (rally.kind === 'serve_and_play') {
-      if (playSeconds + 1e-9 < MOBILENET_V4.min_play_with_serve_seconds) {
+      if (playSeconds + 1e-9 < policy.min_play_with_serve_seconds) {
         invalid('Serve-and-play rallies require at least 1.5 seconds of play');
       }
       const firstPlay = rally.phases.find((phase) => phase.label === 'play')!;
-      expectedDefaultStart = Math.max(rally.start_time_seconds, firstPlay.start_sec - MOBILENET_V4.max_serve_lead_seconds);
+      expectedDefaultStart = Math.max(rally.start_time_seconds, firstPlay.start_sec - policy.max_serve_lead_seconds);
     } else {
-      if (playSeconds + 1e-9 < MOBILENET_V4.min_play_without_serve_seconds) {
+      if (playSeconds + 1e-9 < policy.min_play_without_serve_seconds) {
         invalid('Play-only rallies require at least 2.0 seconds of play');
       }
-      expectedDefaultStart = Math.max(0, rally.start_time_seconds - MOBILENET_V4.fallback_lead_seconds);
+      expectedDefaultStart = Math.max(0, rally.start_time_seconds - policy.fallback_lead_seconds);
     }
     if (Math.abs(rally.default_clip_start_time_seconds - expectedDefaultStart) > SMALL_EPSILON) {
-      invalid('Default clip start must match C3 policy');
+      invalid(`Default clip start must match ${policy.clip_policy_id} policy`);
     }
-    const expectedDefaultEnd = Math.min(streamDuration, rally.end_time_seconds + MOBILENET_V4.post_roll_seconds);
+    const expectedDefaultEnd = Math.min(streamDuration, rally.end_time_seconds + policy.post_roll_seconds);
     if (Math.abs(rally.default_clip_end_time_seconds - expectedDefaultEnd) > SMALL_EPSILON) {
-      invalid('Default clip end must match C3 policy');
+      invalid(`Default clip end must match ${policy.clip_policy_id} policy`);
     }
   }
+}
+
+const fastViewSchema = z.enum(FAST_VIEWS);
+const fastViewReasonSchema = z.enum([
+  'crop_equals_frame', 'table_inside_crop', 'too_few_reliable_frames', 'table_position_inconsistent',
+  'table_too_wide', 'table_near_crop_edge', 'insufficient_crop_votes', 'inference_error',
+]);
+const nullableFraction = finiteNumber.nullable();
+
+/** Whole-video rally-model view chosen by TableNet D2 before the scan (diagnostic only). */
+export const viewSelectionSchema = z.object({
+  method: z.literal(TABLENET_D2.view_method),
+  model: z.object({
+    id: z.literal(TABLENET_D2.model_id),
+    checkpoint_sha256: z.literal(TABLENET_D2.checkpoint_sha256),
+    model_filename: z.string().min(1).nullable(),
+    model_sha256: z.string().regex(/^[a-f0-9]{64}$/).nullable(),
+  }).strict(),
+  constants: z.object(Object.fromEntries(
+    Object.entries(TABLENET_D2.view_constants).map(([key, value]) => [key, z.literal(value)]),
+  ) as { [K in keyof typeof TABLENET_D2.view_constants]: z.ZodLiteral<typeof TABLENET_D2.view_constants[K]> }).strict(),
+  crop_window: z.object({ x0: finiteNumber.min(0).max(1), x1: finiteNumber.min(0).max(1), y0: finiteNumber.min(0).max(1), y1: finiteNumber.min(0).max(1) }).strict(),
+  width_threshold: finiteNumber.positive(),
+  samples: z.array(z.object({
+    index: z.number().int().min(0).max(11),
+    requested_time_seconds: finiteNumber.nonnegative().nullable(),
+    actual_time_seconds: finiteNumber.nonnegative().nullable(),
+    reliable: z.boolean(),
+    failure_reason: z.string().min(1).nullable(),
+    left: nullableFraction,
+    right: nullableFraction,
+    top: nullableFraction,
+    bottom: nullableFraction,
+  }).strict()).max(TABLENET_D2.sample_count),
+  segments: z.array(z.object({
+    frame_count: z.number().int().min(2).max(12),
+    left: finiteNumber, right: finiteNumber, top: finiteNumber, bottom: finiteNumber, width: finiteNumber,
+    safe: z.boolean(),
+    crop_vote: z.boolean(),
+  }).strict()),
+  reliable_count: z.number().int().min(0).max(12),
+  camera_changes: z.number().int().nonnegative(),
+  crop_votes: z.number().int().min(0).max(12),
+  view: fastViewSchema,
+  reason: fastViewReasonSchema,
+  timing: z.object({
+    model_load_seconds: finiteNumber.nonnegative(),
+    sampling_seconds: finiteNumber.nonnegative(),
+    inference_seconds: finiteNumber.nonnegative(),
+  }).strict(),
+  error: z.string().min(1).optional(),
+}).strict().superRefine((value, ctx) => {
+  const invalid = (message: string) => ctx.addIssue({ code: 'custom', message });
+  const cropReasons = new Set(['crop_equals_frame', 'table_inside_crop']);
+  if ((value.view === 'center_4x3') !== cropReasons.has(value.reason)) invalid('View selection reason must match the chosen view');
+  if (value.reason === 'crop_equals_frame' ? value.samples.length !== 0 : value.samples.length !== TABLENET_D2.sample_count) {
+    invalid('View selection must record all twelve samples unless the crop equals the frame');
+  }
+  if (value.reason === 'table_inside_crop' && value.crop_votes < TABLENET_D2.view_constants.min_crop_votes) {
+    invalid('A 4:3 view needs at least seven crop votes');
+  }
+  if (value.samples.filter((sample) => sample.reliable).length !== value.reliable_count) invalid('Reliable count must match the samples');
+  if ((value.reason === 'inference_error') !== (value.error !== undefined)) invalid('Only inference errors carry an error message');
+});
+
+export const mobilenetV4AnalysisResultV6Schema = analysisResultBaseSchema.extend({
+  schema_version: z.literal(6),
+  rallies: z.array(mobilenetV4RallySchema),
+  segments: z.array(smallPhaseSchema),
+  rally_recognition: z.object({
+    method: z.literal('mobilenet_v4'),
+    version: z.literal(2),
+    model_id: z.literal(MOBILENET_V4_DUAL.model_id),
+    decoder_id: z.literal(MOBILENET_V4_DUAL.decoder_id),
+    algorithm: z.literal(MOBILENET_V4_DUAL.algorithm),
+    analysis_fps: z.literal(MOBILENET_V4_DUAL.analysis_fps),
+    clip_policy: z.object({
+      id: z.literal(MOBILENET_V4_DUAL.clip_policy_id),
+      keep_serve_only: z.literal(MOBILENET_V4_DUAL.keep_serve_only),
+      split_merge_max_gap_seconds: z.literal(MOBILENET_V4_DUAL.split_merge_max_gap_seconds),
+      min_play_with_serve_seconds: z.literal(MOBILENET_V4_DUAL.min_play_with_serve_seconds),
+      min_play_without_serve_seconds: z.literal(MOBILENET_V4_DUAL.min_play_without_serve_seconds),
+      max_serve_lead_seconds: z.literal(MOBILENET_V4_DUAL.max_serve_lead_seconds),
+      fallback_lead_seconds: z.literal(MOBILENET_V4_DUAL.fallback_lead_seconds),
+      post_roll_seconds: z.literal(MOBILENET_V4_DUAL.post_roll_seconds),
+      merge_tolerance_seconds: z.literal(MOBILENET_V4_DUAL.merge_tolerance_seconds),
+    }).strict(),
+    view_selection: viewSelectionSchema,
+  }).strict(),
+  fast_model: z.object({
+    model_id: z.literal(MOBILENET_V4_DUAL.model_id),
+    checkpoint_sha256: z.literal(MOBILENET_V4_DUAL.checkpoint_sha256),
+    config_sha256: z.literal(MOBILENET_V4_DUAL.config_sha256),
+    decoder_id: z.literal(MOBILENET_V4_DUAL.decoder_id),
+    view: fastViewSchema,
+    preprocessing: z.string().min(1),
+    engine: z.enum(['onnx', 'coreml']),
+    provider: z.enum(['directml', 'cpu', 'cpuAndNeuralEngine', 'cpuAndGPU', 'cpuOnly', 'all']),
+    model_filename: z.string().min(1),
+    model_sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    runtime_version: z.string().min(1),
+    batch_size: z.number().int().positive().optional(),
+    precision: z.enum(['float32', 'float16']).optional(),
+    fallback_reason: z.string().min(1).optional(),
+    sampling_fps: z.literal(MOBILENET_V4_DUAL.analysis_fps),
+    sampling_frame_count: z.number().int().positive(),
+    input_width: z.number().int().positive(),
+    input_height: z.number().int().positive(),
+  }).strict(),
+}).strict().superRefine((result, ctx) => {
+  const invalid = (message: string) => ctx.addIssue({ code: 'custom', message });
+  const model = result.fast_model;
+  const view = MOBILENET_V4_DUAL.views[model.view];
+  // The chosen view, its model file, input size and preprocessing are one binding.
+  if (result.rally_recognition.view_selection.view !== model.view) invalid('Fast model view must match the view selection');
+  if (model.input_width !== view.input_width || model.input_height !== view.input_height) invalid('Fast model input size must match its view');
+  if (model.preprocessing !== view.preprocessing && model.preprocessing !== view.hdr_preprocessing) invalid('Fast model preprocessing must match its view');
+  const expectedFile = model.engine === 'onnx' ? view.onnx_filename : view.coreml_filename;
+  if (model.model_filename !== expectedFile) invalid('Fast model file must be the chosen view\'s Step 1250 model');
+  checkMobilenetV4Result(result, ctx, MOBILENET_V4_DUAL);
 });
 
 export const analysisResultSchema = z.union([
+  mobilenetV4AnalysisResultV6Schema,
   mobilenetV4AnalysisResultV5Schema,
   mobilenetSmallAnalysisResultV4Schema,
   hybridAnalysisResultV3Schema,
@@ -1137,7 +1426,7 @@ const workerBase = z.object({
 export const workerEventSchema = z.discriminatedUnion('type', [
   workerBase.extend({
     type: z.literal('progress'),
-    stage: z.enum(['probe', 'table_sampling', 'table_model', 'table_inference', 'load_model', 'provider_fallback', 'analysis', 'candidate_analysis', 'interval_union', 'refinement_analysis', 'postprocess']),
+    stage: z.enum(['probe', 'table_sampling', 'table_model', 'table_inference', 'view_selection', 'load_model', 'provider_fallback', 'analysis', 'candidate_analysis', 'interval_union', 'refinement_analysis', 'postprocess']),
     current: z.number().int().nonnegative(),
     total: z.number().int().nonnegative(),
     percent: finiteNumber.min(0).max(100),
@@ -1457,6 +1746,8 @@ export type HybridAnalysisResultV3 = z.infer<typeof hybridAnalysisResultV3Schema
 export type MobilenetSmallAnalysisResultV4 = z.infer<typeof mobilenetSmallAnalysisResultV4Schema>;
 export type MobilenetSmallRally = z.infer<typeof mobilenetSmallRallySchema>;
 export type MobilenetV4AnalysisResultV5 = z.infer<typeof mobilenetV4AnalysisResultV5Schema>;
+export type MobilenetV4AnalysisResultV6 = z.infer<typeof mobilenetV4AnalysisResultV6Schema>;
+export type ViewSelection = z.infer<typeof viewSelectionSchema>;
 export type MobilenetV4Rally = z.infer<typeof mobilenetV4RallySchema>;
 export type FastRally = MobilenetSmallRally | MobilenetV4Rally;
 export type SmallPhase = z.infer<typeof smallPhaseSchema>;
@@ -1470,7 +1761,9 @@ export function isFastRecognitionMethod(method: RallyRecognitionMethod): method 
   return method === 'mobilenet_small' || method === 'mobilenet_v4';
 }
 
-export function isFastAnalysisResult(result: AnalysisResultV1): result is MobilenetSmallAnalysisResultV4 | MobilenetV4AnalysisResultV5 {
+export function isFastAnalysisResult(
+  result: AnalysisResultV1,
+): result is MobilenetSmallAnalysisResultV4 | MobilenetV4AnalysisResultV5 | MobilenetV4AnalysisResultV6 {
   return isFastRecognitionMethod(rallyRecognitionMethod(result));
 }
 

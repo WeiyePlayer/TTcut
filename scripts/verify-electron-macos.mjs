@@ -61,7 +61,28 @@ try {
   await check('English UI',async()=>{await page.evaluate(async(settings)=>window.ttcut.saveSettings({...settings,language:'en'}),bootstrap.settings);await page.reload();await page.waitForFunction(()=>Boolean(window.ttcut));await page.getByRole('button',{name:'Settings',exact:true}).click();await page.getByText(`Version ${bootstrap.version}`,{exact:true}).waitFor();await page.screenshot({path:path.join(run,'settings-en.png')});await page.evaluate(()=>{window.__events=[];window.ttcut.onTaskEvent(e=>window.__events.push(e));});});
   const video=await check('source import and native probe',async()=>{const selected=await page.evaluate(p=>window.ttcut.acceptDroppedVideo(p),media); const v=await page.evaluate(p=>window.ttcut.probeVideo(p),media);assert.equal(v.width,320);assert.equal(v.native_video.bitDepth,8);return selected;});
   const calibration={video_width:320,video_height:180,points:{top_left:[60,40],top_right:[250,40],bottom_right:[275,145],bottom_left:[40,145]}};
-  await check('actual eleven-sample table Core ML consensus invocation',async()=>{const result=await task('startAutoCalibration',{videoPath:media,device:'auto'});assert.ok(result.type==='calibration-result'||result.code==='AUTO_CALIBRATION_FAILED',JSON.stringify(result));if(result.type==='calibration-result'){assert.equal(result.tableAnalysis.aggregation_rule,'temporal_peak_clusters_geometric_consensus');assert.equal(result.tableAnalysis.sampling.length,11);assert.deepEqual(result.tableAnalysis.sampling.map(sample=>sample.label),Array.from({length:11},(_,index)=>`sample_${String(index+1).padStart(2,'0')}`));}assert.ok(await page.evaluate(()=>window.__events.some(e=>e.type==='progress'&&e.data.stage==='table_inference')));});
+  await check('TableNet D2 Core ML calibration on synthetic input',async()=>{const result=await task('startAutoCalibration',{videoPath:media,device:'auto'});assert.ok(result.type==='calibration-result'||result.code==='AUTO_CALIBRATION_FAILED',JSON.stringify(result));if(result.type==='calibration-result'){assert.equal(result.tableAnalysis.aggregation_rule,'tablenet_d2_median_v1');assert.equal(result.tableAnalysis.sampling.length,12);}assert.ok(await page.evaluate(()=>window.__events.some(e=>e.type==='progress'&&e.data.stage==='table_inference')));});
+  if (process.env.TTCUT_VERIFY_FAST_VIDEO) {
+    const videoPath = path.resolve(process.env.TTCUT_VERIFY_FAST_VIDEO);
+    await page.evaluate(p => window.ttcut.acceptDroppedVideo(p), videoPath);
+    await check('real TableNet D2 calibration and fast v6 Core ML analysis', async () => {
+      const table = await task('startAutoCalibration', {videoPath, device:'auto'});
+      assert.equal(table.type, 'calibration-result', JSON.stringify(table));
+      assert.equal(table.tableAnalysis.aggregation_rule, 'tablenet_d2_median_v1');
+      assert.equal(table.tableAnalysis.sampling.length, 12);
+      const fast = await task('startAnalysis', {
+        videoPath, analysisMode:'fast', calibrationChoice:{method:'none'}, device:'auto',
+        historyVisibility:'deferred', normalizeVariableFrameRate:false,
+      });
+      assert.equal(fast.type, 'analysis-result', JSON.stringify(fast));
+      assert.equal(fast.data.schema_version, 6);
+      const selection = fast.data.rally_recognition.view_selection;
+      assert.equal(selection.samples.length, 12);
+      assert.ok(await page.evaluate(id => window.__events.some(e => e.type === 'progress' && e.data.taskId === id &&
+        e.data.stage === 'view_selection'), fast.taskId));
+      await writeFile(path.join(run,'fast.json'), JSON.stringify(fast.data,null,2));
+    });
+  }
   const input={videoPath:media,calibrationChoice:{method:'manual',calibration},device:'auto',historyVisibility:'visible',normalizeVariableFrameRate:false};
   const analysis=await check('actual BlurBall continuous-visibility Core ML analysis',async()=>{const result=await task('startAnalysis',input);assert.equal(result.type,'analysis-result',JSON.stringify(result));assert.equal(result.data.inference_runtime.engine,'coreml');assert.equal(result.data.schema_version,3);assert.equal(result.data.rally_recognition.method,'continuous_visibility');assert.equal(result.data.rally_recognition.detection_confidence_threshold,0.3);assert.equal(result.data.rally_recognition.board_count.detector,'blurball_trajectory_change');assert.equal(result.data.rally_recognition.board_count.source_sha256,'e1e7674cd1209a6f4deffe5ff0e57633e2859605f031b1c012cb2d16c9f49ea8');assert.ok(Array.isArray(result.data.bounce_times_seconds));assert.equal(result.data.model_provenance.analysis.mode,'full');return result;});
   await check('compatible preview is separate from analysis media',async()=>{const url=await preparePreview(video);assert.notEqual(url,video.mediaUrl);const reopened=await page.evaluate(id=>window.ttcut.openHistory(id),analysis.analysisId);assert.equal(reopened.analysis.video.path,media);});
@@ -242,9 +263,9 @@ try {
     await page.waitForFunction(()=>Number(document.querySelector('.timeline-viewport').dataset.zoom)>1);
     await page.keyboard.down('Meta');await page.mouse.wheel(0,100);await page.keyboard.up('Meta');
     const endHandle=page.locator('.clip-handle.end').last();const oldEnd=Number(await endHandle.getAttribute('aria-valuenow'));const handleBox=await endHandle.boundingBox();
-    await page.mouse.move(handleBox.x+handleBox.width/2,handleBox.y+handleBox.height/2);await page.mouse.down();await page.mouse.move(handleBox.x-25,handleBox.y+handleBox.height/2,{steps:5});await page.mouse.up();
+    await page.mouse.move(handleBox.x+handleBox.width/2,handleBox.y+handleBox.height/2);await page.mouse.down();await page.mouse.move(timelineBox.x+timelineBox.width*0.65,handleBox.y+handleBox.height/2,{steps:5});await page.mouse.up();
     assert.ok(Number(await endHandle.getAttribute('aria-valuenow'))<oldEnd);
-    await page.getByRole('button',{name:'Add rally',exact:true}).click();const trackBox=await page.locator('.timeline-track-window').boundingBox();await page.mouse.click(trackBox.x+trackBox.width*0.875,trackBox.y+trackBox.height/2);
+    await page.getByRole('button',{name:'Add rally',exact:true}).click();const trackBox=await page.locator('.timeline-track-window').boundingBox();await page.mouse.click(trackBox.x+trackBox.width*0.83,trackBox.y+trackBox.height/2);
     await page.locator('.timeline-clip[data-clip-id^="manual_"]').waitFor();assert.equal(await page.locator('.timeline-clip').count(),3);
     await page.getByRole('button',{name:'Delete rally',exact:true}).click();await page.locator('.timeline-clip[data-clip-id^="manual_"]').click();assert.equal(await page.locator('.timeline-clip').count(),2);
     await page.locator('.custom-workspace').click({button:'right',position:{x:2,y:2}});

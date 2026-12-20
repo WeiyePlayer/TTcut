@@ -1,0 +1,436 @@
+{
+  "schema_version": 6,
+  "video": {
+    "path": "C:/video/match.mp4",
+    "duration_seconds": 39.38333333333333,
+    "video_duration_seconds": 39.333333333333336,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30.0,
+    "variable_frame_rate": false,
+    "video_codec": "h264",
+    "audio_codec": "aac",
+    "container": "mp4",
+    "frame_count": 1180
+  },
+  "rallies": [
+    {
+      "id": "rally_001",
+      "index": 1,
+      "source_rally_id": 1,
+      "start_time_seconds": 0.0,
+      "end_time_seconds": 16.5,
+      "kind": "serve_and_play",
+      "has_serve": true,
+      "has_play": true,
+      "touches_video_start": true,
+      "touches_video_end": false,
+      "phases": [
+        {
+          "label": "serve",
+          "start_frame": 1,
+          "end_frame": 27,
+          "start_sec": 0.0,
+          "end_sec": 4.5,
+          "duration_sec": 4.5,
+          "mean_score": 0.37925097813884245
+        },
+        {
+          "label": "play",
+          "start_frame": 28,
+          "end_frame": 99,
+          "start_sec": 4.5,
+          "end_sec": 16.5,
+          "duration_sec": 12.0,
+          "mean_score": 0.5257705394927173
+        }
+      ],
+      "default_clip_start_time_seconds": 3.0,
+      "default_clip_end_time_seconds": 16.7
+    },
+    {
+      "id": "rally_002",
+      "index": 2,
+      "source_rally_id": 2,
+      "start_time_seconds": 21.0,
+      "end_time_seconds": 27.0,
+      "kind": "serve_and_play",
+      "has_serve": true,
+      "has_play": true,
+      "touches_video_start": false,
+      "touches_video_end": false,
+      "phases": [
+        {
+          "label": "serve",
+          "start_frame": 127,
+          "end_frame": 135,
+          "start_sec": 21.0,
+          "end_sec": 22.5,
+          "duration_sec": 1.5,
+          "mean_score": 0.62
+        },
+        {
+          "label": "play",
+          "start_frame": 136,
+          "end_frame": 144,
+          "start_sec": 22.5,
+          "end_sec": 24.0,
+          "duration_sec": 1.5,
+          "mean_score": 0.71
+        },
+        {
+          "label": "play",
+          "start_frame": 151,
+          "end_frame": 162,
+          "start_sec": 25.0,
+          "end_sec": 27.0,
+          "duration_sec": 2.0,
+          "mean_score": 0.74
+        }
+      ],
+      "default_clip_start_time_seconds": 21.0,
+      "default_clip_end_time_seconds": 27.2
+    },
+    {
+      "id": "rally_003",
+      "index": 3,
+      "source_rally_id": 4,
+      "start_time_seconds": 34.0,
+      "end_time_seconds": 37.166666666666664,
+      "kind": "play_only",
+      "has_serve": false,
+      "has_play": true,
+      "touches_video_start": false,
+      "touches_video_end": false,
+      "phases": [
+        {
+          "label": "play",
+          "start_frame": 205,
+          "end_frame": 223,
+          "start_sec": 34.0,
+          "end_sec": 37.166666666666664,
+          "duration_sec": 3.1666666666666665,
+          "mean_score": 0.6343623827685267
+        }
+      ],
+      "default_clip_start_time_seconds": 33.4,
+      "default_clip_end_time_seconds": 37.36666666666667
+    }
+  ],
+  "segments": [
+    {
+      "label": "serve",
+      "start_frame": 1,
+      "end_frame": 27,
+      "start_sec": 0.0,
+      "end_sec": 4.5,
+      "duration_sec": 4.5,
+      "mean_score": 0.37925097813884245
+    },
+    {
+      "label": "play",
+      "start_frame": 28,
+      "end_frame": 99,
+      "start_sec": 4.5,
+      "end_sec": 16.5,
+      "duration_sec": 12.0,
+      "mean_score": 0.5257705394927173
+    },
+    {
+      "label": "other",
+      "start_frame": 100,
+      "end_frame": 126,
+      "start_sec": 16.5,
+      "end_sec": 21.0,
+      "duration_sec": 4.5,
+      "mean_score": 0.75
+    },
+    {
+      "label": "serve",
+      "start_frame": 127,
+      "end_frame": 135,
+      "start_sec": 21.0,
+      "end_sec": 22.5,
+      "duration_sec": 1.5,
+      "mean_score": 0.62
+    },
+    {
+      "label": "play",
+      "start_frame": 136,
+      "end_frame": 144,
+      "start_sec": 22.5,
+      "end_sec": 24.0,
+      "duration_sec": 1.5,
+      "mean_score": 0.71
+    },
+    {
+      "label": "other",
+      "start_frame": 145,
+      "end_frame": 150,
+      "start_sec": 24.0,
+      "end_sec": 25.0,
+      "duration_sec": 1.0,
+      "mean_score": 0.64
+    },
+    {
+      "label": "play",
+      "start_frame": 151,
+      "end_frame": 162,
+      "start_sec": 25.0,
+      "end_sec": 27.0,
+      "duration_sec": 2.0,
+      "mean_score": 0.74
+    },
+    {
+      "label": "other",
+      "start_frame": 163,
+      "end_frame": 204,
+      "start_sec": 27.0,
+      "end_sec": 34.0,
+      "duration_sec": 7.0,
+      "mean_score": 0.78
+    },
+    {
+      "label": "play",
+      "start_frame": 205,
+      "end_frame": 223,
+      "start_sec": 34.0,
+      "end_sec": 37.166666666666664,
+      "duration_sec": 3.1666666666666665,
+      "mean_score": 0.6343623827685267
+    },
+    {
+      "label": "other",
+      "start_frame": 224,
+      "end_frame": 236,
+      "start_sec": 37.166666666666664,
+      "end_sec": 39.333333333333336,
+      "duration_sec": 2.1666666666666665,
+      "mean_score": 0.6632848967192371
+    }
+  ],
+  "rally_recognition": {
+    "method": "mobilenet_v4",
+    "version": 2,
+    "model_id": "mobilenetv4_conv_medium_dual_s1250_ema",
+    "decoder_id": "E5a_sm_moving_average0.50_vit_sc0.15_m1.15_cb0.70",
+    "algorithm": "balanced_viterbi_v1",
+    "analysis_fps": 6,
+    "clip_policy": {
+      "id": "c5_v1",
+      "keep_serve_only": false,
+      "split_merge_max_gap_seconds": 1.5,
+      "min_play_with_serve_seconds": 1.5,
+      "min_play_without_serve_seconds": 2.0,
+      "max_serve_lead_seconds": 1.5,
+      "fallback_lead_seconds": 0.6,
+      "post_roll_seconds": 0.2,
+      "merge_tolerance_seconds": 1e-06
+    },
+    "view_selection": {
+      "method": "tablenet_d2_video_v1",
+      "model": {
+        "id": "tablenet_d2",
+        "checkpoint_sha256": "0328853bb00bd37b37fee36ca95eeefcabd4f54b1b7351011e0cf784ed84d8df",
+        "model_filename": "tablenet_d2.onnx",
+        "model_sha256": "308afba8937e01c3e5a7362e654776fe498eedae01a3cab23814370e5492e133"
+      },
+      "constants": {
+        "sample_count": 12,
+        "max_table_width_16x9": 0.528,
+        "reference_crop_width": 0.75,
+        "side_margin": 0.03,
+        "segment_tolerance": 0.06,
+        "min_reliable_frames": 6,
+        "min_crop_votes": 7,
+        "crop_equals_frame_tolerance": 0.01,
+        "min_presence": 0.5,
+        "max_truncation": 0.5,
+        "min_corner_score": 0.2,
+        "quad_margin_ratio": 0.6
+      },
+      "crop_window": {
+        "x0": 0.125,
+        "x1": 0.875,
+        "y0": 0.0,
+        "y1": 1.0
+      },
+      "width_threshold": 0.528,
+      "samples": [
+        {
+          "index": 0,
+          "requested_time_seconds": 1.638888888888889,
+          "actual_time_seconds": 1.638888888888889,
+          "reliable": true,
+          "failure_reason": null,
+          "left": 0.31,
+          "right": 0.69,
+          "top": 0.42,
+          "bottom": 0.78
+        },
+        {
+          "index": 1,
+          "requested_time_seconds": 4.916666666666667,
+          "actual_time_seconds": 4.916666666666667,
+          "reliable": true,
+          "failure_reason": null,
+          "left": 0.31,
+          "right": 0.69,
+          "top": 0.42,
+          "bottom": 0.78
+        },
+        {
+          "index": 2,
+          "requested_time_seconds": 8.194444444444445,
+          "actual_time_seconds": 8.194444444444445,
+          "reliable": true,
+          "failure_reason": null,
+          "left": 0.31,
+          "right": 0.69,
+          "top": 0.42,
+          "bottom": 0.78
+        },
+        {
+          "index": 3,
+          "requested_time_seconds": 11.472222222222223,
+          "actual_time_seconds": 11.472222222222223,
+          "reliable": true,
+          "failure_reason": null,
+          "left": 0.31,
+          "right": 0.69,
+          "top": 0.42,
+          "bottom": 0.78
+        },
+        {
+          "index": 4,
+          "requested_time_seconds": 14.75,
+          "actual_time_seconds": 14.75,
+          "reliable": true,
+          "failure_reason": null,
+          "left": 0.31,
+          "right": 0.69,
+          "top": 0.42,
+          "bottom": 0.78
+        },
+        {
+          "index": 5,
+          "requested_time_seconds": 18.02777777777778,
+          "actual_time_seconds": 18.02777777777778,
+          "reliable": true,
+          "failure_reason": null,
+          "left": 0.31,
+          "right": 0.69,
+          "top": 0.42,
+          "bottom": 0.78
+        },
+        {
+          "index": 6,
+          "requested_time_seconds": 21.305555555555557,
+          "actual_time_seconds": 21.305555555555557,
+          "reliable": true,
+          "failure_reason": null,
+          "left": 0.31,
+          "right": 0.69,
+          "top": 0.42,
+          "bottom": 0.78
+        },
+        {
+          "index": 7,
+          "requested_time_seconds": 24.583333333333332,
+          "actual_time_seconds": 24.583333333333332,
+          "reliable": true,
+          "failure_reason": null,
+          "left": 0.31,
+          "right": 0.69,
+          "top": 0.42,
+          "bottom": 0.78
+        },
+        {
+          "index": 8,
+          "requested_time_seconds": 27.861111111111114,
+          "actual_time_seconds": 27.861111111111114,
+          "reliable": true,
+          "failure_reason": null,
+          "left": 0.31,
+          "right": 0.69,
+          "top": 0.42,
+          "bottom": 0.78
+        },
+        {
+          "index": 9,
+          "requested_time_seconds": 31.13888888888889,
+          "actual_time_seconds": 31.13888888888889,
+          "reliable": true,
+          "failure_reason": null,
+          "left": 0.31,
+          "right": 0.69,
+          "top": 0.42,
+          "bottom": 0.78
+        },
+        {
+          "index": 10,
+          "requested_time_seconds": 34.416666666666664,
+          "actual_time_seconds": 34.416666666666664,
+          "reliable": true,
+          "failure_reason": null,
+          "left": 0.31,
+          "right": 0.69,
+          "top": 0.42,
+          "bottom": 0.78
+        },
+        {
+          "index": 11,
+          "requested_time_seconds": 37.69444444444445,
+          "actual_time_seconds": 37.69444444444445,
+          "reliable": true,
+          "failure_reason": null,
+          "left": 0.31,
+          "right": 0.69,
+          "top": 0.42,
+          "bottom": 0.78
+        }
+      ],
+      "segments": [
+        {
+          "frame_count": 12,
+          "left": 0.31,
+          "right": 0.69,
+          "top": 0.42,
+          "bottom": 0.78,
+          "width": 0.38,
+          "safe": true,
+          "crop_vote": true
+        }
+      ],
+      "reliable_count": 12,
+      "camera_changes": 0,
+      "crop_votes": 12,
+      "view": "center_4x3",
+      "reason": "table_inside_crop",
+      "timing": {
+        "model_load_seconds": 0.21,
+        "sampling_seconds": 1.4,
+        "inference_seconds": 0.9
+      }
+    }
+  },
+  "fast_model": {
+    "model_id": "mobilenetv4_conv_medium_dual_s1250_ema",
+    "checkpoint_sha256": "19fcdcb5df4e456359dca65b65a5b78a912f3d2406e9023a3d71ddb9ad169d6f",
+    "config_sha256": "03d9d899b71720cc3d35735e1ad0a23aa75e8b2a1eb05122028920b12509321e",
+    "decoder_id": "E5a_sm_moving_average0.50_vit_sc0.15_m1.15_cb0.70",
+    "view": "center_4x3",
+    "preprocessing": "ffmpeg_setpts_fps6_near_center4x3_bicubic_340x255_imagenet_v1",
+    "engine": "onnx",
+    "provider": "cpu",
+    "model_filename": "mobilenetv4_dual1250_4x3_fp32.onnx",
+    "model_sha256": "1a81f61f91a5716a3f24b2bc7d607d20981b6f228d09ea7fa68eb1dc15b2f18d",
+    "runtime_version": "1.24.3",
+    "batch_size": 16,
+    "precision": "float32",
+    "sampling_fps": 6,
+    "sampling_frame_count": 236,
+    "input_width": 340,
+    "input_height": 255
+  }
+}

@@ -488,7 +488,7 @@ final class MediaIntegrationTests: XCTestCase {
     request.operation = "calibrate"
     do {
       let calibration = try await AnalysisClient.run(request, paths: paths) { _ in }
-      XCTAssertEqual(calibration.tableSamples?.count, 11)
+      XCTAssertEqual(calibration.tableAnalysis?.sampling.count, 12)
     } catch let error as TTError {
       // Synthetic pattern footage is not a real table; the HDR gate must not prevent inference.
       XCTAssertEqual(error.code, "AUTO_CALIBRATION_FAILED")
@@ -573,7 +573,7 @@ final class MediaIntegrationTests: XCTestCase {
     do {
       let table = try await AnalysisClient.run(request, paths: paths) { _ in }
       try table.calibration?.validate()
-      XCTAssertEqual(table.tableSamples?.count, 11)
+      XCTAssertEqual(table.tableAnalysis?.sampling.count, 12)
     } catch let error as TTError { XCTAssertEqual(error.code, "AUTO_CALIBRATION_FAILED") }
   }
   func testCancellationStopsProcess() async throws {

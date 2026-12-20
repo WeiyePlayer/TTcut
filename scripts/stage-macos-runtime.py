@@ -9,15 +9,23 @@ STAGE = ROOT / '.runtime/macos'
 ball_metadata = json.loads((NATIVE / 'Resources/Models/compiled/BlurBall.mlmodelc/metadata.json').read_text())
 if len(ball_metadata) != 1 or 'Float16' not in ball_metadata[0].get('computePrecision', ''):
  raise RuntimeError('BlurBall must be converted and compiled as FP16; see macos/ELECTRON.md')
-# Fast mode ships FP16 (CPU + Neural Engine): verified 0 label mismatches and 0.0 s boundary diff
-# across all 5 validation venues (31,802 frames, 333 C3 clips); see docs/fast-mode-validation.md.
-FAST_CHECKPOINT = 'ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9'
-FAST_POLICY = ROOT / 'resources/models/rally_decoder_v4_balanced_viterbi_ep08_6fps.json'
-FAST_POLICY_SHA256 = '07818555c062683faa71f0caf2b6713168d269a00bb055454eedc9a86a66e9c1'
-fast_metadata = json.loads((NATIVE / 'Resources/Models/compiled/MobileNetV4.mlmodelc/metadata.json').read_text())
-if (len(fast_metadata) != 1 or 'Float16' not in fast_metadata[0].get('computePrecision', '')
-  or fast_metadata[0].get('userDefinedMetadata', {}).get('checkpoint_sha256') != FAST_CHECKPOINT):
- raise RuntimeError('MobileNetV4 must be the FP16 conversion of mobilenetv4_v2_ep08_best_f1.pt; see macos/ELECTRON.md')
+# Fast mode ships the dual-view Step 1250 EMA checkpoint as two FP16 Core ML models (one per view)
+# plus TableNet D2 (frozen_D2_v1, CPU only) for view selection and standard-mode calibration.
+FAST_CHECKPOINT = '19fcdcb5df4e456359dca65b65a5b78a912f3d2406e9023a3d71ddb9ad169d6f'
+TABLE_CHECKPOINT = '0328853bb00bd37b37fee36ca95eeefcabd4f54b1b7351011e0cf784ed84d8df'
+FAST_POLICY = ROOT / 'resources/models/rally_decoder_v5_balanced_viterbi_dual1250_6fps.json'
+FAST_POLICY_SHA256 = '03d9d899b71720cc3d35735e1ad0a23aa75e8b2a1eb05122028920b12509321e'
+# name -> (checkpoint, Core ML compute precision); D2 stays FP32 like the Windows ONNX reference.
+MODELS = {'BlurBall': None, 'TableNetD2': (TABLE_CHECKPOINT, 'Float32'),
+          'MobileNetV4Dual4x3': (FAST_CHECKPOINT, 'Float16'), 'MobileNetV4DualFull': (FAST_CHECKPOINT, 'Float16')}
+for name, expected in MODELS.items():
+ if expected is None: continue
+ checkpoint, precision = expected
+ metadata = json.loads((NATIVE / 'Resources/Models/compiled' / f'{name}.mlmodelc/metadata.json').read_text())
+ computed = metadata[0].get('computePrecision', '') if len(metadata) == 1 else ''
+ if (precision not in computed or (precision == 'Float32' and 'Float16' in computed)
+   or metadata[0].get('userDefinedMetadata', {}).get('checkpoint_sha256') != checkpoint):
+  raise RuntimeError(f'{name} must be the {precision} conversion of its frozen checkpoint; see macos/ELECTRON.md')
 if hashlib.sha256(FAST_POLICY.read_bytes()).hexdigest() != FAST_POLICY_SHA256:
  raise RuntimeError(f'Fast-mode decoder policy changed: {FAST_POLICY}')
 def run(*args): return subprocess.check_output(list(map(str,args)),text=True).strip()
@@ -50,7 +58,7 @@ for p in (NATIVE/'Vendor/native/lib').glob('*.dylib'):
  dst=STAGE/'lib'/p.name
  if p.is_symlink(): dst.symlink_to(p.resolve().name)
  else: shutil.copy2(p,dst)
-for name in ['BlurBall','Table','MobileNetV4']: shutil.copytree(NATIVE/'Resources/Models/compiled'/(name+'.mlmodelc'),STAGE/'Models'/(name+'.mlmodelc'))
+for name in MODELS: shutil.copytree(NATIVE/'Resources/Models/compiled'/(name+'.mlmodelc'),STAGE/'Models'/(name+'.mlmodelc'))
 shutil.copy2(FAST_POLICY,STAGE/'Policies'/FAST_POLICY.name)
 for p in list((STAGE/'lib').glob('*.dylib'))+list((STAGE/'bin').iterdir()):
  if p.is_symlink(): continue

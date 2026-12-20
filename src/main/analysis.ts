@@ -3,9 +3,10 @@ import { sendTaskEvent, type TaskEventSink } from './task-events';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
-  MOBILENET_V4,
+  MOBILENET_V4_DUAL,
   analysisRequestSchema,
   analysisResultSchema,
+  mobilenetV4AnalysisResultV6Schema,
   calibrationResultSchema,
   workerEventSchema,
   type AnalysisMode,
@@ -29,6 +30,7 @@ import {
 import { resolveUsableAnalysisComponents, resolveUsableMediaComponents } from './components';
 import { logLine } from './logger';
 import { getHistoryStore } from './history';
+import { HDR_TRANSFERS } from './hdr-transfers';
 import { probeVideo } from './probe';
 import { overallAnalysisProgress } from '../domain/analysis-progress';
 import { requestedAnalysisDevice } from '../domain/analysis-device';
@@ -72,7 +74,9 @@ function workerEnvironment(
     ...analysisProcessEnvironment(process.env),
     ...(includeBlurball ? { TTCUT_BLURBALL_WEIGHTS: components.blurballWeights } : {}),
     ...(includeTrackNet && components.tracknetWeights ? { TTCUT_TRACKNET_WEIGHTS: components.tracknetWeights } : {}),
-    TTCUT_TABLE_ANALYZE_WEIGHTS: components.tableAnalyzeWeights,
+    TTCUT_TABLENET_D2_WEIGHTS: components.tableNetD2Weights,
+    // TableNet D2 samples are decoded (and HDR tone-mapped) by the bundled FFmpeg when present.
+    ...(components.ffmpeg ? { TTCUT_FFMPEG: components.ffmpeg } : {}),
   };
 }
 
@@ -83,14 +87,15 @@ function fastWorkerEnvironment(
 ): NodeJS.ProcessEnv {
   return {
     ...analysisProcessEnvironment(process.env),
-    TTCUT_MOBILENET_V4_WEIGHTS: components.mobilenetV4Weights,
-    TTCUT_MOBILENET_V4_POLICY: components.mobilenetV4Policy,
+    TTCUT_RALLY_4X3_WEIGHTS: components.rally4x3Weights,
+    TTCUT_RALLY_FULL_WEIGHTS: components.rallyFullWeights,
+    TTCUT_TABLENET_D2_WEIGHTS: components.tableNetD2Weights,
+    TTCUT_RALLY_POLICY: components.rallyPolicy,
     TTCUT_FFMPEG: media.ffmpeg,
     TTCUT_FFPROBE: media.ffprobe,
   };
 }
 
-const HDR_TRANSFERS = new Set(['smpte2084', 'arib-std-b67']);
 
 async function runWorker<T>(options: {
   taskId: string;
@@ -231,7 +236,10 @@ export async function startAnalysis(
           task_id: taskId,
           video_path: sourceMetadata.path,
           device: requestedDevice,
-          video_metadata: workerVideoMetadata(sourceMetadata),
+          video_metadata: {
+            ...workerVideoMetadata(sourceMetadata),
+            hdr: HDR_TRANSFERS.has(sourceMetadata.color_transfer ?? ''),
+          },
           calibration_choice: calibrationChoice,
         });
         const calibrationData = await runWorker({
@@ -394,7 +402,7 @@ export async function startAnalysis(
         },
         analysis_mode: 'fast',
         rally_recognition: { method: 'mobilenet_v4' },
-        sampling_fps: MOBILENET_V4.analysis_fps,
+        sampling_fps: MOBILENET_V4_DUAL.analysis_fps,
       }) : analysisRequestSchema.parse({
         schema_version: ballModelProfile === 'tracknet_v1' ? 4 : 5,
         task_id: taskId,
@@ -420,7 +428,8 @@ export async function startAnalysis(
             ballModelProfile === 'tracknet_v1',
           ),
         request,
-        parseResult: (data): AnalysisResultV1 => analysisResultSchema.parse(data),
+        // New fast tasks must be v6 (Step 1250 + C5); never accept v5, a mix or an unknown policy.
+        parseResult: (data): AnalysisResultV1 => (fast ? mobilenetV4AnalysisResultV6Schema : analysisResultSchema).parse(data),
         onProgress: (event) => emitProgress(
           window,
           taskId,
@@ -430,7 +439,7 @@ export async function startAnalysis(
           processingMedia.mode === 'normalized_cfr' ? 'normalized' : 'source',
         ),
       });
-      const data = analysisResultSchema.parse({
+      const data = (fast ? mobilenetV4AnalysisResultV6Schema : analysisResultSchema).parse({
         ...workerResult,
         video: reconcileAnalysisVideoMetadata(workerResult.video, processingMedia.metadata),
         source_video: sourceMetadata,
@@ -517,7 +526,7 @@ export async function startAnalysis(
     variableFrameRate: sourceMetadata.variable_frame_rate,
     calibrationMethod: value.calibrationChoice.method, analysisMode: fast ? 'fast' : effectiveAnalysisMode,
     rallyRecognitionMethod: fast ? 'mobilenet_v4' : ballModelProfile === 'tracknet_v1' ? 'continuous_visibility' : 'hybrid_motion_bounce',
-    ...(fast ? { samplingFps: MOBILENET_V4.analysis_fps } : { confidenceThreshold: 0.30 }),
+    ...(fast ? { samplingFps: MOBILENET_V4_DUAL.analysis_fps } : { confidenceThreshold: 0.30 }),
     normalizeVariableFrameRate: value.normalizeVariableFrameRate,
   })}`).catch(() => undefined);
   return taskId;

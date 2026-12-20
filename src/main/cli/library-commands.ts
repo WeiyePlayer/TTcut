@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { CliError } from '../../shared/cli-protocol';
 import { createCustomClipDraft, customExportSegments } from '../../domain/custom-clips';
-import { exportExclusions } from '../../domain/segments';
+import { exportExclusions, usesFastRollTiers } from '../../domain/segments';
 import {
   customEditorDraftSchema, hasBounceCounts, rallyRecognitionMethod,
   type AppSettings, type ComponentStatus, type CustomEditorDraft, type HistoryRecordV1, type Rally,
@@ -117,7 +117,8 @@ function initialDraft(record: HistoryRecordV1, settings: Pick<AppSettings, 'pre_
   return {
     schema_version: 1,
     clips: createCustomClipDraft(analysis.rallies, settings.pre_roll_seconds, settings.post_roll_seconds,
-      analysis.video.duration_seconds, analysis.video.fps, rallyRecognitionMethod(analysis), exportExclusions(analysis)),
+      analysis.video.duration_seconds, analysis.video.fps, rallyRecognitionMethod(analysis), exportExclusions(analysis),
+      usesFastRollTiers(analysis)),
     playbackMode: 'source',
     outputs: { combined_video: true, rally_videos: false, premiere_xml: false },
   };

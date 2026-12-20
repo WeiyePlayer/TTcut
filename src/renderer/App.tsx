@@ -28,7 +28,7 @@ import {
 import type { AppEvent, BootstrapData, SelectedVideo } from '../shared/api';
 import { DONATION_URL, GITHUB_URL, RELEASES_URL, WEBSITE_URL } from '../shared/urls';
 import { formatTimestamp } from '../domain/time';
-import { createCutGroups, exportExclusions } from '../domain/segments';
+import { createCutGroups, exportExclusions, usesFastRollTiers } from '../domain/segments';
 import { groupHistoryEntries } from '../domain/history-groups';
 import { scoreboardDisplayDimensions, scoreboardName } from '../domain/scoreboard';
 import { createCustomClipDraft, customExportSegments, resolvedSelectedClipScores, setCustomClipSelected, type CustomRallyClip } from '../domain/custom-clips';
@@ -149,8 +149,8 @@ export function App() {
   const [bootstrap, setBootstrap] = useState<BootstrapData | null>(null);
   const [settings, setSettings] = useState<AppSettings>({
     language: 'zh-CN', calibration_method: 'automatic',
-    pre_roll_seconds: 2.5, post_roll_seconds: 1,
-    normalize_variable_frame_rate: false, analysis_mode: 'standard',
+    pre_roll_seconds: 2.5, post_roll_seconds: 2,
+    normalize_variable_frame_rate: false, analysis_mode: 'fast',
   });
   const [view, setView] = useState<View>('auto');
   const [previewGroups, setPreviewGroups] = useState<CutGroup[]>([]);
@@ -515,6 +515,7 @@ export function App() {
         analysis.video.fps,
         rallyRecognitionMethod(analysis),
         exportExclusions(analysis),
+        usesFastRollTiers(analysis),
       ),
       playbackMode: 'source',
       scoreboard: DEFAULT_SCOREBOARD,
@@ -983,6 +984,32 @@ export function App() {
                   value={settings.analysis_mode}
                 />
               </article>
+              <article className="card timing-settings-card">
+                <section className="timing-setting">
+                  <div><h2>{t.preRoll}</h2><p>{t.preRollSettingDetail}</p></div>
+                  <GlassRadioGroup
+                    ariaLabel={t.preRoll}
+                    className="timing-toggle"
+                    idPrefix="settings-pre-roll"
+                    name="settings-pre-roll"
+                    onChange={(pre_roll_seconds) => void saveRolls({ pre_roll_seconds })}
+                    options={([1.5, 2.5, 5] as const).map((value, index) => ({ value, label: [t.short, t.medium, t.long][index] }))}
+                    value={settings.pre_roll_seconds}
+                  />
+                </section>
+                <section className="timing-setting">
+                  <div><h2>{t.postRoll}</h2><p>{t.postRollSettingDetail}</p></div>
+                  <GlassRadioGroup
+                    ariaLabel={t.postRoll}
+                    className="timing-toggle"
+                    idPrefix="settings-post-roll"
+                    name="settings-post-roll"
+                    onChange={(post_roll_seconds) => void saveRolls({ post_roll_seconds })}
+                    options={([0.5, 1, 2, 4] as const).map((value, index) => ({ value, label: [t.veryShort, t.short, t.medium, t.long][index] }))}
+                    value={settings.post_roll_seconds}
+                  />
+                </section>
+              </article>
               <article className="card scoreboard-style-setting">
                 <h2>{t.scoreboardStyle}</h2>
                 <ScoreboardStyleSelector value={settings.scoreboard_style ?? 'classic'} onChange={scoreboard_style => void saveRolls({ scoreboard_style })} translations={t} />
@@ -1040,32 +1067,6 @@ export function App() {
                   ] as const}
                   value={settings.calibration_method}
                 />
-              </article>
-              <article className="card timing-settings-card">
-                <section className="timing-setting">
-                  <div><h2>{t.preRoll}</h2><p>{t.preRollSettingDetail}</p></div>
-                  <GlassRadioGroup
-                    ariaLabel={t.preRoll}
-                    className="timing-toggle"
-                    idPrefix="settings-pre-roll"
-                    name="settings-pre-roll"
-                    onChange={(pre_roll_seconds) => void saveRolls({ pre_roll_seconds })}
-                    options={([1.5, 2.5, 5] as const).map((value, index) => ({ value, label: [t.short, t.medium, t.long][index] }))}
-                    value={settings.pre_roll_seconds}
-                  />
-                </section>
-                <section className="timing-setting">
-                  <div><h2>{t.postRoll}</h2><p>{t.postRollSettingDetail}</p></div>
-                  <GlassRadioGroup
-                    ariaLabel={t.postRoll}
-                    className="timing-toggle"
-                    idPrefix="settings-post-roll"
-                    name="settings-post-roll"
-                    onChange={(post_roll_seconds) => void saveRolls({ post_roll_seconds })}
-                    options={([0.5, 1, 2, 4] as const).map((value, index) => ({ value, label: [t.veryShort, t.short, t.medium, t.long][index] }))}
-                    value={settings.post_roll_seconds}
-                  />
-                </section>
               </article>
               <article className="card components-card">
                 <h2>{t.components}</h2>

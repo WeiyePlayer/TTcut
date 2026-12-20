@@ -1,8 +1,10 @@
-"""Build-time MobileNetV4-Conv-Medium definition for the frozen fast-mode student.
+"""Build-time MobileNetV4-Conv-Medium definition for the frozen fast-mode students.
 
 The layer names and arithmetic match ``timm.create_model("mobilenetv4_conv_medium.e500_r256_in1k")``
-in eval mode with a three-class classifier head, so the frozen ``best_f1.pt``
-(V2 ep08 EMA) loads with ``strict=True`` without requiring ``timm`` at build time.
+in eval mode with a three-class classifier head, so the shipping dual-view Step 1250 EMA
+(``selected.pt``) and the historical V2 ep08 EMA (``best_f1.pt``) load with ``strict=True``
+without requiring ``timm`` at build time. The same weights are exported at two fixed spatial
+sizes: centre 4:3 340x255 and full frame 448x252.
 This module is used only by offline model conversion; neither the Windows nor the
 macOS runtime imports Torch.
 """
@@ -15,6 +17,10 @@ import torch
 from torch import nn
 
 CHECKPOINT_SHA256 = "ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9"
+DUAL_CHECKPOINT_SHA256 = "19fcdcb5df4e456359dca65b65a5b78a912f3d2406e9023a3d71ddb9ad169d6f"
+DUAL_INIT_SHA256 = CHECKPOINT_SHA256
+DUAL_STEP = 1250
+VIEW_SIZES = {"center_4x3": (340, 255), "full_frame": (448, 252)}
 HANDOFF_ONNX_SHA256 = "3af6b91888a7715e3a73b41c5749cdbcb0865daccf3467fc88c1d6f603b74005"
 MODEL_NAME = "mobilenetv4_conv_medium.e500_r256_in1k"
 CLASSES = ("serve", "play", "other")
@@ -214,6 +220,24 @@ def load_student(path: Path) -> MobileNetV4ConvMedium:
         or not isinstance(saved.get("model"), dict)
     ):
         raise RuntimeError("Expected the frozen MobileNetV4-Conv-Medium V2 ep08 EMA (best_f1.pt) checkpoint.")
+    model = MobileNetV4ConvMedium()
+    model.load_state_dict(saved["model"], strict=True)
+    return model.cpu().eval()
+
+
+def load_dual_student(path: Path) -> MobileNetV4ConvMedium:
+    """Shipping fast-mode weights: dual-view mixed fine-tune, Step 1250 EMA (``selected.pt``)."""
+    if sha256(path) != DUAL_CHECKPOINT_SHA256:
+        raise RuntimeError(f"Frozen dual-view fast-mode checkpoint SHA-256 mismatch: {path}")
+    saved = torch.load(path, map_location="cpu", weights_only=False)
+    config = saved.get("config", {}) if isinstance(saved, dict) else {}
+    if (
+        not isinstance(saved, dict)
+        or saved.get("step") != DUAL_STEP
+        or config.get("init_sha256") != DUAL_INIT_SHA256
+        or not isinstance(saved.get("model"), dict)
+    ):
+        raise RuntimeError("Expected the frozen dual-view MobileNetV4-Conv-Medium Step 1250 EMA (selected.pt).")
     model = MobileNetV4ConvMedium()
     model.load_state_dict(saved["model"], strict=True)
     return model.cpu().eval()

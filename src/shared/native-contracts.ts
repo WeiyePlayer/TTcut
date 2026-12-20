@@ -58,11 +58,15 @@ export const nativeEventSchema = z.object({
     precision: z.enum(['float32', 'float16']),
     batchSize: positive.int(),
     samplingFrameCount: positive.int(),
-    inputWidth: z.literal(340),
-    inputHeight: z.literal(255),
+    view: z.enum(['center_4x3', 'full_frame']),
+    inputWidth: z.union([z.literal(340), z.literal(448)]),
+    inputHeight: z.union([z.literal(255), z.literal(252)]),
     osVersion: z.string().min(1),
     preprocessing: z.string().min(1),
   }).strict().optional(),
+  // TableNet D2 records in the shared snake_case shape; contracts.ts validates them strictly.
+  viewSelection: z.record(z.string(), z.unknown()).optional(),
+  tableAnalysis: z.record(z.string(), z.unknown()).optional(),
   video: nativeVideoSchema.optional(), outputPath: z.string().optional(),
   error: z.object({ code: z.string(), message: z.string() }).strict().optional(),
 }).strict();

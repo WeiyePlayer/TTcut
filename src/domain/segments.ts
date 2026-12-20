@@ -10,7 +10,16 @@ import {
   type RallyRecognitionMethod,
   usesDurationHighlights,
 } from '../shared/contracts';
-import { C3_MERGE_TOLERANCE_SECONDS, fastClipEnd, fastClipStart, isSmallRally } from './small-rally-policy';
+import {
+  C3_MERGE_TOLERANCE_SECONDS,
+  c5ClipEnd,
+  fastClipEnd,
+  fastClipStart,
+  isMobilenetV4Rally,
+  isSmallRally,
+  rolledFastClipEnd,
+  rolledFastClipStart,
+} from './small-rally-policy';
 
 const EPSILON = 1e-9;
 export const FINAL_RALLY_TAIL_SECONDS = 1;
@@ -40,18 +49,30 @@ export function clampRollToExclusions(
   return [start, end];
 }
 
+/** Only v6 (Step 1250 + C5) fast results apply the roll tiers; v4/v5 history keeps its saved policy. */
+export function usesFastRollTiers(result: AnalysisResultV1): boolean {
+  return result.schema_version === 6;
+}
+
 export function finalRallyTailSeconds(method: RallyRecognitionMethod): number {
   return method === 'bounce_events' ? FINAL_RALLY_TAIL_SECONDS : 0;
 }
 
-/** Fast results ignore the configured rolls: their own serve-aware policy applies. */
+/**
+ * Fast results start from their own serve-aware policy boundary. v6 results (``rollTiers``) shift
+ * it by the configured pre-roll tier; v4/v5 history ignores the configured rolls.
+ */
 export function rallyLeadInStart(
   rally: Rally,
   preRollSeconds: number,
   method: RallyRecognitionMethod,
   videoDuration?: number,
+  rollTiers = false,
 ): number {
-  if (isFastRecognitionMethod(method) && isSmallRally(rally)) return fastClipStart(rally, method, videoDuration);
+  if (isFastRecognitionMethod(method) && isSmallRally(rally)) {
+    const start = fastClipStart(rally, method, videoDuration);
+    return rollTiers && isMobilenetV4Rally(rally) ? rolledFastClipStart(rally, start, preRollSeconds) : start;
+  }
   const boundary = method === 'continuous_visibility' && 'lead_in_start_time_seconds' in rally
     ? rally.lead_in_start_time_seconds ?? 0 : 0;
   return Math.max(0, rally.start_time_seconds - preRollSeconds, Math.min(rally.start_time_seconds, boundary));
@@ -63,8 +84,12 @@ export function rallyClipEnd(
   postRollSeconds: number,
   videoDuration: number,
   method: RallyRecognitionMethod,
+  rollTiers = false,
 ): number {
   if (isFastRecognitionMethod(method) && isSmallRally(rally)) {
+    if (rollTiers && isMobilenetV4Rally(rally)) {
+      return rolledFastClipEnd(c5ClipEnd(groupEnd, videoDuration), postRollSeconds, videoDuration);
+    }
     return fastClipEnd(rally, groupEnd, videoDuration, method);
   }
   // Only bounce recognition needs the fixed tail; always apply the configured roll.
@@ -126,6 +151,8 @@ export function buildCutGroups(
   videoDuration: number,
   recognitionMethod: RallyRecognitionMethod = 'bounce_events',
   excludedFragments: readonly ExcludedRange[] = [],
+  rollTiers = false,
+  fps = 30,
 ): CutGroup[] {
   if (!Number.isFinite(videoDuration) || videoDuration <= 0) return [];
   if (!Number.isFinite(preRollSeconds) || preRollSeconds < 0) return [];
@@ -166,8 +193,10 @@ export function buildCutGroups(
   for (const group of raw) {
     const firstRally = ordered.find((rally) => rally.id === group.rallyIds[0])!;
     const lastRally = ordered.find((rally) => rally.id === group.rallyIds.at(-1))!;
-    const rollStart = rallyLeadInStart(firstRally, preRollSeconds, recognitionMethod, videoDuration);
-    const rollEnd = rallyClipEnd(lastRally, group.rawEnd, postRollSeconds, videoDuration, recognitionMethod);
+    const rollStart = rallyLeadInStart(firstRally, preRollSeconds, recognitionMethod, videoDuration, rollTiers);
+    let rollEnd = rallyClipEnd(lastRally, group.rawEnd, postRollSeconds, videoDuration, recognitionMethod, rollTiers);
+    // A shortened v6 end still keeps at least one frame after the start.
+    if (rollTiers) rollEnd = Math.max(rollEnd, Math.min(videoDuration, rollStart + 1 / (fps > 0 ? fps : 30)));
     const [start, end] = clampRollToExclusions(rollStart, rollEnd, group.rawStart, group.rawEnd, excludedFragments);
     if (end <= start) continue;
     expandedCandidates.push({ ...group, start, end });
@@ -201,6 +230,8 @@ export function createCutGroups(result: AnalysisResultV1, selection: CutSelectio
     result.video.duration_seconds,
     rallyRecognitionMethod(result),
     exportExclusions(result),
+    usesFastRollTiers(result),
+    result.video.fps,
   );
 }
 

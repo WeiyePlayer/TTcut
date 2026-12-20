@@ -287,7 +287,8 @@ test('neutral controls use the shared hover surface without overriding semantic 
     await expect(preRollToggle.getByRole('radio', { name: '中', exact: true })).toBeChecked();
     await expect(postRollToggle.getByRole('radio', { name: '极短', exact: true })).toBeVisible();
     await expect(postRollToggle.getByRole('radio', { name: '短', exact: true })).toBeVisible();
-    await expect(postRollToggle.getByRole('radio', { name: '短', exact: true })).toBeChecked();
+    await expect(postRollToggle.getByRole('radio', { name: '中', exact: true })).toBeChecked();
+    await page.screenshot({ path: path.join(projectRoot, 'output', 'playwright', 'screenshots', 'settings-rolls.png') });
     await expect(preRollToggle.getByRole('radio', { name: '1.5 s' })).toHaveCount(0);
     // One processing-mode choice replaced the rally-recognition and precision settings.
     await expect(page.getByRole('radiogroup', { name: '回合识别方式' })).toHaveCount(0);

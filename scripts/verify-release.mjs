@@ -58,7 +58,7 @@ async function auditWorker(directory, label) {
   const source = (await Promise.all(files.filter((file) => file.endsWith('.py')).map((file) => readFile(file, 'utf8')))).join('\n');
   check(!/^\s*(?:import torch|from torch)/m.test(source), `${label} imports Torch.`);
   check(relative.includes('requirements-onnx.txt'), `${label} is missing requirements-onnx.txt.`);
-  for (const required of ['ttcut_worker/onnx_models.py', 'ttcut_worker/blurball_predictor.py', 'ttcut_worker/table_analyze.py',
+  for (const required of ['ttcut_worker/onnx_models.py', 'ttcut_worker/blurball_predictor.py', 'ttcut_worker/table_analyze.py', 'ttcut_worker/tablenet_d2.py',
     'ttcut_worker/mobilenet_analysis.py', 'ttcut_worker/mobilenet_decoder.py', 'ttcut_worker/mobilenet_onnx.py', 'ttcut_worker/mobilenet_sampling.py']) {
     check(relative.includes(required), `${label} is missing ${required}.`);
   }
@@ -115,9 +115,9 @@ async function auditPreview(directory, label, stagedManifest = null) {
 }
 
 const manifest = JSON.parse(await readFile(path.join(root, 'resources', 'model-manifest.json'), 'utf8'));
-check(manifest.schema_version === 3 && manifest.opset === 20, 'Model manifest must be schema v3/opset 20.');
-check(JSON.stringify(manifest.models.map((model) => model.filename).sort()) === JSON.stringify(['blurball_best.onnx', 'mobilenetv4_v2_ep08_fp32.onnx', 'table_analyze.onnx']), 'Model manifest must contain exactly the three production ONNX files.');
-check(JSON.stringify((manifest.policies ?? []).map((policy) => policy.filename)) === JSON.stringify(['rally_decoder_v4_balanced_viterbi_ep08_6fps.json']), 'Model manifest must contain exactly the fast-mode decoder policy.');
+check(manifest.schema_version === 4 && manifest.opset === 20, 'Model manifest must be schema v4/opset 20.');
+check(JSON.stringify(manifest.models.map((model) => model.filename).sort()) === JSON.stringify(['blurball_best.onnx', 'mobilenetv4_dual1250_4x3_fp32.onnx', 'mobilenetv4_dual1250_full_fp32.onnx', 'tablenet_d2.onnx']), 'Model manifest must contain exactly the four production ONNX files.');
+check(JSON.stringify((manifest.policies ?? []).map((policy) => policy.filename)) === JSON.stringify(['rally_decoder_v5_balanced_viterbi_dual1250_6fps.json']), 'Model manifest must contain exactly the fast-mode decoder policy.');
 
 for (const removed of [
   'src/main/component-manager.ts', 'src/main/component-import.ts', 'src/main/component-catalog.ts',

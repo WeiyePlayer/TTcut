@@ -135,8 +135,3 @@ def load_blurball(weight_value: str | Path, requested_device: str, dimensions: t
     if session is None:
         session = create_session(path, provider)
     return LoadedBlurBall(session, provider, path, model_sha256(path), _ort().__version__, batch_size=batch_size)
-
-
-def load_table_session(weight_value: str | Path):
-    path = Path(weight_value)
-    return create_session(path, "cpu"), path

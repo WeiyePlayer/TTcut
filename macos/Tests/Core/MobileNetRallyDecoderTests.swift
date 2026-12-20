@@ -35,6 +35,8 @@ final class MobileNetRallyDecoderTests: XCTestCase {
       var raw_rallies: [RawRally]
       var c3_clips: [Clip]
       var export_intervals: [[Double]]
+      var c5_clips: [Clip]
+      var c5_export_intervals: [[Double]]
     }
     var cases: [Case]
   }
@@ -59,7 +61,7 @@ final class MobileNetRallyDecoderTests: XCTestCase {
     }
   }
 
-  func testMatchesReferenceBalancedViterbiAndC3() throws {
+  func testMatchesReferenceBalancedViterbiC3AndC5() throws {
     let url = Bundle.module.url(
       forResource: "mobilenet-v4-parity", withExtension: "json", subdirectory: "Fixtures")!
     let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
@@ -81,11 +83,16 @@ final class MobileNetRallyDecoderTests: XCTestCase {
           [expected.has_serve, expected.has_play, expected.touches_video_start, expected.touches_video_end], item.name)
         assertPhases(actual.phases, expected.phases, item.name)
       }
-      let clips = MobileNetRallyDecoder.c3Clips(recognized.rallies, duration: item.duration)
-      XCTAssertEqual(clips.count, item.c3_clips.count, item.name)
-      let (_, rallies) = MobileNetRallyDecoder.ttcutRallies(recognized, duration: item.duration)
-      XCTAssertEqual(rallies.count, item.c3_clips.count, item.name)
-      for (idx, expected) in item.c3_clips.enumerated() {
+      // The historical C3 lead stays covered; the shipping default is C5.
+      for (lead, expectedClips, expectedExports) in [
+        (MobileNetRallyDecoder.c3MaxServeLeadSeconds, item.c3_clips, item.export_intervals),
+        (MobileNetRallyDecoder.maxServeLeadSeconds, item.c5_clips, item.c5_export_intervals),
+      ] {
+      let clips = MobileNetRallyDecoder.c3Clips(recognized.rallies, duration: item.duration, maxServeLead: lead)
+      XCTAssertEqual(clips.count, expectedClips.count, item.name)
+      let (_, rallies) = MobileNetRallyDecoder.ttcutRallies(recognized, duration: item.duration, maxServeLead: lead)
+      XCTAssertEqual(rallies.count, expectedClips.count, item.name)
+      for (idx, expected) in expectedClips.enumerated() {
         let clip = clips[idx]
         let rally = rallies[idx]
         XCTAssertEqual(clip.rallyID, expected.rally_id, item.name)
@@ -99,10 +106,11 @@ final class MobileNetRallyDecoderTests: XCTestCase {
       }
       let exports = MobileNetRallyDecoder.mergeIntervals(
         rallies.map { ($0.defaultClipStartTimeSeconds, $0.defaultClipEndTimeSeconds) })
-      XCTAssertEqual(exports.count, item.export_intervals.count, item.name)
-      for (actual, expected) in zip(exports, item.export_intervals) {
+      XCTAssertEqual(exports.count, expectedExports.count, item.name)
+      for (actual, expected) in zip(exports, expectedExports) {
         XCTAssertEqual(actual.0, expected[0], accuracy: 1e-6, item.name)
         XCTAssertEqual(actual.1, expected[1], accuracy: 1e-6, item.name)
+      }
       }
     }
   }
@@ -131,6 +139,8 @@ final class MobileNetRallyDecoderTests: XCTestCase {
     var totalRaw = 0
     var totalClips = 0
     var totalExports = 0
+    var totalDelayed = 0
+    let expectedDelayed = ["joplin": 51, "kaiqiu-purple": 42, "liverpool-league": 27, "njttc": 69, "whu-elite": 48]
     for venue in ["joplin", "kaiqiu-purple", "liverpool-league", "njttc", "whu-elite"] {
       let url = URL(fileURLWithPath: dir).appendingPathComponent("\(venue).json")
       let data = try JSONDecoder().decode(VenueFixture.self, from: Data(contentsOf: url))
@@ -139,7 +149,12 @@ final class MobileNetRallyDecoderTests: XCTestCase {
       XCTAssertEqual(recognized.rallies.count, data.raw.count, "\(venue) raw count")
       let clips = MobileNetRallyDecoder.c3Clips(recognized.rallies, duration: data.duration)
       let (_, rallies) = MobileNetRallyDecoder.ttcutRallies(recognized, duration: data.duration)
-      XCTAssertEqual(rallies.count, expectedCounts[venue]!, "\(venue) C3 v2 clips count")
+      XCTAssertEqual(rallies.count, expectedCounts[venue]!, "\(venue) C5 clips count")
+      let legacy = MobileNetRallyDecoder.c3Clips(
+        recognized.rallies, duration: data.duration, maxServeLead: MobileNetRallyDecoder.c3MaxServeLeadSeconds)
+      let delayed = zip(clips, legacy).filter { $0.startSec - $1.startSec > 1e-9 }.count
+      XCTAssertEqual(delayed, expectedDelayed[venue]!, "\(venue) C5 delayed starts")
+      totalDelayed += delayed
       XCTAssertEqual(clips.count, rallies.count, "\(venue) clips vs rallies count")
       XCTAssertTrue(rallies.allSatisfy { $0.kind != "serve_only" }, "\(venue) drops serve_only")
       for (actual, expected) in zip(rallies, clips) {
@@ -160,6 +175,7 @@ final class MobileNetRallyDecoderTests: XCTestCase {
     XCTAssertEqual(totalRaw, 383)
     XCTAssertEqual(totalClips, 323)
     XCTAssertEqual(totalExports, 323)
+    XCTAssertEqual(totalDelayed, 237)
   }
 
   func testC3EdgeCasesAndMergeTolerance() throws {
@@ -192,9 +208,12 @@ final class MobileNetRallyDecoderTests: XCTestCase {
       raw(6, "play_only", [phase("play", 30.0, 32.0)]),
       raw(7, "play_only", [phase("play", 0.2, 2.5)]),
     ]
-    let clips = MobileNetRallyDecoder.c3Clips(rallies, duration: 35.0)
+    let clips = MobileNetRallyDecoder.c3Clips(
+      rallies, duration: 35.0, maxServeLead: MobileNetRallyDecoder.c3MaxServeLeadSeconds)
     XCTAssertEqual(clips.map(\.rallyID), [4, 6, 7])
     XCTAssertEqual(clips[0].startSec, 16.5, accuracy: 1e-9)
+    // C5: the same serve-and-play clip starts 1.5 s before the first play.
+    XCTAssertEqual(MobileNetRallyDecoder.c3Clips(rallies, duration: 35.0)[0].startSec, 17.5, accuracy: 1e-9)
     XCTAssertEqual(clips[0].endSec, 20.7, accuracy: 1e-9)
     XCTAssertEqual(clips[1].startSec, 29.4, accuracy: 1e-9)
     XCTAssertEqual(clips[1].endSec, 32.2, accuracy: 1e-9)
@@ -216,7 +235,8 @@ final class MobileNetRallyDecoderTests: XCTestCase {
       raw(11, "serve_only", [phase("serve", 50.0, 53.0)]),
       raw(12, "play_only", [phase("play", 53.8, 55.6)]),
     ]
-    let splitClips = MobileNetRallyDecoder.c3Clips(splitInput, duration: 60.0)
+    let splitClips = MobileNetRallyDecoder.c3Clips(
+      splitInput, duration: 60.0, maxServeLead: MobileNetRallyDecoder.c3MaxServeLeadSeconds)
     XCTAssertEqual(splitClips.map(\.rallyID), [1, 3, 5, 7, 8, 10, 11])
     XCTAssertEqual(splitClips[0].startSec, 1.0, accuracy: 1e-9)
     XCTAssertEqual(splitClips[0].endSec, 5.37, accuracy: 1e-9)

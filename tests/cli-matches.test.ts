@@ -3,6 +3,8 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import v6 from './fixtures/mobilenet-v4-result-v6.json';
+import { analysisResultSchema } from '../src/shared/contracts';
 import type { AppSettings, ComponentStatus, HistoryRecordV1 } from '../src/shared/contracts';
 import type { AppEvent } from '../src/shared/api';
 import { exportPlanSchema, planScoreConflicts, type PlanExportRequest } from '../src/shared/export-plan';
@@ -84,6 +86,26 @@ describe('matches through the CLI', () => {
   const call = async (command: `matches.${string}`, args: Record<string, unknown>) => (handlers() as Record<string, (value: unknown) => unknown>)[command]!(args) as Promise<Record<string, any>>;
   // What really happened: yellow (left) won 1, 4, 5; Lao Wang (right) won 2, 3, 6.
   const truth = new Map<string, MatchSide>([['p1', 'left'], ['p2', 'right'], ['p3', 'right'], ['p4', 'left'], ['p5', 'left'], ['p6', 'right']]);
+
+  it('applies C5 tiers per v6 point without changing standard or manually added points', async () => {
+    records.get(ID_A)!.analysis = analysisResultSchema.parse(v6);
+    const match_id = 'match_1';
+    await call('matches.create', {
+      players: { left: { name: 'A' }, right: { name: 'B' } }, analysis_ids: [ID_A, ID_B],
+    });
+    await call('matches.update', {
+      match_id, base_revision: 1,
+      add_points: [{ after_point_id: 'p1', source_key: 's1', start_seconds: 18, end_seconds: 19 }],
+    });
+    const preview = await call('matches.plan', { match_id });
+    expect(preview.plan.segments[0]).toMatchObject({ start_seconds: 3.2, end_seconds: 17 });
+    const query = { pre_roll_seconds: 5, post_roll_seconds: 4 };
+    const { plan } = await call('matches.plan', { match_id, ...query });
+    expect(plan.segments[0]).toMatchObject({ start_seconds: 1.9, end_seconds: 18.3 });
+    expect(plan.segments[1]).toMatchObject({ rally_id: null, start_seconds: 13, end_seconds: 23 });
+    expect(plan.segments.at(-1)).toMatchObject({ source_key: 's2', start_seconds: 5, end_seconds: 19 });
+    expect((await matchPlanBuilder(deps)(match_id, query)).plan).toEqual(plan);
+  });
 
   it('judges, reviews and exports "my wins over 8 bounces with the score" exactly once', async () => {
     const created = await call('matches.create', {

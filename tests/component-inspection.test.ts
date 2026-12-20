@@ -13,10 +13,16 @@ vi.mock('../src/main/processes', async (original) => ({
 }));
 import { inspectComponentPaths, type ComponentPaths } from '../src/main/components';
 import { ProcessExecutionError } from '../src/main/processes';
-import { MOBILENET_V4 } from '../src/shared/contracts';
+import { MOBILENET_V4_DUAL, TABLENET_D2 } from '../src/shared/contracts';
 
-const POLICY = MOBILENET_V4.policy_filename;
-const FAST_ONNX = MOBILENET_V4.onnx_filename;
+const POLICY = MOBILENET_V4_DUAL.policy_filename;
+const RALLY_4X3 = MOBILENET_V4_DUAL.views.center_4x3.onnx_filename;
+const RALLY_FULL = MOBILENET_V4_DUAL.views.full_frame.onnx_filename;
+const SOURCES: Record<string, Record<string, string>> = {
+  [TABLENET_D2.onnx_filename]: { source_sha256: TABLENET_D2.checkpoint_sha256 },
+  [RALLY_4X3]: { source_sha256: MOBILENET_V4_DUAL.checkpoint_sha256, view: 'center_4x3' },
+  [RALLY_FULL]: { source_sha256: MOBILENET_V4_DUAL.checkpoint_sha256, view: 'full_frame' },
+};
 
 let paths: ComponentPaths;
 beforeEach(async () => {
@@ -24,27 +30,27 @@ beforeEach(async () => {
   const modelRoot = path.join(mock.root, 'resources', 'models');
   await mkdir(modelRoot, { recursive: true });
   const bytes = Buffer.from('test model');
-  const models = ['blurball_best.onnx', 'table_analyze.onnx', FAST_ONNX].map((filename) => ({
-    filename, size_bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
-    ...(filename === FAST_ONNX ? { source_sha256: MOBILENET_V4.checkpoint_sha256 } : {}),
+  const models = ['blurball_best.onnx', TABLENET_D2.onnx_filename, RALLY_4X3, RALLY_FULL].map((filename) => ({
+    filename, size_bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), ...SOURCES[filename],
   }));
   for (const { filename } of models) await writeFile(path.join(modelRoot, filename), bytes);
   const policySource = path.resolve('resources', 'models', POLICY);
   await copyFile(policySource, path.join(modelRoot, POLICY));
   const policy = await readFile(policySource);
   await writeFile(path.join(mock.root, 'resources', 'model-manifest.json'), JSON.stringify({
-    schema_version: 3, opset: 20, models,
+    schema_version: 4, opset: 20, models,
     policies: [{
       filename: POLICY, size_bytes: policy.length, sha256: createHash('sha256').update(policy).digest('hex'),
-      bound_checkpoint_sha256: MOBILENET_V4.checkpoint_sha256,
+      bound_checkpoint_sha256: MOBILENET_V4_DUAL.checkpoint_sha256,
     }],
   }));
   paths = {
     python: path.join(mock.root, 'python.exe'), runtimeVariant: 'bundled', worker: path.join(mock.root, 'worker'),
     blurballWeights: path.join(modelRoot, 'blurball_best.onnx'), tracknetWeights: null,
-    tableAnalyzeWeights: path.join(modelRoot, 'table_analyze.onnx'),
-    mobilenetV4Weights: path.join(modelRoot, FAST_ONNX),
-    mobilenetV4Policy: path.join(modelRoot, POLICY),
+    tableNetD2Weights: path.join(modelRoot, TABLENET_D2.onnx_filename),
+    rally4x3Weights: path.join(modelRoot, RALLY_4X3),
+    rallyFullWeights: path.join(modelRoot, RALLY_FULL),
+    rallyPolicy: path.join(modelRoot, POLICY),
     ffmpeg: 'ffmpeg.exe', ffprobe: 'ffprobe.exe', mediaEncoder: 'libx264',
   };
   mock.log.mockReset().mockResolvedValue(undefined);
@@ -80,6 +86,21 @@ describe('component failure diagnostics', () => {
     expect(result.analysis).toMatchObject({ available: false, detail: 'MODEL_HASH_MISMATCH' });
     expect(mock.log).toHaveBeenCalledWith('app', 'ERROR', expect.stringContaining('Component check failed (models)'));
     expect(mock.run.mock.calls.some(([, args]) => args.includes('-c'))).toBe(false);
+  });
+
+  it('rejects a manifest whose rally views are swapped or bound to another checkpoint', async () => {
+    const manifestPath = path.join(mock.root, 'resources', 'model-manifest.json');
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    for (const change of [
+      (entry: Record<string, string>) => { if (entry.view === 'center_4x3') entry.view = 'full_frame'; },
+      (entry: Record<string, string>) => { if (entry.view) entry.source_sha256 = 'e'.repeat(64); },
+      (entry: Record<string, string>) => { if (entry.filename === TABLENET_D2.onnx_filename) entry.source_sha256 = 'e'.repeat(64); },
+    ]) {
+      const changed = structuredClone(manifest);
+      changed.models.forEach(change);
+      await writeFile(manifestPath, JSON.stringify(changed));
+      await expect(inspectComponentPaths(paths)).resolves.toMatchObject({ analysis: { available: false, detail: 'MODEL_MANIFEST_INVALID' } });
+    }
   });
 
   it('keeps the original failure when logging is unavailable', async () => {

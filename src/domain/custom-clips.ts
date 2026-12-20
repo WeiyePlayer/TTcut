@@ -156,12 +156,13 @@ export function createCustomClipDraft(
   fps: number,
   recognitionMethod: RallyRecognitionMethod = 'bounce_events',
   excluded: readonly ExcludedRange[] = [],
+  rollTiers = false,
 ): CustomRallyClip[] {
   const minimumDuration = frameDuration(fps);
   const clips = orderedRallies(rallies).map((rally) => {
     const [boundedStart, boundedEnd] = clampRollToExclusions(
-      rallyLeadInStart(rally, preRollSeconds, recognitionMethod, videoDuration),
-      rallyClipEnd(rally, rally.end_time_seconds, postRollSeconds, videoDuration, recognitionMethod),
+      rallyLeadInStart(rally, preRollSeconds, recognitionMethod, videoDuration, rollTiers),
+      rallyClipEnd(rally, rally.end_time_seconds, postRollSeconds, videoDuration, recognitionMethod, rollTiers),
       rally.start_time_seconds, rally.end_time_seconds, excluded,
     );
     let defaultStart = seconds(boundedStart);

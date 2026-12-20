@@ -1,17 +1,30 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "analysis_fps": 6.0,
   "class_order": [
     "serve",
     "play",
     "other"
   ],
-  "checkpoint_sha256": "ec790ac03f0e09ec1db4f204db815d9265b2e551d6baced9483dafe2dab02aa9",
-  "model_id": "mobilenetv4_conv_medium_v2_ep08_ema",
+  "checkpoint_sha256": "19fcdcb5df4e456359dca65b65a5b78a912f3d2406e9023a3d71ddb9ad169d6f",
+  "model_id": "mobilenetv4_conv_medium_dual_s1250_ema",
   "decoder_id": "E5a_sm_moving_average0.50_vit_sc0.15_m1.15_cb0.70",
   "algorithm": "balanced_viterbi_v1",
-  "clip_policy_id": "c3_v2",
-  "preprocessing": "ffmpeg_setpts_fps6_near_center4x3_bicubic_340x255_imagenet_v1",
+  "clip_policy_id": "c5_v1",
+  "preprocessing": {
+    "center_4x3": {
+      "sdr": "ffmpeg_setpts_fps6_near_center4x3_bicubic_340x255_imagenet_v1",
+      "hdr": "ffmpeg_setpts_fps6_near_hable_center4x3_bicubic_340x255_imagenet_v1",
+      "input_width": 340,
+      "input_height": 255
+    },
+    "full_frame": {
+      "sdr": "ffmpeg_setpts_fps6_near_fullfit_bicubic_448x252_pad0_imagenet_v1",
+      "hdr": "ffmpeg_setpts_fps6_near_hable_fullfit_bicubic_448x252_pad0_imagenet_v1",
+      "input_width": 448,
+      "input_height": 252
+    }
+  },
   "decoder": {
     "serve_bias": 0.0,
     "serve_multiplier": 1.15,
@@ -51,12 +64,12 @@
     "post_lookback": null
   },
   "clip_policy": {
-    "id": "c3_v2",
+    "id": "c5_v1",
     "keep_serve_only": false,
     "split_merge_max_gap_seconds": 1.5,
     "min_play_with_serve_seconds": 1.5,
     "min_play_without_serve_seconds": 2.0,
-    "max_serve_lead_seconds": 2.5,
+    "max_serve_lead_seconds": 1.5,
     "fallback_lead_seconds": 0.6,
     "post_roll_seconds": 0.2,
     "merge_tolerance_seconds": 1e-06

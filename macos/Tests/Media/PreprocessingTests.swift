@@ -1,11 +1,17 @@
 import TTNative
+import TTcutCore
 import XCTest
 
 final class PreprocessingTests: XCTestCase {
   struct Fixture: Decodable {
+    struct D2Input: Decodable {
+      var width: Int
+      var height: Int
+      var indices: [Int]
+      var values: [Float]
+    }
     var blur: [Float]
-    var tableIndices: [Int]
-    var tableValues: [Float]
+    var tablenetD2: [D2Input]
     var heatmap: [Float]
     var detections: [[Double]]
   }
@@ -26,11 +32,29 @@ final class PreprocessingTests: XCTestCase {
       XCTAssertEqual(tt_prepare_blurball(&frame, 3, 4, 57, 40, 40, 24, &blur), 0)
       XCTAssertEqual(blur.count, expected.blur.count)
       XCTAssertLessThanOrEqual(zip(blur, expected.blur).map { abs($0 - $1) }.max()!, 1e-6)
-      var table = [Float](repeating: 0, count: 3 * 1600 * 896)
-      XCTAssertEqual(tt_prepare_table(&frame, &table), 0)
-      for (index, value) in zip(expected.tableIndices, expected.tableValues) {
-        XCTAssertEqual(table[index], value, accuracy: 1e-6, "Table input at \(index)")
+    }
+    for input in expected.tablenetD2 {
+      // The same byte pattern as BGR; the Python reference reversed it to RGB.
+      let bytes: [UInt8] = (0..<(input.width * input.height * 3)).map { index in
+        let x = index / 3 % input.width
+        let y = index / (3 * input.width)
+        return UInt8((x * 17 + y * 29 + (index % 3) * 71) % 256)
       }
+      let box = TableNetD2.Letterbox(width: input.width, height: input.height)
+      var table = [Float](repeating: 0, count: 3 * TableNetD2.inputWidth * TableNetD2.inputHeight)
+      bytes.withUnsafeBufferPointer { pixels in
+        var frame = TTFrame(
+          bytes: pixels.baseAddress, width: Int32(input.width), height: Int32(input.height),
+          stride: Int32(input.width * 3), index: 0, time: 0)
+        XCTAssertEqual(tt_prepare_tablenet_d2(
+          &frame, Int32(box.thumbWidth), Int32(box.thumbHeight), box.scale, box.offsetX, box.offsetY, &table), 0)
+      }
+      // OpenCV area/linear resampling is the same library on both sides; allow one 8-bit step.
+      for (index, value) in zip(input.indices, input.values) {
+        XCTAssertEqual(table[index], value, accuracy: 1.0 / 255 / 0.224 + 1e-5, "D2 \(input.width)x\(input.height) at \(index)")
+      }
+      let close = zip(input.indices, input.values).filter { abs(table[$0] - $1) <= 1e-5 }.count
+      XCTAssertGreaterThanOrEqual(Double(close) / Double(input.indices.count), 0.98, "\(input.width)x\(input.height)")
     }
     var output = [TTDetection](repeating: TTDetection(), count: 16)
     let count = tt_decode_heatmap(expected.heatmap, 40, 24, 0.5, 3, 4, 57, 40, &output, 16)
@@ -40,23 +64,5 @@ final class PreprocessingTests: XCTestCase {
       XCTAssertEqual(actual.y, reference[1], accuracy: 1e-5)
       XCTAssertEqual(actual.confidence, reference[2], accuracy: 1e-5)
     }
-  }
-
-  func testTablePeakCandidatesUseNinePixelSuppressionAndConfidenceOrder() {
-    var heatmap = [Float](repeating: 0, count: 12 * 12)
-    heatmap[2 * 12 + 2] = 0.8
-    heatmap[3 * 12 + 3] = 0.7
-    heatmap[10 * 12 + 10] = 0.9
-    var peaks = [TTDetection](repeating: TTDetection(), count: 12)
-
-    let count = tt_table_peak_candidates(heatmap, 12, 12, 120, 120, 0.15, &peaks, 12)
-
-    XCTAssertEqual(count, 2)
-    XCTAssertEqual(peaks[0].confidence, 0.9, accuracy: 1e-6)
-    XCTAssertEqual(peaks[0].x, 104.5, accuracy: 1e-6)
-    XCTAssertEqual(peaks[0].y, 104.5, accuracy: 1e-6)
-    XCTAssertEqual(peaks[1].confidence, 0.8, accuracy: 1e-6)
-    XCTAssertEqual(peaks[1].x, 24.5, accuracy: 1e-6)
-    XCTAssertEqual(peaks[1].y, 24.5, accuracy: 1e-6)
   }
 }
