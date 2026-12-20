@@ -19,8 +19,11 @@ _UI_: 参与剪辑的视频
 
 An immutable ONNX graph bundled with the Windows application and verified by
 filename, size, SHA-256, opset, source-checkpoint hash, and tensor contract
-before packaging. Production packages contain `blurball_best.onnx` and
-`table_analyze.onnx`; PyTorch checkpoints and TrackNet weights are not shipped.
+before packaging. Production packages contain exactly four: `blurball_best.onnx`,
+`tablenet_d2.onnx` (TableNet D2, shared by fast-mode view selection and standard-mode
+automatic calibration) and the two fast-mode rally inputs
+`mobilenetv4_dual1250_4x3_fp32.onnx` / `mobilenetv4_dual1250_full_fp32.onnx`; PyTorch
+checkpoints and TrackNet weights are not shipped.
 
 ## BlurBall Analysis Mode
 

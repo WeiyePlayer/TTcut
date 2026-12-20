@@ -9,8 +9,10 @@ Windows x64 生产包固定携带：
 - OpenCV 4.13.0.92
 - `onnxruntime-directml` 1.24.3
 - 支持 `libx264` 和 `libx265` 的同一套 FFmpeg/ffprobe
-- `blurball_best.onnx` 与 `table_analyze.onnx`
-- 快速模式的 `mobilenetv4_v2_ep08_fp32.onnx` 与解码策略 `rally_decoder_v4_balanced_viterbi_ep08_6fps.json`
+- `blurball_best.onnx`
+- 球桌模型 `tablenet_d2.onnx`（TableNet D2，快速模式选画面与标准模式自动标定共用）
+- 快速模式 Step 1250 的两种输入 `mobilenetv4_dual1250_4x3_fp32.onnx`、`mobilenetv4_dual1250_full_fp32.onnx`
+  与解码策略 `rally_decoder_v5_balanced_viterbi_dual1250_6fps.json`
 
 构建目录为 `.runtime/windows`，安装后的目录为
 `<resources>/windows`。Worker 分别位于 `.runtime/worker` 和
@@ -28,28 +30,43 @@ node scripts/verify-model-assets.mjs
 node scripts/stage-windows-resources.mjs
 ```
 
-快速模式源权重 `mobilenetv4_v2_ep08_best_f1.pt`（MobileNetV4-Conv-Medium V2 ep08 EMA）用
-`TTCUT_MOBILENET_V4_SOURCE` 交给 `scripts/fetch-model-assets.mjs`，SHA-256 必须为
-`ec790ac0…`。解码策略 JSON（Balanced Viterbi + C3）已随仓库提交（`.gitattributes`
-禁止换行转换），其 SHA-256 必须为 `76604e26…`。
+源权重通过环境变量交给 `scripts/fetch-model-assets.mjs`，复制到 `resources/models/` 并核对 SHA-256：
 
-`resources/model-manifest.json`（schema 3）记录 opset、转换工具版本、ONNX 文件名、
-大小、SHA-256、源 `.pt` 哈希及输入输出契约。源 `.pt` 只用于转换和
-回归，不进入暂存目录或安装包。转换脚本执行 ONNX checker、CPU 数值
-回归、阈值判定、Argmax 和峰值候选门禁。
+| 变量 | 源文件 | SHA-256 |
+|---|---|---|
+| `TTCUT_BLURBALL_SOURCE` | `blurball_best.pt` | 见清单 |
+| `TTCUT_TABLENET_D2_SOURCE` | D2 开发包 `reference/best_crop.pt` | `0328853b…` |
+| `TTCUT_RALLY_DUAL_SOURCE` | 双画面 Step 1250 EMA `selected.pt` | `19fcdcb5…` |
+
+解码策略 JSON（Balanced Viterbi + C5，schema 3）已随仓库提交（`.gitattributes`
+禁止换行转换），其 SHA-256 必须为 `03d9d899…`。`export-onnx-models.py` 默认保留清单中
+已登记且摘要一致的 `blurball_best.onnx`，只在加 `--reexport-blurball` 时重新导出。
+
+`resources/model-manifest.json`（schema 4）记录 opset、转换工具版本、ONNX 文件名、
+大小、SHA-256、源 `.pt` 哈希及输入输出契约，两份回合模型另记 `view`。源 `.pt` 只用于转换和
+回归，不进入暂存目录或安装包。转换脚本执行 ONNX checker 与 CPU 数值回归。
+当前清单中 D2 与两份回合模型的摘要来自 macOS arm64 导出；正式发布前须在 Windows
+构建机用清单记录的导出环境重新导出并提交清单。
 
 BlurBall 图使用动态批次与宽高，输出 scale-0 logits。CPU 批次为 4；
-DirectML 批次固定为 16，尾批补零并裁剪输出。球桌图输入固定为
-`[1,3,896,1600]`，输出为 `[1,4,224,400]`，且只在 CPU provider 上运行。
+DirectML 批次固定为 16，尾批补零并裁剪输出。
 
-MobileNetV4 图输入固定空间尺寸 `[batch,3,255,340]`（中心 4:3 裁剪 + bicubic 缩放
-RGB24），输出 `[batch,3]` logits（serve/play/other）。DirectML 按 32/16/8/4/2/1 探测
-批次并按模型 SHA-256 独立缓存（与旧模型和 BlurBall 隔离），失败时整次分析改用 CPU
-（批次 16）。清单的 `policies` 项把 Balanced Viterbi + C3 策略 JSON 绑定到同一源权重；
-`verify-model-assets.mjs`、`stage-windows-resources.mjs` 和 `verify-release.mjs`
-都核对该绑定。macOS 对应资产为 FP16 CPU/NE Core ML `MobileNetV4.mlmodelc` 与
-`Policies/` 下的同一策略文件，见 `macos/ELECTRON.md`。验证记录见
-[快速模式验证](fast-mode-validation.md)。
+TableNet D2 输入 `[batch,3,288,512]`（ImageNet 归一化，letterbox 填充 114），输出九通道
+关键点热图 `[batch,9,72,128]` 和 visibility、presence、truncation 三个 logits，只在 CPU
+provider 上运行。每个视频取 12 个中心采样帧：快速模式据此整段选择中心 4:3 或全画面，
+标准模式取相互一致帧（≥6 帧）的中位数四角点。帧由随包 FFmpeg 按 `-ss` 解码（HDR 经 Hable
+色调映射），未配置 FFmpeg 的开发环境退回 OpenCV。
+
+回合模型两份图来自同一 Step 1250 权重：中心 4:3 为 `[batch,3,255,340]`（裁剪 + bicubic
+缩放），全画面为 `[batch,3,252,448]`（等比 bicubic 缩放后居中黑边填充），输出均为
+`[batch,3]` logits（serve/play/other）。DirectML 按 32/16/8/4/2/1 探测批次并按模型
+SHA-256 独立缓存，失败时整次分析改用 CPU（批次 16）。清单的 `policies` 项把 Balanced
+Viterbi + C5 策略 JSON 绑定到同一源权重；`verify-model-assets.mjs`、
+`stage-windows-resources.mjs` 和 `verify-release.mjs` 都核对该绑定，`verify-release.mjs`
+要求安装包恰好包含上述四个 ONNX。macOS 对应资产为 FP32 CPU Core ML `TableNetD2.mlmodelc`、
+FP16 CPU/NE `MobileNetV4Dual4x3.mlmodelc` / `MobileNetV4DualFull.mlmodelc` 与
+`Policies/` 下的同一策略文件，见 `macos/ELECTRON.md`。设计与验收见
+[快速模式 V3 + C5](fast-mode-v3-c5.md)，历史验证记录见[快速模式验证](fast-mode-validation.md)。
 
 ## 运行时暂存
 
