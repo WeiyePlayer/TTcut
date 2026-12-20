@@ -29,12 +29,19 @@ export const C3_MERGE_TOLERANCE_SECONDS = MOBILENET_V4.merge_tolerance_seconds;
 export const C5_MAX_SERVE_LEAD_SECONDS = MOBILENET_V4_DUAL.max_serve_lead_seconds;
 
 /**
+ * v6 clips end this long after the rally before the post-roll tier applies. The saved
+ * ``default_clip_end_time_seconds`` keeps the model policy's 0.2 s so existing records still
+ * validate; the cut boundary is derived from the rally end instead.
+ */
+export const C5_CLIP_END_PAD_SECONDS = 0.5;
+
+/**
  * Fast-mode (v6) roll tiers. The stored pre/post-roll seconds are shared with standard mode;
  * fast mode maps each stored value to a delta on the C5 default boundary (positive = earlier
- * start / later end). Unknown values fall back to the default tier ("medium" pre, "short" post).
+ * start / later end). Unknown values fall back to the medium tier.
  */
-export const FAST_PRE_ROLL_DELTAS: ReadonlyMap<number, number> = new Map([[1.5, -0.5], [2.5, 0], [5, 0.8]]);
-export const FAST_POST_ROLL_DELTAS: ReadonlyMap<number, number> = new Map([[0.5, -0.3], [1, 0], [2, 0.5], [4, 1]]);
+export const FAST_PRE_ROLL_DELTAS: ReadonlyMap<number, number> = new Map([[1.5, -0.2], [2.5, 0.3], [5, 1.1]]);
+export const FAST_POST_ROLL_DELTAS: ReadonlyMap<number, number> = new Map([[0.5, 0], [1, 0.3], [2, 0.8], [4, 1.3]]);
 
 const warnedRollValues = new Set<string>();
 function rollDelta(table: ReadonlyMap<number, number>, value: number, kind: 'pre' | 'post'): number {
@@ -45,7 +52,7 @@ function rollDelta(table: ReadonlyMap<number, number>, value: number, kind: 'pre
     warnedRollValues.add(key);
     console.warn(`Unknown ${kind}-roll value ${value}; fast mode uses the medium tier.`);
   }
-  return kind === 'pre' ? 0 : FAST_POST_ROLL_DELTAS.get(2)!;
+  return kind === 'pre' ? FAST_PRE_ROLL_DELTAS.get(2.5)! : FAST_POST_ROLL_DELTAS.get(2)!;
 }
 
 export function fastPreRollDelta(preRollSeconds: number): number {
@@ -65,6 +72,11 @@ export function rolledFastClipStart(rally: MobilenetV4Rally, defaultStart: numbe
   const upper = firstPlay ? firstPlay.start_sec : rally.start_time_seconds;
   if (defaultStart > upper) return defaultStart;
   return Math.min(upper, Math.max(0, defaultStart - fastPreRollDelta(preRollSeconds)));
+}
+
+/** v6 default end: ``C5_CLIP_END_PAD_SECONDS`` after the (group) rally end, bounded by the source. */
+export function c5ClipEnd(groupEnd: number, videoDuration: number): number {
+  return Math.min(videoDuration, Math.min(videoDuration, groupEnd) + C5_CLIP_END_PAD_SECONDS);
 }
 
 /** v6 end with the post-roll tier, bounded by the source; callers keep it a frame after the start. */

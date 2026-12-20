@@ -24,7 +24,7 @@ export const DURATION_HIGHLIGHT_SECONDS = {
 } as const;
 export const BALL_MODEL_PROFILE_VALUES = ['tracknet_v1', 'blurball_v1'] as const;
 export const ANALYSIS_MODE_VALUES = ['standard', 'fast'] as const;
-export const ANALYSIS_MODE_DEFAULT = 'standard' as const;
+export const ANALYSIS_MODE_DEFAULT = 'fast' as const;
 export const MOBILENET_SMALL = {
   checkpoint_sha256: '3ae84a103f1ba6a7e1662c465a17ab2899f4764d5b4380a189da82774f4f459a',
   config_sha256: '1296809b240496f31e4df6e7c1a12ae3dfc44a6330f48c5ab9471f828a92cf5f',

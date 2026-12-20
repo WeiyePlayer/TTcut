@@ -36,12 +36,12 @@ function bounds(item: MobilenetV4Rally, pre: number, post: number, duration = 60
 
 describe('fast-mode (v6) roll tiers', () => {
   it.each([
-    ['medium / short keeps C5', longServe, 2.5, 1, [10.5, 15.2]],
-    ['medium / medium adds the default 0.5 s', longServe, 2.5, 2, [10.5, 15.7]],
-    ['long / long moves both outward', longServe, 5, 4, [9.7, 16.2]],
-    ['short / shortest moves both inward', longServe, 1.5, 0.5, [11.0, 14.9]],
-    ['a later start never cuts into play', shortServe, 1.5, 2, [10.2, 14.7]],
-    ['the start never goes below zero', playOnly, 5, 2, [0, 2.9]],
+    ['shortest after keeps the 0.5 s C5 end', longServe, 1.5, 0.5, [10.7, 15.5]],
+    ['medium / short moves both 0.3 s outward', longServe, 2.5, 1, [10.2, 15.8]],
+    ['medium / medium is the default', longServe, 2.5, 2, [10.2, 16.3]],
+    ['long / long moves both furthest outward', longServe, 5, 4, [9.4, 16.8]],
+    ['a later start never cuts into play', shortServe, 1.5, 2, [10.2, 15.3]],
+    ['the start never goes below zero', playOnly, 5, 2, [0, 3.5]],
   ] as const)('%s', (_name, item, pre, post, expected) => {
     const [start, end] = bounds(item, pre, post);
     expect(start).toBeCloseTo(expected[0], 9);
@@ -50,18 +50,19 @@ describe('fast-mode (v6) roll tiers', () => {
 
   it('never runs past the source end', () => {
     const [start, end] = bounds(atEnd, 2.5, 4, 40);
-    expect([start, end]).toEqual([37, 40]);
+    expect(start).toBeCloseTo(36.7, 9);
+    expect(end).toBe(40);
   });
 
   it('maps unknown stored values to the medium tier', () => {
-    expect(fastPreRollDelta(3)).toBe(0);
-    expect(fastPostRollDelta(3)).toBe(0.5);
+    expect(fastPreRollDelta(3)).toBe(0.3);
+    expect(fastPostRollDelta(3)).toBe(0.8);
   });
 
   it('merges clips that touch after the deltas and still respects exclusions', () => {
     const first = rally(1, [phase('serve', 10, 11), phase('play', 11, 14)], 10, 14.2);
     const second = rally(2, [phase('serve', 15, 16), phase('play', 16, 19)], 15, 19.2);
-    expect(buildCutGroups([first, second], 2.5, 1, 60, 'mobilenet_v4', [], true)).toHaveLength(2);
+    expect(buildCutGroups([first, second], 1.5, 0.5, 60, 'mobilenet_v4', [], true)).toHaveLength(2);
     const merged = buildCutGroups([first, second], 5, 4, 60, 'mobilenet_v4', [], true);
     expect(merged).toHaveLength(1);
     expect(merged[0]!.rallyIds).toEqual(['rally_001', 'rally_002']);
@@ -82,10 +83,15 @@ describe('fast-mode (v6) roll tiers', () => {
         .toEqual(createCutGroups(v5, selection(2.5, 1)).map((group) => [group.start, group.end]));
     }
     const groups = createCutGroups(v6, selection(2.5, 1));
-    expect(groups.map((group) => [group.start, group.end])).toEqual([[3, 16.7], [21, 27.2], [33.4, 37.36666666666667]]);
+    // Medium before (0.3 s earlier) and short after (0.5 s C5 end, then 0.3 s later).
+    expect(groups.map((group) => [group.start, group.end])).toEqual([
+      [expect.closeTo(2.7, 9), expect.closeTo(17.3, 9)],
+      [expect.closeTo(20.7, 9), expect.closeTo(27.8, 9)],
+      [expect.closeTo(33.1, 9), expect.closeTo(37.96666666666667, 9)],
+    ]);
     const rolled = createCutGroups(v6, selection(5, 2));
-    expect(rolled[0]!.start).toBeCloseTo(2.2, 9);
-    expect(rolled[0]!.end).toBeCloseTo(17.2, 9);
+    expect(rolled[0]!.start).toBeCloseTo(1.9, 9);
+    expect(rolled[0]!.end).toBeCloseTo(17.8, 9);
   });
 
   it('starts custom drafts from the same rolled boundaries and never re-applies them after editing', () => {

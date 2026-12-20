@@ -150,7 +150,7 @@ export function App() {
   const [settings, setSettings] = useState<AppSettings>({
     language: 'zh-CN', calibration_method: 'automatic',
     pre_roll_seconds: 2.5, post_roll_seconds: 2,
-    normalize_variable_frame_rate: false, analysis_mode: 'standard',
+    normalize_variable_frame_rate: false, analysis_mode: 'fast',
   });
   const [view, setView] = useState<View>('auto');
   const [previewGroups, setPreviewGroups] = useState<CutGroup[]>([]);
@@ -1054,7 +1054,7 @@ export function App() {
                 />
               </article>
               <article className="card setting-card">
-                <div><h2>{settings.language === 'zh-CN' ? '球台标定' : 'Table calibration'}</h2><p>{settings.language === 'zh-CN' ? '选择标准模式单视频流程使用的球台标定方式。自动标定从视频中均匀取 12 帧识别球桌，取至少 6 帧位置一致的结果；找不到稳定球桌或画面中有多个机位时，改为手动标定。多任务会先自动标定，失败项目可手动补充。' : 'Choose the calibration method for single standard-mode videos. Automatic calibration finds the table in 12 evenly spaced frames and uses it when at least 6 agree; with no stable table or several camera positions it asks for manual calibration. Batch tasks calibrate automatically first, with manual recovery for failed items.'}</p></div>
+                <div><h2>{settings.language === 'zh-CN' ? '球台标定' : 'Table calibration'}</h2><p>{settings.language === 'zh-CN' ? '选择单视频流程使用的球台标定方式。多任务会先自动标定，失败项目可手动补充。' : 'Choose the calibration method for single videos. Batch tasks calibrate automatically first, with manual recovery for failed items.'}</p></div>
                 <GlassRadioGroup
                   ariaLabel={settings.language === 'zh-CN' ? '球台标定方式' : 'Table calibration method'}
                   className="compact"

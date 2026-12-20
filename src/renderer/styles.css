@@ -617,7 +617,7 @@ td input { accent-color: var(--blue); }
 .contact-author-qr span { text-align: center; font-size: 11px; line-height: 1.35; }
 .update-detail { grid-column: 1 / -1; padding-top: 10px; border-top: 1px solid var(--line); }
 .setting-card, .actions-card { min-height: 60px; padding: 10px 16px; display: flex; align-items: center; gap: 14px; }
-.setting-card .glass-radio-group { margin-left: auto; }
+.setting-card .glass-radio-group { flex-shrink: 0; margin-left: auto; }
 .setting-card .setting-note { margin-top: 6px; color: var(--muted); font-size: 12px; }
 .setting-card .setting-error { color: var(--red, #c62828); }
 .platform-card > div { margin-right: auto; }

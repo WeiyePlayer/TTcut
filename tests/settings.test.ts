@@ -30,7 +30,7 @@ describe('settings migration', () => {
       pre_roll_seconds: 5, post_roll_seconds: 0.5,
       normalize_variable_frame_rate: false,
       scoreboard_style: 'classic',
-      analysis_mode: 'standard',
+      analysis_mode: 'fast',
     });
   });
 
@@ -71,7 +71,7 @@ describe('settings migration', () => {
       language: 'zh-CN', calibration_method: 'automatic', pre_roll_seconds: 2.5, post_roll_seconds: 2,
       normalize_variable_frame_rate: false,
       scoreboard_style: 'classic',
-      analysis_mode: 'standard',
+      analysis_mode: 'fast',
     });
     expect(JSON.parse(await readFile(path.join(state.userData, 'settings.json'), 'utf8'))).not.toHaveProperty('ball_model_profile');
   });
@@ -83,10 +83,10 @@ describe('settings migration', () => {
     }), 'utf8');
     const settings = await loadSettings();
     // The retired BlurBall `two_stage` value never becomes a processing mode.
-    expect(settings.analysis_mode).toBe('standard');
+    expect(settings.analysis_mode).toBe('fast');
     await saveSettings(settings);
     const persisted = JSON.parse(await readFile(path.join(state.userData, 'settings.json'), 'utf8')) as Record<string, unknown>;
-    expect(persisted.analysis_mode).toBe('standard');
+    expect(persisted.analysis_mode).toBe('fast');
     expect(persisted.normalize_variable_frame_rate).toBe(false);
     expect(persisted).not.toHaveProperty('blurball_confidence_threshold');
   });
@@ -99,16 +99,16 @@ describe('settings migration', () => {
     expect(await loadSettings()).not.toHaveProperty('rally_recognition_method');
   });
 
-  it('defaults the processing mode to standard and persists fast', async () => {
-    await expect(loadSettings()).resolves.toMatchObject({ analysis_mode: 'standard' });
-    await writeFile(path.join(state.userData, 'settings.json'), JSON.stringify({ language: 'en' }), 'utf8');
-    await expect(loadSettings()).resolves.toMatchObject({ analysis_mode: 'standard' });
-    const saved = await saveSettings({ ...await loadSettings(), analysis_mode: 'fast' });
-    expect(saved.analysis_mode).toBe('fast');
+  it('defaults the processing mode to fast and persists standard', async () => {
     await expect(loadSettings()).resolves.toMatchObject({ analysis_mode: 'fast' });
+    await writeFile(path.join(state.userData, 'settings.json'), JSON.stringify({ language: 'en' }), 'utf8');
+    await expect(loadSettings()).resolves.toMatchObject({ analysis_mode: 'fast' });
+    const saved = await saveSettings({ ...await loadSettings(), analysis_mode: 'standard' });
+    expect(saved.analysis_mode).toBe('standard');
+    await expect(loadSettings()).resolves.toMatchObject({ analysis_mode: 'standard' });
     for (const value of ['full', 'two_stage', 'FAST', 1]) {
       await writeFile(path.join(state.userData, 'settings.json'), JSON.stringify({ analysis_mode: value }), 'utf8');
-      await expect(loadSettings()).resolves.toMatchObject({ analysis_mode: 'standard' });
+      await expect(loadSettings()).resolves.toMatchObject({ analysis_mode: 'fast' });
     }
     await expect(saveSettings({ ...saved, analysis_mode: 'two_stage' })).rejects.toThrow();
   });

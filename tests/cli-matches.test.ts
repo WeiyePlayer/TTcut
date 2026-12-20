@@ -98,10 +98,10 @@ describe('matches through the CLI', () => {
       add_points: [{ after_point_id: 'p1', source_key: 's1', start_seconds: 18, end_seconds: 19 }],
     });
     const preview = await call('matches.plan', { match_id });
-    expect(preview.plan.segments[0]).toMatchObject({ start_seconds: 3.5, end_seconds: 16.4 });
+    expect(preview.plan.segments[0]).toMatchObject({ start_seconds: 3.2, end_seconds: 17 });
     const query = { pre_roll_seconds: 5, post_roll_seconds: 4 };
     const { plan } = await call('matches.plan', { match_id, ...query });
-    expect(plan.segments[0]).toMatchObject({ start_seconds: 2.2, end_seconds: 17.7 });
+    expect(plan.segments[0]).toMatchObject({ start_seconds: 1.9, end_seconds: 18.3 });
     expect(plan.segments[1]).toMatchObject({ rally_id: null, start_seconds: 13, end_seconds: 23 });
     expect(plan.segments.at(-1)).toMatchObject({ source_key: 's2', start_seconds: 5, end_seconds: 19 });
     expect((await matchPlanBuilder(deps)(match_id, query)).plan).toEqual(plan);

@@ -12,6 +12,7 @@ import {
 } from '../shared/contracts';
 import {
   C3_MERGE_TOLERANCE_SECONDS,
+  c5ClipEnd,
   fastClipEnd,
   fastClipStart,
   isMobilenetV4Rally,
@@ -86,8 +87,10 @@ export function rallyClipEnd(
   rollTiers = false,
 ): number {
   if (isFastRecognitionMethod(method) && isSmallRally(rally)) {
-    const end = fastClipEnd(rally, groupEnd, videoDuration, method);
-    return rollTiers && isMobilenetV4Rally(rally) ? rolledFastClipEnd(end, postRollSeconds, videoDuration) : end;
+    if (rollTiers && isMobilenetV4Rally(rally)) {
+      return rolledFastClipEnd(c5ClipEnd(groupEnd, videoDuration), postRollSeconds, videoDuration);
+    }
+    return fastClipEnd(rally, groupEnd, videoDuration, method);
   }
   // Only bounce recognition needs the fixed tail; always apply the configured roll.
   return Math.min(videoDuration, groupEnd + finalRallyTailSeconds(method) + postRollSeconds);
