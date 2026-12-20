@@ -13,15 +13,15 @@ from ttcut_worker.errors import AutoCalibrationError
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "macos/Tests/Core/Fixtures/tablenet-d2"
 
-# Reference decisions recomputed with the D2 developer pack (crop.py + d2_sweep.switch +
-# d2_calibration.evaluate). They agree with metrics/center_videos.csv and calibration_cases.csv.
+# Reference view decisions match the D2 developer pack (metrics/center_videos.csv); all seven
+# replay fixtures pass calibration once screen_order selects the actual upper edge as top_left->top_right.
 REPLAY = {
-    "47EcLS0FMkI_0015-0100": ("center_4x3", "table_inside_crop", 12, "edge_ratio", 10),
-    "MLDauPVCITM_0015-0100": ("center_4x3", "table_inside_crop", 12, "edge_ratio", 10),
-    "YDQV4vt5Buk_0015-0100": ("center_4x3", "table_inside_crop", 12, "edge_ratio", 12),
+    "47EcLS0FMkI_0015-0100": ("center_4x3", "table_inside_crop", 12, None, 10),
+    "MLDauPVCITM_0015-0100": ("center_4x3", "table_inside_crop", 12, None, 10),
+    "YDQV4vt5Buk_0015-0100": ("center_4x3", "table_inside_crop", 12, None, 12),
     "b5__kr_challenge_opposite_corner_186.77-188.34__14764f98": ("full_frame", "table_too_wide", 0, None, 12),
-    "rttvr-germany__3rwjxnVvIkQ": ("full_frame", "table_too_wide", 0, "edge_ratio", 11),
-    "self__VID_20241019_161348_HDR10PLUS": ("center_4x3", "table_inside_crop", 12, "edge_ratio", 6),
+    "rttvr-germany__3rwjxnVvIkQ": ("full_frame", "table_too_wide", 0, None, 10),
+    "self__VID_20241019_161348_HDR10PLUS": ("center_4x3", "table_inside_crop", 12, None, 6),
     "self__VID_20241020_154802": ("center_4x3", "table_inside_crop", 12, None, 7),
 }
 
@@ -181,9 +181,13 @@ def test_calibration_geometry_failures_are_auto_calibration_errors():
 def test_screen_order_starts_top_left_clockwise():
     shuffled = np.array([[900, 400], [300, 200], [250, 400], [800, 200]], dtype=float)
     assert d2.screen_order(shuffled).tolist() == [[300, 200], [800, 200], [900, 400], [250, 400]]
-    # Like the reference, the start is the smallest x + y even when that is a lower corner.
+    # Perspective trapezoids where bottom-left has smaller x + y must still start at top-left.
     steep = np.array([[300, 300], [800, 300], [900, 400], [100, 400]], dtype=float)
-    assert d2.screen_order(steep).tolist()[0] == [100, 400]
+    assert d2.screen_order(steep).tolist() == [[300, 300], [800, 300], [900, 400], [100, 400]]
+    # Oblique side-angled table (1-193.mp4 geometry) must not rotate 90 degrees or trip edge_ratio.
+    oblique = frame(0.3, 0.7, corners=[[834.7, 418.3], [465.5, 379.4], [690.8, 304.9], [935.5, 316.2]])
+    corners, _ = d2.aggregate_calibration([oblique] * 12, 1280, 720)
+    assert np.allclose(corners, [[690.8, 304.9], [935.5, 316.2], [834.7, 418.3], [465.5, 379.4]])
 
 
 def test_heatmap_decoding_subpixel_and_homography_refinement():

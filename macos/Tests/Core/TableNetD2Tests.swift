@@ -12,12 +12,12 @@ final class TableNetD2Tests: XCTestCase {
   }
 
   static let replay: [String: (view: String, reason: String, votes: Int, calibration: String?, consistent: Int)] = [
-    "47EcLS0FMkI_0015-0100": ("center_4x3", "table_inside_crop", 12, "edge_ratio", 10),
-    "MLDauPVCITM_0015-0100": ("center_4x3", "table_inside_crop", 12, "edge_ratio", 10),
-    "YDQV4vt5Buk_0015-0100": ("center_4x3", "table_inside_crop", 12, "edge_ratio", 12),
+    "47EcLS0FMkI_0015-0100": ("center_4x3", "table_inside_crop", 12, nil, 10),
+    "MLDauPVCITM_0015-0100": ("center_4x3", "table_inside_crop", 12, nil, 10),
+    "YDQV4vt5Buk_0015-0100": ("center_4x3", "table_inside_crop", 12, nil, 12),
     "b5__kr_challenge_opposite_corner_186.77-188.34__14764f98": ("full_frame", "table_too_wide", 0, nil, 12),
-    "rttvr-germany__3rwjxnVvIkQ": ("full_frame", "table_too_wide", 0, "edge_ratio", 11),
-    "self__VID_20241019_161348_HDR10PLUS": ("center_4x3", "table_inside_crop", 12, "edge_ratio", 6),
+    "rttvr-germany__3rwjxnVvIkQ": ("full_frame", "table_too_wide", 0, nil, 10),
+    "self__VID_20241019_161348_HDR10PLUS": ("center_4x3", "table_inside_crop", 12, nil, 6),
     "self__VID_20241020_154802": ("center_4x3", "table_inside_crop", 12, nil, 7),
   ]
 
@@ -164,7 +164,12 @@ final class TableNetD2Tests: XCTestCase {
     let shuffled = [Point(900, 400), Point(300, 200), Point(250, 400), Point(800, 200)]
     XCTAssertEqual(TableNetD2.screenOrder(shuffled), [Point(300, 200), Point(800, 200), Point(900, 400), Point(250, 400)])
     let steep = [Point(300, 300), Point(800, 300), Point(900, 400), Point(100, 400)]
-    XCTAssertEqual(TableNetD2.screenOrder(steep)[0], Point(100, 400))
+    XCTAssertEqual(TableNetD2.screenOrder(steep), [Point(300, 300), Point(800, 300), Point(900, 400), Point(100, 400)])
+    let oblique = frame(0.3, 0.7, corners: [Point(834.7, 418.3), Point(465.5, 379.4), Point(690.8, 304.9), Point(935.5, 316.2)])
+    guard case .success(let outcome) = TableNetD2.aggregateCalibration(Array(repeating: oblique, count: 12), width: 1280, height: 720) else {
+      return XCTFail("oblique side-angled table should pass calibration")
+    }
+    XCTAssertEqual(outcome.corners, [Point(690.8, 304.9), Point(935.5, 316.2), Point(834.7, 418.3), Point(465.5, 379.4)])
   }
 
   func testHeatmapDecodingSubpixelAndHomographyRefinement() throws {

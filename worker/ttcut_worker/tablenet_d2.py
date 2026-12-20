@@ -179,13 +179,25 @@ def validate_quad(corners: np.ndarray, width: float, height: float, *, allow_mar
 
 
 def screen_order(corners: np.ndarray) -> np.ndarray:
-    """Clockwise by centroid polar angle, starting at the corner with the smallest ``x + y``."""
+    """Clockwise by centroid polar angle, starting at top-left so edge 0-1 is the upper edge."""
     pts = np.asarray(corners, dtype=np.float64).reshape(4, 2)
     center = pts.mean(axis=0)
     ordered = pts[np.argsort(np.arctan2(pts[:, 1] - center[1], pts[:, 0] - center[0]), kind="stable")]
     if _signed_area(ordered) < 0:
         ordered = ordered[::-1]
-    return np.roll(ordered, -int(np.argmin(ordered[:, 0] + ordered[:, 1])), axis=0)
+    best_key: tuple[int, float, float, int] | None = None
+    best_rot = ordered
+    for shift in range(4):
+        rot = np.roll(ordered, -shift, axis=0)
+        top_y = float(rot[0, 1] + rot[1, 1]) * 0.5
+        bottom_y = float(rot[2, 1] + rot[3, 1]) * 0.5
+        left_x = float(rot[0, 0] + rot[3, 0]) * 0.5
+        right_x = float(rot[1, 0] + rot[2, 0]) * 0.5
+        key = (0 if (top_y < bottom_y and left_x < right_x) else 1, top_y, float(rot[0, 0] + rot[0, 1]), shift)
+        if best_key is None or key < best_key:
+            best_key = key
+            best_rot = rot
+    return best_rot
 
 
 # ---------------------------------------------------------------- preprocessing

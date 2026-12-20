@@ -292,7 +292,7 @@ public enum TableNetD2 {
     return value.isFinite && value <= 1e8
   }
 
-  /// Clockwise by centroid polar angle, starting at the corner with the smallest `x + y`.
+  /// Clockwise by centroid polar angle, starting at top-left so edge 0-1 is the upper edge.
   public static func screenOrder(_ corners: [Point]) -> [Point] {
     let cx = corners.map(\.x).reduce(0, +) / Double(corners.count)
     let cy = corners.map(\.y).reduce(0, +) / Double(corners.count)
@@ -301,9 +301,26 @@ public enum TableNetD2 {
     var ordered = corners.indices.sorted { angles[$0] < angles[$1] || (angles[$0] == angles[$1] && $0 < $1) }
       .map { corners[$0] }
     if signedArea(ordered) < 0 { ordered.reverse() }
-    let sums = ordered.map { $0.x + $0.y }
-    let start = sums.indices.min { sums[$0] < sums[$1] }!
-    return Array(ordered[start...] + ordered[..<start])
+    var bestKey: (Int, Double, Double, Int)?
+    var bestRot = ordered
+    for shift in 0..<4 {
+      let rot = Array(ordered[shift...] + ordered[..<shift])
+      let topY = (rot[0].y + rot[1].y) * 0.5
+      let bottomY = (rot[2].y + rot[3].y) * 0.5
+      let leftX = (rot[0].x + rot[3].x) * 0.5
+      let rightX = (rot[1].x + rot[2].x) * 0.5
+      let key = ((topY < bottomY && leftX < rightX) ? 0 : 1, topY, rot[0].x + rot[0].y, shift)
+      if let current = bestKey {
+        if key < current {
+          bestKey = key
+          bestRot = rot
+        }
+      } else {
+        bestKey = key
+        bestRot = rot
+      }
+    }
+    return bestRot
   }
 
   // MARK: - Preprocessing geometry
