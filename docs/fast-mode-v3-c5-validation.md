@@ -84,14 +84,23 @@
 - `b5__kr_challenge…14764f98` 约 0.8 秒处原帧的左侧桌角约为 (223, 232)，D2 中位数 (226.5, 230.2)，冻结参考 (177.1, 244.9)。参考点可能偏移，尚未重新标注，保留原评估结果。
 - 修复比赛集锦计划对 v6 原始起止直接加减秒数的问题。`tests/cli-matches.test.ts` 覆盖查询参数优先于设置、复核后重建计划、标准模式与手动补分混排。每分保留独立片段以关联比分。
 
+### macOS Electron 与磁盘映像（2026-12-20）
+
+macOS 27.0.1 arm64，应用代码 `7a93c6fe`，Electron 43.1.1，沿用 1.3.12 版本号。本地 ad-hoc 签名，仅作验证。证据保存在本机 `output/c5mac`。
+
+- `npm run make:mac` 构建 App、DMG、ZIP。两个产物的 SHA-256 与构建清单一致，DMG 通过 hdiutil verify 和只读挂载。挂载应用通过 verify-macos-bundle.py 对 32 个 Mach-O 的签名、架构、依赖与最低系统版本检查。三个应用的 339 个文件及符号链接逐项一致，electron.icns 与新图标源文件一致。DMG SHA-256 为 `206610c16b22de4ee3608630284b84d85a464c02287e3b7be00a145b7d7030b9`。
+- `npm run verify:mac:ui` 开发版真实 Electron，文件对话框使用测试输入。4 组通过，含损坏素材、批量手动标定、取消及重试、后台恢复和退出确认。
+- 从只读挂载点运行 `node scripts/verify-electron-macos.mjs /挂载目录/TTcut.app`，设置 `TTCUT_VERIFY_FAST_VIDEO` 指向可自动标定的 b6-0b5124ee.mp4。23 项通过，含中英文设置页、D2 标定、v6 画面选择进度事件、标准分析、120 fps、HDR 两种传递函数、VFR、VideoToolbox、自定义时间轴和导出。设置页截图确认顺序及默认中档。历史编辑使用受控回合，HDR 和 VFR 使用合成素材。
+- ZIP 解出的应用通过 preload 对 Joplin 原片第 90 秒起的 50 秒 H.264 测试片段快速分析，选中心 4:3，得到 4 回合。按前后档位（秒）1.5/0.5、2.5/1、2.5/2、5/4 导出全部回合，预期 14.6、17.8、19.8、25.0 秒，ffprobe 实测 14.615、17.818、19.786、24.992 秒，均在一帧内，全部完整解码通过。
+
 ## 5. 未验证项
 
 以下项目**尚未执行，不可外推为通过**：
 
 - Windows 全部项目：DirectML 探测与回退、D2 在 Windows CPU 上的耗时、正式构建机重新导出 ONNX 并更新清单、
   `verify-release.mjs`、NSIS 安装包（含新图标生成的页眉与侧边图）与签名；
-- Electron 真实交互：设置页卡片顺序截图、单任务/批量/CLI 的回合前后档位导出核对、「选择画面」进度显示；
-- macOS 打包（`npm run package:mac`、`verify-macos-bundle.py`、Electron E2E）与 DMG 中的新图标；
+- 单任务、批量和 CLI 各档位的完整交互矩阵与逐拍人工复核、「选择画面」文案可见性；
+- macOS 正式 Developer ID 签名、公证及 Gatekeeper 分发验收；
 - 设计第 11 节列出的耗时预算（1080p H.264、4K HEVC HDR、VFR 手机视频、2 小时长视频）及 HDR 素材上的两端对照；
 - 更多视频及 Windows 上与实验缓存的逐帧概率对照，以及逐镜头切换改为整段单一画面后三类视频的逐回合对比；
 - `b5__kr_challenge…14764f98` 偏差 68.7 px 的参考标注全片复核；
