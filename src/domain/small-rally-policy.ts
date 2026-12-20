@@ -1,6 +1,7 @@
 import {
   MOBILENET_SMALL,
   MOBILENET_V4,
+  MOBILENET_V4_DUAL,
   smallPlayDuration,
   type FastRally,
   type MobilenetSmallRally,
@@ -23,6 +24,53 @@ export const C3_MAX_SERVE_LEAD_SECONDS = MOBILENET_V4.max_serve_lead_seconds;
 export const C3_FALLBACK_LEAD_SECONDS = MOBILENET_V4.fallback_lead_seconds;
 export const C3_POST_ROLL_SECONDS = MOBILENET_V4.post_roll_seconds;
 export const C3_MERGE_TOLERANCE_SECONDS = MOBILENET_V4.merge_tolerance_seconds;
+
+/** MobileNetV4 dual Step 1250 + C5 (result schema 6): only the serve lead differs from C3. */
+export const C5_MAX_SERVE_LEAD_SECONDS = MOBILENET_V4_DUAL.max_serve_lead_seconds;
+
+/**
+ * Fast-mode (v6) roll tiers. The stored pre/post-roll seconds are shared with standard mode;
+ * fast mode maps each stored value to a delta on the C5 default boundary (positive = earlier
+ * start / later end). Unknown values fall back to the default tier ("medium" pre, "short" post).
+ */
+export const FAST_PRE_ROLL_DELTAS: ReadonlyMap<number, number> = new Map([[1.5, -0.5], [2.5, 0], [5, 0.8]]);
+export const FAST_POST_ROLL_DELTAS: ReadonlyMap<number, number> = new Map([[0.5, -0.3], [1, 0], [2, 0.5], [4, 1]]);
+
+const warnedRollValues = new Set<string>();
+function rollDelta(table: ReadonlyMap<number, number>, value: number, kind: 'pre' | 'post'): number {
+  const delta = table.get(value);
+  if (delta !== undefined) return delta;
+  const key = `${kind}:${value}`;
+  if (!warnedRollValues.has(key)) {
+    warnedRollValues.add(key);
+    console.warn(`Unknown ${kind}-roll value ${value}; fast mode uses the medium tier.`);
+  }
+  return kind === 'pre' ? 0 : FAST_POST_ROLL_DELTAS.get(2)!;
+}
+
+export function fastPreRollDelta(preRollSeconds: number): number {
+  return rollDelta(FAST_PRE_ROLL_DELTAS, preRollSeconds, 'pre');
+}
+
+export function fastPostRollDelta(postRollSeconds: number): number {
+  return rollDelta(FAST_POST_ROLL_DELTAS, postRollSeconds, 'post');
+}
+
+/**
+ * v6 start with the pre-roll tier: ``clamp(a - delta, 0, U)`` where ``U`` is the first play start
+ * for serve-and-play and the rally start otherwise, so a later start never cuts into the rally.
+ */
+export function rolledFastClipStart(rally: MobilenetV4Rally, defaultStart: number, preRollSeconds: number): number {
+  const firstPlay = rally.kind === 'serve_and_play' ? rally.phases.find((phase) => phase.label === 'play') : undefined;
+  const upper = firstPlay ? firstPlay.start_sec : rally.start_time_seconds;
+  if (defaultStart > upper) return defaultStart;
+  return Math.min(upper, Math.max(0, defaultStart - fastPreRollDelta(preRollSeconds)));
+}
+
+/** v6 end with the post-roll tier, bounded by the source; callers keep it a frame after the start. */
+export function rolledFastClipEnd(defaultEnd: number, postRollSeconds: number, videoDuration: number): number {
+  return Math.min(videoDuration, Math.max(0, defaultEnd + fastPostRollDelta(postRollSeconds)));
+}
 
 const EPSILON = 1e-9;
 

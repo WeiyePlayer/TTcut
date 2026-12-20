@@ -177,7 +177,11 @@ object; read \`ok\`, then \`result\` or \`error.code\`, and the exit code (0 ok,
      "at least 8 / 至少 8 板" → \`--bounces-gte 8\`. Never round a count to another one.
    - "all rallies / 所有回合" → \`--select all\`; "just analyse / 只分析" → \`--select analyze-only\`.
    - "one video / 合并 / 合成一个" → \`--output merged\` (otherwise one video per source).
-   - "fast mode / 快速模式" → \`--analysis-mode fast\`; it cannot count bounces.
+   - Jobs run in fast mode by default (no calibration, no bounce counts). Asking for bounces
+     (\`--bounces-gt\` / \`--bounces-gte\`) or \`--calibration\` makes TTcut use standard mode
+     for that job by itself. Add \`--analysis-mode standard\` only when the user explicitly
+     asks for "standard mode / 标准模式 / 精确分析 / 统计落点". Never combine
+     \`--analysis-mode fast\` with bounces or calibration: that is a conflict.
    - Folders: pass the folder; add \`--recursive\` only if they asked for subfolders.
    Paths must be absolute. Quote each one.
 3. \`jobs plan <paths> <options> --json\`. If \`ready\` is false, report each problem and stop.
@@ -198,7 +202,9 @@ object; read \`ok\`, then \`result\` or \`error.code\`, and the exit code (0 ok,
 6. To stop: \`jobs cancel <job_id>\`. Failed, cancelled or interrupted items:
    \`jobs retry <job_id>\` (or \`--item <n>\`); finished analyses are reused.
 7. Status \`waiting_user\` with \`next_action: "provide_calibration"\`: some videos need the
-   table marked (TTcut could not find it, or the user asked for manual calibration). The
+   table marked (TTcut could not find one stable table, for example the video shows several
+   camera positions or never the whole table, or the user asked for manual calibration;
+   the item's error message gives the reason and frame counts). The
    other videos are done. For each item with status \`needs_calibration\`, see below.
 
 ## Mark the table (calibration)

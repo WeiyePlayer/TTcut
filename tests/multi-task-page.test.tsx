@@ -381,14 +381,14 @@ describe('multi-task clipping', () => {
 
     act(() => listener?.({
       type: 'progress',
-      data: { taskId: 'calibration-task-1', kind: 'calibration', stage: 'table_sampling', percent: 100 },
+      data: { taskId: 'calibration-task-1', kind: 'calibration', stage: 'table_model', percent: 100 },
     }));
-    expect(await screen.findByText('40%')).toBeVisible();
+    expect(await screen.findByText('5%')).toBeVisible();
     act(() => listener?.({
       type: 'progress',
-      data: { taskId: 'calibration-task-1', kind: 'calibration', stage: 'table_model', percent: 0 },
+      data: { taskId: 'calibration-task-1', kind: 'calibration', stage: 'table_sampling', percent: 100 },
     }));
-    expect(screen.getByText('40%')).toBeVisible();
+    expect(await screen.findByText('60%')).toBeVisible();
     act(() => listener?.({
       type: 'progress',
       data: { taskId: 'calibration-task-1', kind: 'calibration', stage: 'table_inference', percent: 50 },

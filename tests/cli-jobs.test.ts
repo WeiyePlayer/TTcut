@@ -179,7 +179,9 @@ describe('CLI jobs', () => {
 
   it('carries on past a table it cannot find, then analyzes that video with the corners given', async () => {
     tasks.behaviour.set('b.mp4', { analysis: { error: 'AUTO_CALIBRATION_FAILED' } });
-    await handlers()['jobs.submit']!({ inputs: [video('a.mp4'), video('b.mp4'), video('c.mp4')], output: 'merged' });
+    // Calibration only happens in standard mode; CLI jobs are fast unless asked otherwise.
+    await handlers()['jobs.submit']!({ inputs: [video('a.mp4'), video('b.mp4'), video('c.mp4')], output: 'merged',
+      settings: { analysis_mode: 'standard' } });
     await manager.whenIdle();
     let view = jobView(manager.get('job_1')!);
     expect(view.items.map((item) => item.status)).toEqual(['done', 'needs_calibration', 'done']);

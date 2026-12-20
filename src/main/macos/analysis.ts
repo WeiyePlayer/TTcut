@@ -3,20 +3,20 @@ import { sendTaskEvent, type TaskEventSink } from '../task-events';
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import { app } from 'electron';
-import { analysisResultSchema, calibrationSchema, tableAnalysisSchema, MOBILENET_V4, SOURCE_TIME_RALLY_TIMEBASE, type Calibration, type TableAnalysis, type AnalysisResultV1 } from '../../shared/contracts';
+import { analysisResultSchema, calibrationSchema, currentTableAnalysisSchema, mobilenetV4AnalysisResultV6Schema, MOBILENET_V4_DUAL, SOURCE_TIME_RALLY_TIMEBASE, TABLENET_D2, type Calibration, type TableAnalysis, type AnalysisResultV1 } from '../../shared/contracts';
 import type { NativeEvent } from '../../shared/native-contracts';
 import type { AppEvent } from '../../shared/api';
 import { overallAnalysisProgress } from '../../domain/analysis-progress';
 import { beginTrackedTask, endTrackedTask } from '../processes';
 import { getHistoryStore } from '../history';
 import { callNative, probeMacVideo, renderMacMedia } from './client';
-import { MAC_FAST_MODEL_WEIGHTS, macRuntimeFileSha256 } from './runtime';
+import { MAC_FAST_MODEL_WEIGHTS, MAC_TABLE_MODEL_WEIGHTS, macRuntimeFileSha256 } from './runtime';
 import { logLine } from '../logger';
 import { loadSettings } from '../settings';
 import { removeProcessingCache } from '../processing-media';
 
 type AnalysisOptions = Parameters<typeof import('../analysis').startAnalysis>[1];
-const checkpoint = { blurball: '3545206c7155194ea654899d33579c88c9fd8e82c632cbdbae3b0c0ec3f2985f', table: '160e1a9b2d0236b501dc4a4d38bbfb39315eeef6de5d8c11770452623ff102df' };
+const checkpoint = { blurball: '3545206c7155194ea654899d33579c88c9fd8e82c632cbdbae3b0c0ec3f2985f' };
 const continuousVisibilityProvenance = {
   detection_confidence_threshold: 0.30,
   start_visible_seconds: 0.20,
@@ -79,11 +79,17 @@ function isEndOnTableView(calibration: Calibration): boolean {
 }
 const corners = ['top_left', 'top_right', 'bottom_right', 'bottom_left'] as const;
 function send(window: TaskEventSink, event: AppEvent) { sendTaskEvent(window, event); }
-function readCalibration(event: NativeEvent): { calibration: Calibration; table: TableAnalysis } {
-  if (!event.calibration || !event.tableSamples) throw new Error('NATIVE_CALIBRATION_RESULT_MISSING');
+/** Native TableNet D2 calibration → calibration + native table analysis v3. */
+async function readCalibration(event: NativeEvent): Promise<{ calibration: Calibration; table: TableAnalysis }> {
+  if (!event.calibration || !event.tableAnalysis) throw new Error('NATIVE_CALIBRATION_RESULT_MISSING');
   return {
     calibration: calibrationSchema.parse({ video_width: event.calibration.width, video_height: event.calibration.height, points: Object.fromEntries(corners.map((name, i) => [name, [event.calibration!.points[i]!.x, event.calibration!.points[i]!.y]])) }),
-    table: tableAnalysisSchema.parse({ schema_version: 2, engine: 'coreml', compute_units: 'cpuOnly', checkpoint_sha256: checkpoint.table, aggregation_rule: 'temporal_peak_clusters_geometric_consensus', sampling: event.tableSamples }),
+    table: currentTableAnalysisSchema.parse({
+      ...event.tableAnalysis,
+      schema_version: 3, engine: 'coreml', compute_units: 'cpuOnly', model_id: TABLENET_D2.model_id,
+      checkpoint_sha256: TABLENET_D2.checkpoint_sha256, model_sha256: await macRuntimeFileSha256(MAC_TABLE_MODEL_WEIGHTS),
+      aggregation_rule: TABLENET_D2.aggregation_rule,
+    }),
   };
 }
 function nativeCalibration(calibration: Calibration) {
@@ -98,7 +104,7 @@ export async function startMacCalibration(window: TaskEventSink, value: { videoP
     let terminal: AppEvent;
     try {
       const video = await probeMacVideo(value.videoPath, controller.signal);
-      const result = readCalibration(await callNative('TTcutWorker', { operation: 'calibrate', video: video.native_video, mode: 'full', confidence: 0.7, stage1Confidence: 0.3, stage2Confidence: 0.7 }, {
+      const result = await readCalibration(await callNative('TTcutWorker', { operation: 'calibrate', video: video.native_video, mode: 'full', confidence: 0.7, stage1Confidence: 0.3, stage2Confidence: 0.7 }, {
         taskId, onProgress: (event) => send(window, { type: 'progress', data: { taskId, kind: 'calibration', stage: event.stage!, percent: event.total ? event.current! / event.total * 100 : 0 } }),
       }));
       terminal = { type: 'calibration-result', taskId, calibration: result.calibration, tableAnalysis: result.table };
@@ -111,37 +117,51 @@ function failure(taskId: string, error: unknown, cancelled: boolean, kind: strin
   const code = cancelled ? `${kind}_CANCELLED` : error instanceof Error && 'code' in error ? String(error.code) : `${kind}_FAILED`;
   return { type: 'error', taskId, code, message: error instanceof Error ? error.message : String(error) };
 }
-/** Fast mode: Core ML MobileNetV4 scores and Balanced Viterbi + C3; no table calibration. */
-function fastResult(result: NativeEvent, video: AnalysisResultV1['video'], source: AnalysisResultV1['video'],
-  processing: NonNullable<AnalysisResultV1['processing']>, modelSha256: string): AnalysisResultV1 {
-  if (!result.fastRallies || !result.fastSegments || !result.fastModel) throw new Error('NATIVE_ANALYSIS_RESULT_MISSING');
+/** Fast mode: TableNet D2 picks the view, then Core ML Step 1250 scores + Balanced Viterbi + C5 (schema 6). */
+async function fastResult(result: NativeEvent, video: AnalysisResultV1['video'], source: AnalysisResultV1['video'],
+  processing: NonNullable<AnalysisResultV1['processing']>): Promise<AnalysisResultV1> {
+  if (!result.fastRallies || !result.fastSegments || !result.fastModel || !result.viewSelection) throw new Error('NATIVE_ANALYSIS_RESULT_MISSING');
   const model = result.fastModel;
-  return analysisResultSchema.parse({
-    schema_version: 5, video, source_video: source, processing,
+  const policy = MOBILENET_V4_DUAL;
+  const view = policy.views[model.view];
+  const selection = result.viewSelection as { model?: Record<string, unknown> };
+  const ranD2 = selection.model?.model_filename !== null && selection.model?.model_filename !== undefined;
+  // New fast tasks must be v6; the dedicated schema rejects v5, mixes and unknown policies.
+  return mobilenetV4AnalysisResultV6Schema.parse({
+    schema_version: 6, video, source_video: source, processing,
     rallies: result.fastRallies, segments: result.fastSegments,
     rally_recognition: {
-      method: 'mobilenet_v4', version: 1, model_id: MOBILENET_V4.model_id,
-      decoder_id: MOBILENET_V4.decoder_id, algorithm: MOBILENET_V4.algorithm,
-      analysis_fps: MOBILENET_V4.analysis_fps,
+      method: 'mobilenet_v4', version: 2, model_id: policy.model_id,
+      decoder_id: policy.decoder_id, algorithm: policy.algorithm,
+      analysis_fps: policy.analysis_fps,
       clip_policy: {
-        id: MOBILENET_V4.clip_policy_id,
-        keep_serve_only: MOBILENET_V4.keep_serve_only,
-        split_merge_max_gap_seconds: MOBILENET_V4.split_merge_max_gap_seconds,
-        min_play_with_serve_seconds: MOBILENET_V4.min_play_with_serve_seconds,
-        min_play_without_serve_seconds: MOBILENET_V4.min_play_without_serve_seconds,
-        max_serve_lead_seconds: MOBILENET_V4.max_serve_lead_seconds,
-        fallback_lead_seconds: MOBILENET_V4.fallback_lead_seconds,
-        post_roll_seconds: MOBILENET_V4.post_roll_seconds,
-        merge_tolerance_seconds: MOBILENET_V4.merge_tolerance_seconds,
+        id: policy.clip_policy_id,
+        keep_serve_only: policy.keep_serve_only,
+        split_merge_max_gap_seconds: policy.split_merge_max_gap_seconds,
+        min_play_with_serve_seconds: policy.min_play_with_serve_seconds,
+        min_play_without_serve_seconds: policy.min_play_without_serve_seconds,
+        max_serve_lead_seconds: policy.max_serve_lead_seconds,
+        fallback_lead_seconds: policy.fallback_lead_seconds,
+        post_roll_seconds: policy.post_roll_seconds,
+        merge_tolerance_seconds: policy.merge_tolerance_seconds,
+      },
+      view_selection: {
+        ...result.viewSelection,
+        model: {
+          id: TABLENET_D2.model_id, checkpoint_sha256: TABLENET_D2.checkpoint_sha256,
+          model_filename: ranD2 ? TABLENET_D2.coreml_filename : null,
+          model_sha256: ranD2 ? await macRuntimeFileSha256(MAC_TABLE_MODEL_WEIGHTS) : null,
+        },
       },
     },
     fast_model: {
-      model_id: MOBILENET_V4.model_id,
-      checkpoint_sha256: MOBILENET_V4.checkpoint_sha256, config_sha256: MOBILENET_V4.config_sha256,
-      decoder_id: MOBILENET_V4.decoder_id, preprocessing: model.preprocessing,
-      engine: 'coreml', provider: model.computeUnits, model_filename: 'MobileNetV4.mlmodelc', model_sha256: modelSha256,
+      model_id: policy.model_id,
+      checkpoint_sha256: policy.checkpoint_sha256, config_sha256: policy.config_sha256,
+      decoder_id: policy.decoder_id, view: model.view, preprocessing: model.preprocessing,
+      engine: 'coreml', provider: model.computeUnits, model_filename: view.coreml_filename,
+      model_sha256: await macRuntimeFileSha256(MAC_FAST_MODEL_WEIGHTS[model.view]),
       runtime_version: `macOS ${model.osVersion}`, batch_size: model.batchSize, precision: model.precision,
-      sampling_fps: MOBILENET_V4.analysis_fps, sampling_frame_count: model.samplingFrameCount,
+      sampling_fps: policy.analysis_fps, sampling_frame_count: model.samplingFrameCount,
       input_width: model.inputWidth, input_height: model.inputHeight,
     },
   });
@@ -164,7 +184,7 @@ export async function startMacAnalysis(window: TaskEventSink, value: AnalysisOpt
         variableFrameRate: source.variable_frame_rate,
         calibrationMethod: value.calibrationChoice.method, analysisMode: fast ? 'fast' : 'full',
         rallyRecognitionMethod: fast ? 'mobilenet_v4' : 'continuous_visibility',
-        ...(fast ? { samplingFps: MOBILENET_V4.analysis_fps } : { confidenceThreshold: 0.30 }),
+        ...(fast ? { samplingFps: MOBILENET_V4_DUAL.analysis_fps } : { confidenceThreshold: 0.30 }),
         normalizeVariableFrameRate: value.normalizeVariableFrameRate,
       })}`).catch(() => undefined);
       let calibration: Calibration | undefined; let table: TableAnalysis | undefined;
@@ -177,7 +197,7 @@ export async function startMacAnalysis(window: TaskEventSink, value: AnalysisOpt
       // continuous-visibility path instead of sending an unsupported method.
       const base = { mode: 'full', rallyRecognitionMethod: 'continuous_visibility', confidence: 0.30, stage1Confidence: 0.30, stage2Confidence: 0.70 };
       if (value.calibrationChoice.method === 'automatic') {
-        const result = readCalibration(await callNative('TTcutWorker', { ...base, operation: 'calibrate', video: source.native_video }, { taskId, onProgress: progress }));
+        const result = await readCalibration(await callNative('TTcutWorker', { ...base, operation: 'calibrate', video: source.native_video }, { taskId, onProgress: progress }));
         calibration = result.calibration; table = result.table;
       } else if (value.calibrationChoice.method !== 'none') {
         calibration = value.calibrationChoice.calibration;
@@ -214,7 +234,7 @@ export async function startMacAnalysis(window: TaskEventSink, value: AnalysisOpt
       if (!calibration) {
         // Software decode only: VideoToolbox frames would not match the Windows reference pixels.
         const fastNative = await callNative('TTcutWorker', { ...base, operation: 'analyze_fast', video: video.native_video }, { taskId, onProgress: progress });
-        data = fastResult(fastNative, video, source, processing, await macRuntimeFileSha256(MAC_FAST_MODEL_WEIGHTS));
+        data = await fastResult(fastNative, video, source, processing);
       } else {
       const result = await callNative('TTcutWorker', { ...base, operation: 'analyze', hardwareDecode, video: video.native_video, calibration: nativeCalibration(calibration) }, { taskId, onProgress: progress });
       if (!result.roi || !result.visibilityRallies || !result.bounceTimes || result.rallyTimebaseVersion !== 1 || !result.observedPauses) throw new Error('NATIVE_ANALYSIS_RESULT_MISSING');

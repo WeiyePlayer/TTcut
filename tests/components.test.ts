@@ -44,7 +44,10 @@ describe('bundled production components', () => {
     const components = await resolveComponents();
     expect(components.python).toBe(path.join(root, '.runtime', 'windows', 'python', 'python.exe'));
     expect(components.blurballWeights).toBe(path.join(root, 'resources', 'models', 'blurball_best.onnx'));
-    expect(components.tableAnalyzeWeights).toBe(path.join(root, 'resources', 'models', 'table_analyze.onnx'));
+    expect(components.tableNetD2Weights).toBe(path.join(root, 'resources', 'models', 'tablenet_d2.onnx'));
+    expect(components.rally4x3Weights).toBe(path.join(root, 'resources', 'models', 'mobilenetv4_dual1250_4x3_fp32.onnx'));
+    expect(components.rallyFullWeights).toBe(path.join(root, 'resources', 'models', 'mobilenetv4_dual1250_full_fp32.onnx'));
+    expect(components.rallyPolicy).toBe(path.join(root, 'resources', 'models', 'rally_decoder_v5_balanced_viterbi_dual1250_6fps.json'));
     expect(components.mediaEncoder).toBe('libx264');
 
     const media = await resolveUsableMediaComponents();

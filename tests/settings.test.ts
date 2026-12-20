@@ -34,13 +34,13 @@ describe('settings migration', () => {
     });
   });
 
-  it('defaults missing timing values to medium before-rally and short after-rally padding', async () => {
+  it('defaults missing timing values to medium before-rally and medium after-rally padding', async () => {
     await writeFile(path.join(state.userData, 'settings.json'), JSON.stringify({
       language: 'zh-CN', calibration_method: 'automatic',
     }), 'utf8');
     await expect(loadSettings()).resolves.toMatchObject({
       pre_roll_seconds: 2.5,
-      post_roll_seconds: 1,
+      post_roll_seconds: 2,
       normalize_variable_frame_rate: false,
     });
   });

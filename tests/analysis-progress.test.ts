@@ -9,12 +9,21 @@ describe('analysis progress mapping', () => {
   });
 
   it('reserves 5% for automatic calibration and 95% for analysis', () => {
-    expect(overallAnalysisProgress('table_sampling', 50, 'automatic')).toBe(1);
-    expect(overallAnalysisProgress('table_model', 100, 'automatic')).toBe(3);
+    // TableNet D2 loads first, then samples and infers.
+    expect(overallAnalysisProgress('table_model', 100, 'automatic')).toBe(1);
+    expect(overallAnalysisProgress('table_sampling', 50, 'automatic')).toBe(2);
     expect(overallAnalysisProgress('table_inference', 100, 'automatic')).toBe(5);
     expect(overallAnalysisProgress('load_model', 100, 'automatic')).toBe(5);
     expect(overallAnalysisProgress('analysis', 50, 'automatic')).toBe(52.5);
     expect(overallAnalysisProgress('postprocess', 100, 'automatic')).toBe(100);
+  });
+
+  it('chooses the fast-mode view before loading the rally model', () => {
+    expect(overallAnalysisProgress('view_selection', 0, 'none')).toBe(0);
+    expect(overallAnalysisProgress('view_selection', 100, 'none')).toBe(5);
+    expect(overallAnalysisProgress('load_model', 100, 'none')).toBe(7);
+    expect(overallAnalysisProgress('view_selection', 100, 'none', 'full', 'normalized')).toBe(28);
+    expect(overallAnalysisProgress('analysis', 0, 'none', 'full', 'normalized')).toBe(29);
   });
 
   it('treats precalibrated analysis as BlurBall-only work', () => {
@@ -51,10 +60,10 @@ describe('analysis progress mapping', () => {
   });
 
   it('maps the three automatic calibration stages onto one continuous bar', () => {
-    expect(overallCalibrationProgress('table_sampling', 50)).toBe(20);
-    expect(overallCalibrationProgress('table_sampling', 100)).toBe(40);
-    expect(overallCalibrationProgress('table_model', 0)).toBe(40);
-    expect(overallCalibrationProgress('table_model', 100)).toBe(60);
+    expect(overallCalibrationProgress('table_model', 0)).toBe(0);
+    expect(overallCalibrationProgress('table_model', 100)).toBe(5);
+    expect(overallCalibrationProgress('table_sampling', 0)).toBe(5);
+    expect(overallCalibrationProgress('table_sampling', 100)).toBe(60);
     expect(overallCalibrationProgress('table_inference', 50)).toBe(80);
     expect(overallCalibrationProgress('table_inference', 100)).toBe(100);
   });

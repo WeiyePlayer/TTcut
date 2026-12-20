@@ -7,7 +7,7 @@ export const DEFAULT_SETTINGS: Readonly<AppSettings> = Object.freeze({
   language: 'zh-CN',
   calibration_method: 'automatic',
   pre_roll_seconds: 2.5,
-  post_roll_seconds: 1,
+  post_roll_seconds: 2,
   normalize_variable_frame_rate: false,
   scoreboard_style: 'classic',
   analysis_mode: ANALYSIS_MODE_DEFAULT,

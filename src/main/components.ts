@@ -3,7 +3,7 @@ import { access, readFile, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { app } from 'electron';
-import { MOBILENET_V4, type ComponentStatus } from '../shared/contracts';
+import { MOBILENET_V4_DUAL, TABLENET_D2, type ComponentStatus } from '../shared/contracts';
 import { ProcessExecutionError, runProcess, type ProcessResult } from './processes';
 import { inspectMacComponents, macMediaComponents } from './macos/runtime';
 import { resolveInstallationLayout } from './installation-layout';
@@ -14,7 +14,7 @@ const PYTHON_VERSION = '3.12.13';
 const NUMPY_VERSION = '2.5.1';
 const OPENCV_VERSION = '4.13.0';
 const ONNXRUNTIME_VERSION = '1.24.3';
-export const MOBILENET_V4_POLICY_FILENAME = MOBILENET_V4.policy_filename;
+export const RALLY_POLICY_FILENAME = MOBILENET_V4_DUAL.policy_filename;
 
 export type AnalysisRuntimeDiagnostics = {
   pythonExecutable: string;
@@ -43,9 +43,10 @@ export type ComponentPaths = {
   worker: string;
   blurballWeights: string;
   tracknetWeights: string | null;
-  tableAnalyzeWeights: string;
-  mobilenetV4Weights: string;
-  mobilenetV4Policy: string;
+  tableNetD2Weights: string;
+  rally4x3Weights: string;
+  rallyFullWeights: string;
+  rallyPolicy: string;
   ffmpeg: string | null;
   ffprobe: string | null;
   mediaEncoder: MediaEncoder | 'unavailable';
@@ -71,16 +72,18 @@ async function validateBundledModels(paths: ComponentPaths): Promise<void> {
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
     schema_version?: number;
     opset?: number;
-    models?: Array<{ filename?: string; size_bytes?: number; sha256?: string; source_sha256?: string }>;
+    models?: Array<{ filename?: string; size_bytes?: number; sha256?: string; source_sha256?: string; view?: string }>;
     policies?: Array<{ filename?: string; size_bytes?: number; sha256?: string; bound_checkpoint_sha256?: string }>;
   };
+  const views = MOBILENET_V4_DUAL.views;
   const expected = new Map([
     ['blurball_best.onnx', paths.blurballWeights],
-    ['table_analyze.onnx', paths.tableAnalyzeWeights],
-    [MOBILENET_V4.onnx_filename, paths.mobilenetV4Weights],
+    [TABLENET_D2.onnx_filename, paths.tableNetD2Weights],
+    [views.center_4x3.onnx_filename, paths.rally4x3Weights],
+    [views.full_frame.onnx_filename, paths.rallyFullWeights],
   ]);
-  const expectedPolicies = new Map([[MOBILENET_V4_POLICY_FILENAME, paths.mobilenetV4Policy]]);
-  if (manifest.schema_version !== 3 || manifest.opset !== 20 || manifest.models?.length !== expected.size
+  const expectedPolicies = new Map([[RALLY_POLICY_FILENAME, paths.rallyPolicy]]);
+  if (manifest.schema_version !== 4 || manifest.opset !== 20 || manifest.models?.length !== expected.size
     || manifest.policies?.length !== expectedPolicies.size) {
     throw new Error('MODEL_MANIFEST_INVALID');
   }
@@ -98,11 +101,16 @@ async function validateBundledModels(paths: ComponentPaths): Promise<void> {
   };
   await verify(manifest.models, expected);
   await verify(manifest.policies, expectedPolicies);
-  // The frozen Balanced Viterbi + C3 policy is bound to the exact MobileNetV4 checkpoint.
-  const fastModel = manifest.models.find((model) => model.filename === MOBILENET_V4.onnx_filename);
+  // The frozen Balanced Viterbi + C5 policy and both views are bound to the exact Step 1250 checkpoint;
+  // TableNet D2 is bound to frozen_D2_v1.
+  const source = (filename: string) => manifest.models!.find((model) => model.filename === filename);
   const policy = manifest.policies[0]!;
-  if (policy.sha256 !== MOBILENET_V4.config_sha256 || policy.bound_checkpoint_sha256 !== MOBILENET_V4.checkpoint_sha256
-    || fastModel?.source_sha256 !== MOBILENET_V4.checkpoint_sha256) {
+  const viewsBound = (Object.entries(views) as Array<[string, { onnx_filename: string }]>).every(([view, entry]) => (
+    source(entry.onnx_filename)?.source_sha256 === MOBILENET_V4_DUAL.checkpoint_sha256
+    && source(entry.onnx_filename)?.view === view
+  ));
+  if (policy.sha256 !== MOBILENET_V4_DUAL.config_sha256 || policy.bound_checkpoint_sha256 !== MOBILENET_V4_DUAL.checkpoint_sha256
+    || !viewsBound || source(TABLENET_D2.onnx_filename)?.source_sha256 !== TABLENET_D2.checkpoint_sha256) {
     throw new Error('MODEL_MANIFEST_INVALID');
   }
 }
@@ -141,9 +149,12 @@ export async function resolveComponents(
     worker: appResource('worker'),
     blurballWeights: process.env.TTCUT_BLURBALL_WEIGHTS || appResource('resources', 'models', 'blurball_best.onnx'),
     tracknetWeights,
-    tableAnalyzeWeights: process.env.TTCUT_TABLE_ANALYZE_WEIGHTS || appResource('resources', 'models', 'table_analyze.onnx'),
-    mobilenetV4Weights: process.env.TTCUT_MOBILENET_V4_WEIGHTS || appResource('resources', 'models', MOBILENET_V4.onnx_filename),
-    mobilenetV4Policy: process.env.TTCUT_MOBILENET_V4_POLICY || appResource('resources', 'models', MOBILENET_V4_POLICY_FILENAME),
+    tableNetD2Weights: process.env.TTCUT_TABLENET_D2_WEIGHTS || appResource('resources', 'models', TABLENET_D2.onnx_filename),
+    rally4x3Weights: process.env.TTCUT_RALLY_4X3_WEIGHTS
+      || appResource('resources', 'models', MOBILENET_V4_DUAL.views.center_4x3.onnx_filename),
+    rallyFullWeights: process.env.TTCUT_RALLY_FULL_WEIGHTS
+      || appResource('resources', 'models', MOBILENET_V4_DUAL.views.full_frame.onnx_filename),
+    rallyPolicy: process.env.TTCUT_RALLY_POLICY || appResource('resources', 'models', RALLY_POLICY_FILENAME),
     ffmpeg: externalFfmpeg || windowsRuntime('ffmpeg', 'ffmpeg.exe'),
     ffprobe: externalFfprobe || windowsRuntime('ffmpeg', 'ffprobe.exe'),
     mediaEncoder: 'libx264',

@@ -78,9 +78,13 @@ export class JobSettingsConflict extends Error {
   }
 }
 
+/** CLI jobs analyze in fast mode unless they need bounces or calibration. */
+export const CLI_DEFAULT_ANALYSIS_MODE: AppSettings['analysis_mode'] = 'fast';
+
 /**
  * Resolves the settings one job runs with: this request first, then what the
- * user configured in settings, then product defaults. Nothing is saved.
+ * user configured in settings, then product defaults. Nothing is saved. The
+ * analysis mode is the exception: request, else fast.
  */
 export function resolveJobSettings(configured: Partial<AppSettings>, request: JobSettingsRequest, productDefaults: AppSettings): ResolvedJobSettings {
   const overrides: SettingOverride[] = [];
@@ -91,7 +95,11 @@ export function resolveJobSettings(configured: Partial<AppSettings>, request: Jo
     return { value: productDefaults[key] as NonNullable<AppSettings[K]>, source: 'default' };
   };
 
-  const mode = pick('analysis_mode');
+  // The CLI's analysis mode comes from this request alone (fast by default); the desktop's
+  // configured mode never leaks into agent jobs. Other settings still fall back to the desktop.
+  const mode: { value: AppSettings['analysis_mode']; source: SettingSource } = request.analysis_mode !== undefined
+    ? { value: request.analysis_mode, source: 'request' }
+    : { value: CLI_DEFAULT_ANALYSIS_MODE, source: 'default' };
   const calibration = pick('calibration_method');
   const wantsBounces = request.highlight?.kind === 'bounces';
   const wantsCalibration = request.calibration_method !== undefined;

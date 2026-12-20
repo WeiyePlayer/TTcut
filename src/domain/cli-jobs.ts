@@ -11,7 +11,7 @@ import {
 } from '../shared/contracts';
 import { jobSettingsRequestSchema, type EffectiveHighlight, type EffectiveJobSettings } from './job-settings';
 import type { ExportPlan } from '../shared/export-plan';
-import { buildCutGroups, createCutGroups, exportExclusions, selectRallies, SelectionError } from './segments';
+import { buildCutGroups, createCutGroups, exportExclusions, selectRallies, SelectionError, usesFastRollTiers } from './segments';
 
 export const CLI_JOB_MAX_INPUTS = 500;
 
@@ -141,7 +141,8 @@ export function selectionForAnalysis(
   });
   if (matched.length === 0) return { kind: 'skip', reason: 'no_matches', matchedRallies: 0, unknownBounceRallies: unknown };
   // Same grouping and rolls as a desktop highlight export, sent as custom segments.
-  const groups = buildCutGroups(matched, settings.pre_roll_seconds, settings.post_roll_seconds, result.video.duration_seconds, method, exportExclusions(result));
+  const groups = buildCutGroups(matched, settings.pre_roll_seconds, settings.post_roll_seconds, result.video.duration_seconds, method,
+    exportExclusions(result), usesFastRollTiers(result), result.video.fps);
   if (groups.length === 0) return { kind: 'skip', reason: 'no_matches', matchedRallies: 0, unknownBounceRallies: unknown };
   return {
     kind: 'export',

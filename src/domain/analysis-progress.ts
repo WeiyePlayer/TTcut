@@ -16,8 +16,8 @@ const MANUAL_TWO_STAGE_ANALYSIS_RANGES: Record<string, readonly [number, number]
 
 const AUTOMATIC_ANALYSIS_RANGES: Record<string, readonly [number, number]> = {
   probe: [0, 0],
-  table_sampling: [0, 2],
-  table_model: [2, 3],
+  table_model: [0, 1],
+  table_sampling: [1, 3],
   table_inference: [3, 5],
   load_model: [5, 5],
   analysis: [5, 100],
@@ -26,8 +26,8 @@ const AUTOMATIC_ANALYSIS_RANGES: Record<string, readonly [number, number]> = {
 
 const AUTOMATIC_TWO_STAGE_ANALYSIS_RANGES: Record<string, readonly [number, number]> = {
   probe: [0, 0],
-  table_sampling: [0, 2],
-  table_model: [2, 3],
+  table_model: [0, 1],
+  table_sampling: [1, 3],
   table_inference: [3, 5],
   load_model: [5, 5],
   candidate_analysis: [5, 50],
@@ -47,8 +47,8 @@ const NORMALIZED_MANUAL_ANALYSIS_RANGES: Record<string, readonly [number, number
 };
 
 const NORMALIZED_AUTOMATIC_ANALYSIS_RANGES: Record<string, readonly [number, number]> = {
-  table_sampling: [0, 2],
-  table_model: [2, 3],
+  table_model: [0, 1],
+  table_sampling: [1, 3],
   table_inference: [3, 5],
   probe: [30, 30],
   load_model: [30, 30],
@@ -59,24 +59,27 @@ const NORMALIZED_AUTOMATIC_ANALYSIS_RANGES: Record<string, readonly [number, num
   postprocess: [100, 100],
 };
 
-// Fast analysis has no table stage; Main reports CFR normalization as 0-25%.
+// Fast analysis has no calibration; TableNet D2 first picks the rally-model view.
+// Main reports CFR normalization as 0-25%.
 const FAST_ANALYSIS_RANGES: Record<string, readonly [number, number]> = {
   probe: [0, 0],
-  load_model: [0, 5],
-  analysis: [5, 95],
+  view_selection: [0, 5],
+  load_model: [5, 7],
+  analysis: [7, 95],
   postprocess: [95, 100],
 };
 
 const NORMALIZED_FAST_ANALYSIS_RANGES: Record<string, readonly [number, number]> = {
   probe: [25, 25],
-  load_model: [25, 27],
-  analysis: [27, 95],
+  view_selection: [25, 28],
+  load_model: [28, 29],
+  analysis: [29, 95],
   postprocess: [95, 100],
 };
 
 const CALIBRATION_RANGES: Record<string, readonly [number, number]> = {
-  table_sampling: [0, 40],
-  table_model: [40, 60],
+  table_model: [0, 5],
+  table_sampling: [5, 60],
   table_inference: [60, 100],
 };
 
