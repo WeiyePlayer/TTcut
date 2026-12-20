@@ -5,7 +5,7 @@ reference ``scan_video.py`` filter chain (without tone map) on SDR and HDR video
 
 Usage:
   python scripts/compare-mobilenet-preprocessing.py --ffmpeg <ffmpeg> \
-      --model resources/models/mobilenetv4_v2_ep08_fp32.onnx --output report.json VIDEO...
+      --model resources/models/mobilenetv4_dual1250_4x3_fp32.onnx --output report.json VIDEO...
 """
 from __future__ import annotations
 
@@ -108,7 +108,7 @@ def main() -> int:
     parser.add_argument("videos", nargs="+", type=Path)
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--ffprobe", default="ffprobe")
-    parser.add_argument("--model", type=Path, default=ROOT / "resources/models/mobilenetv4_v2_ep08_fp32.onnx")
+    parser.add_argument("--model", type=Path, default=ROOT / "resources/models/mobilenetv4_dual1250_4x3_fp32.onnx")
     parser.add_argument("--policy", type=Path, default=ROOT / "resources/models" / POLICY_FILENAME)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
