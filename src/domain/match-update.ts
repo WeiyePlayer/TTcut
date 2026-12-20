@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import type { Rally } from '../shared/contracts';
+import { rallyRecognitionMethod, type AnalysisResultV1, type Rally } from '../shared/contracts';
+import { buildCutGroups, exportExclusions, usesFastRollTiers } from './segments';
 import {
   MATCH_SIDES, matchFormatSchema, matchPlayerSchema, matchScoreSchema, POINT_STATUSES,
   type Match, type MatchPoint, type MatchSource,
@@ -205,7 +206,7 @@ export function matchExportPlan(
   scored: import('./match-scoring').ScoredMatch,
   query: MatchQuery,
   rolls: { pre_roll_seconds: number; post_roll_seconds: number },
-  durations: ReadonlyMap<string, number>,
+  analyses: ReadonlyMap<string, AnalysisResultV1>,
 ): MatchSelection {
   const pre = query.pre_roll_seconds ?? rolls.pre_roll_seconds;
   const post = query.post_roll_seconds ?? rolls.post_roll_seconds;
@@ -236,6 +237,12 @@ export function matchExportPlan(
   if (chosen.length === 0) return result;
   if (query.scoreboard && (result.blocked.length > 0 || result.undecided_candidates.length > 0)) return result;
   const used = new Set(chosen.map((index) => match.points[index]!.source_key));
+  // Keep one segment per scored point even when adjacent clips overlap.
+  const fastRallies = new Map<string, Map<string, Rally>>();
+  for (const key of used) {
+    const analysis = analyses.get(key)!;
+    if (usesFastRollTiers(analysis)) fastRallies.set(key, new Map(analysis.rallies.map((rally) => [rally.id, rally])));
+  }
   const round = (value: number) => Math.round(value * 1000) / 1000;
   const label = query.label ?? (query.winner ? `${match.players[query.winner].name}得分` : '比赛集锦');
   result.plan = {
@@ -246,13 +253,20 @@ export function matchExportPlan(
     segments: chosen.map((index) => {
       const point = match.points[index]!;
       const before = scored.points[index]!.before;
-      const duration = durations.get(point.source_key) ?? Number.POSITIVE_INFINITY;
+      const analysis = analyses.get(point.source_key)!;
+      const duration = analysis.video.duration_seconds;
+      const byId = fastRallies.get(point.source_key);
+      const rally = point.rally_id === null ? undefined : byId?.get(point.rally_id);
+      const clip = rally && buildCutGroups(
+        [rally], pre, post, duration, rallyRecognitionMethod(analysis), exportExclusions(analysis), true, analysis.video.fps,
+      )[0];
+      if (byId && point.rally_id !== null && !clip) throw new MatchUpdateError('unknown_point', point.point_id);
       return {
         segment_id: point.point_id,
         source_key: point.source_key,
         rally_id: point.rally_id,
-        start_seconds: round(Math.max(0, point.start_seconds - pre)),
-        end_seconds: round(Math.min(duration, point.end_seconds + post)),
+        start_seconds: round(clip?.start ?? Math.max(0, point.start_seconds - pre)),
+        end_seconds: round(clip?.end ?? Math.min(duration, point.end_seconds + post)),
         ...(query.scoreboard && before ? { score: {
           match_id: match.match_id, match_revision: match.revision, point_id: point.point_id, ...before,
           left_name: match.players.left.name, right_name: match.players.right.name,

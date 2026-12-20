@@ -37,8 +37,10 @@ async function requireMatch(deps: MatchCommandDependencies, matchId: unknown): P
 
 /** Each source's history state now: a re-analysed or deleted video makes the match stale. */
 async function sourceStates(deps: MatchCommandDependencies, match: Match) {
-  return Promise.all(match.sources.map(async (source) => {
+  const analyses = new Map<string, HistoryRecordV1['analysis']>();
+  const states = await Promise.all(match.sources.map(async (source) => {
     const record = await deps.openAnalysis(source.analysis_id).catch(() => null);
+    if (record) analyses.set(source.source_key, record.analysis);
     return {
       ...source,
       video_name: record?.source.name ?? null,
@@ -46,6 +48,7 @@ async function sourceStates(deps: MatchCommandDependencies, match: Match) {
       status: !record ? 'missing' as const : record.analyzed_at !== source.analyzed_at ? 'analysis_changed' as const : 'current' as const,
     };
   }));
+  return { states, analyses };
 }
 
 function matchSummary(match: Match, scored: ScoredMatch) {
@@ -68,7 +71,7 @@ function matchSummary(match: Match, scored: ScoredMatch) {
 
 async function matchView(deps: MatchCommandDependencies, match: Match) {
   const scored = scoreMatch(match);
-  const sources = await sourceStates(deps, match);
+  const { states: sources } = await sourceStates(deps, match);
   const analysisOf = new Map(match.sources.map((source) => [source.source_key, source.analysis_id]));
   return {
     ...matchSummary(match, scored),
@@ -100,7 +103,7 @@ async function matchView(deps: MatchCommandDependencies, match: Match) {
 }
 
 async function selection(deps: MatchCommandDependencies, match: Match, query: MatchQuery): Promise<MatchSelection> {
-  const sources = await sourceStates(deps, match);
+  const { states: sources, analyses } = await sourceStates(deps, match);
   const stale = sources.filter((source) => source.status !== 'current');
   if (stale.length) {
     throw new CliError('conflict', 'An analysis of this match changed or is gone; create the match again from the current analyses.', {
@@ -108,8 +111,7 @@ async function selection(deps: MatchCommandDependencies, match: Match, query: Ma
     });
   }
   const settings = { ...deps.defaultSettings, ...await deps.loadConfiguredSettings() };
-  const durations = new Map(sources.map((source) => [source.source_key, source.duration_seconds!]));
-  return matchExportPlan(match, scoreMatch(match), query, settings, durations);
+  return matchExportPlan(match, scoreMatch(match), query, settings, analyses);
 }
 
 /** Builds a match export's plan from the match as it is now; used again when the job resumes after a review. */
@@ -148,7 +150,7 @@ export function createMatchCommandHandlers(deps: MatchCommandDependencies): CliH
       const { match_id: matchId, ...rest } = args;
       const update = matchUpdateSchema.parse(rest);
       const match = await requireMatch(deps, matchId);
-      const durations = new Map((await sourceStates(deps, match)).filter((source) => source.duration_seconds !== null).map((source) => [source.source_key, source.duration_seconds!]));
+      const durations = new Map((await sourceStates(deps, match)).states.filter((source) => source.duration_seconds !== null).map((source) => [source.source_key, source.duration_seconds!]));
       try {
         const { base_revision: base, ...change } = update;
         const result = await deps.store.update(match.match_id, base, (current) => applyMatchUpdate(current, change, durations, now()));
