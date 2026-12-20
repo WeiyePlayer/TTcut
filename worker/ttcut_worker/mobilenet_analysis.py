@@ -136,8 +136,14 @@ def select_rally_view(video: Path, width: int, height: int, duration: float, hdr
         decision = tablenet_d2.select_view(predictions, width, height)
     except Exception as exc:  # One bad video keeps the safe full frame and records why.
         progress("view_selection", total, total)
-        return _view_record({**empty, "view": FULL_FRAME, "reason": "inference_error"}, model_info, timing,
-                            samples, f"{type(exc).__name__}: {exc}")
+        if samples is None:
+            samples = [{"requested_time_seconds": seconds, "actual_time_seconds": None, "failure_reason": None}
+                       for seconds in tablenet_d2.sample_times(duration)]
+        # Every sample is recorded so the v6 contract can check the twelve positions.
+        failed = [{"reliable": False, "failure_reason": "inference_error",
+                   "left": None, "right": None, "top": None, "bottom": None} for _ in samples]
+        return _view_record({**empty, "samples": failed, "view": FULL_FRAME, "reason": "inference_error"},
+                            model_info, timing, samples, f"{type(exc).__name__}: {exc}")
     progress("view_selection", total, total)
     return _view_record(decision, model_info, timing, samples)
 

@@ -152,10 +152,19 @@ it.each([
   expect(state.upsert).not.toHaveBeenCalled();
 });
 
-it('accepts a consistent full-frame v6 result', async () => {
+it.each([
+  ['table_too_wide', (selection: Mutable) => {
+    Object.assign(selection, { view: 'full_frame', reason: 'table_too_wide', crop_votes: 0 });
+    selection.segments[0].crop_vote = false;
+  }],
+  // A D2 failure keeps the safe full frame and still records the twelve positions.
+  ['inference_error', (selection: Mutable) => {
+    Object.assign(selection, { view: 'full_frame', reason: 'inference_error', crop_votes: 0, reliable_count: 0, segments: [], camera_changes: 0, error: 'RuntimeError: bad frame' });
+    selection.samples = selection.samples.map((sample: Mutable) => ({ ...sample, actual_time_seconds: null, reliable: false, failure_reason: 'inference_error', left: null, right: null, top: null, bottom: null }));
+  }],
+] as const)('accepts a consistent full-frame v6 result (%s)', async (_reason, select) => {
   state.result = mutated((result) => {
-    Object.assign(result.rally_recognition.view_selection, { view: 'full_frame', reason: 'table_too_wide', crop_votes: 0 });
-    result.rally_recognition.view_selection.segments[0].crop_vote = false;
+    select(result.rally_recognition.view_selection);
     Object.assign(result.fast_model, {
       view: 'full_frame', model_filename: MOBILENET_V4_DUAL.views.full_frame.onnx_filename, input_width: 448, input_height: 252,
       preprocessing: MOBILENET_V4_DUAL.views.full_frame.hdr_preprocessing,

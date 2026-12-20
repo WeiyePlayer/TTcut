@@ -412,6 +412,17 @@ def test_crop_equals_frame_skips_d2_and_inference_error_keeps_full_frame(monkeyp
     chosen = mobilenet_analysis.select_rally_view(tmp_path / "a.mp4", 1920, 1080, 10.0, True, progress)
     assert (chosen["view"], chosen["reason"]) == ("full_frame", "inference_error")
     assert "bad frame" in chosen["error"]
+    assert len(chosen["samples"]) == 12 and chosen["reliable_count"] == 0
+    assert {sample["failure_reason"] for sample in chosen["samples"]} == {"inference_error"}
+    assert chosen["samples"][1]["actual_time_seconds"] == 1.0
+    # A decode failure still records the twelve requested positions.
+    def broken(*_args):
+        raise RuntimeError("seek failed")
+    monkeypatch.setattr(tablenet_d2, "decode_samples", broken)
+    chosen = mobilenet_analysis.select_rally_view(tmp_path / "a.mp4", 1920, 1080, 12.0, False, progress)
+    assert chosen["reason"] == "inference_error" and len(chosen["samples"]) == 12
+    assert chosen["samples"][0]["requested_time_seconds"] == pytest.approx(0.5)
+    assert chosen["samples"][0]["actual_time_seconds"] is None
 
 
 def test_missing_d2_model_is_a_component_error(monkeypatch, tmp_path):
