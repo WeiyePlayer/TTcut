@@ -29,7 +29,11 @@ from .errors import (
 from .onnx_models import load_blurball
 from .roi import AnalysisRoiConfig, build_analysis_roi, stabilize_visibility_roi
 from .rallies import group_rallies
-from .hybrid_rallies import source_time_hybrid_rallies, hybrid_provenance
+from .hybrid_rallies import (
+    SPLIT_FRAGMENT_MINIMUM_SECONDS,
+    hybrid_provenance,
+    source_time_hybrid_rallies,
+)
 from .request import (
     analysis_config,
     rally_recognition_config,
@@ -84,6 +88,7 @@ def _normalize_hybrid_rallies(rallies: list[dict], bounce_times: list[float]) ->
         ({**rally} for rally in rallies),
         key=lambda rally: (rally["start_time_seconds"], rally["end_time_seconds"]),
     )
+    clipped: set[int] = set()
     for index in range(1, len(ordered)):
         previous = ordered[index - 1]
         current = ordered[index]
@@ -91,15 +96,20 @@ def _normalize_hybrid_rallies(rallies: list[dict], bounce_times: list[float]) ->
             continue
         boundary = (previous["end_time_seconds"] + current["start_time_seconds"]) / 2
         previous["end_time_seconds"] = boundary
+        # Equal endpoints only need unique bounce ownership, not a duration filter.
+        if boundary - current["start_time_seconds"] > 1e-9:
+            clipped.update((index - 1, index))
         current["start_time_seconds"] = math.nextafter(boundary, math.inf)
 
     normalized = []
-    for rally in ordered:
+    for index, rally in enumerate(ordered):
         start = rally["start_time_seconds"]
         end = rally["end_time_seconds"]
         if end <= start:
             continue
         count = sum(start <= time <= end for time in bounce_times)
+        if index in clipped and count < 2 and end - start + 1e-9 < SPLIT_FRAGMENT_MINIMUM_SECONDS:
+            continue
         if count == 0:
             continue
         rally.update({

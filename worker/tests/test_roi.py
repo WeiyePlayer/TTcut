@@ -175,3 +175,42 @@ def test_analysis_roi_rejects_non_finite_projection():
                 width_margin_ratio=0.0,
             ),
         )
+
+
+def test_analysis_roi_top_padding_uses_longest_of_all_four_edges_regardless_of_rotation():
+    # Oblique table where screen-order places the short end edges on 0->1 and 2->3
+    # and the long side edges on 1->2 and 3->0.
+    rotated = TableCalibration.from_points(
+        1920,
+        1080,
+        [[1286, 511], [1616, 573], [871, 700], [632, 591]],
+    )
+    unrotated = TableCalibration.from_points(
+        1920,
+        1080,
+        [[632, 591], [1286, 511], [1616, 573], [871, 700]],
+    )
+
+    roi_rotated = build_analysis_roi(rotated)
+    roi_unrotated = build_analysis_roi(unrotated)
+    expected_longest_edge = math.hypot(1616 - 871, 573 - 700)
+
+    assert roi_rotated.top_padding_pixels == pytest.approx(0.5 * expected_longest_edge)
+    assert roi_rotated.top_padding_pixels == pytest.approx(roi_unrotated.top_padding_pixels)
+    assert roi_rotated.y0 == roi_unrotated.y0
+
+
+def test_analysis_roi_uses_longest_side_edge_for_steep_end_on_table():
+    steep_end_on = TableCalibration.from_points(
+        1920,
+        1080,
+        [[880, 400], [1040, 400], [1160, 860], [760, 860]],
+    )
+    roi = build_analysis_roi(
+        steep_end_on,
+        AnalysisRoiConfig(height_ratio=0.5, length_margin_ratio=0.0, width_margin_ratio=0.0),
+    )
+
+    expected_edge = math.hypot(1160 - 1040, 860 - 400)
+    assert roi.top_padding_pixels == pytest.approx(0.5 * expected_edge)
+    assert roi.y0 == math.floor(400 - 0.5 * expected_edge)

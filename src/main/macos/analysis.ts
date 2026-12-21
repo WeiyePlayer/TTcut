@@ -3,7 +3,7 @@ import { sendTaskEvent, type TaskEventSink } from '../task-events';
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import { app } from 'electron';
-import { analysisResultSchema, calibrationSchema, currentTableAnalysisSchema, mobilenetV4AnalysisResultV6Schema, MOBILENET_V4_DUAL, SOURCE_TIME_RALLY_TIMEBASE, TABLENET_D2, type Calibration, type TableAnalysis, type AnalysisResultV1 } from '../../shared/contracts';
+import { analysisResultSchema, calibrationSchema, currentTableAnalysisSchema, currentFastAnalysisResultSchema, MOBILENET_V4_DUAL, SOURCE_TIME_RALLY_TIMEBASE, TABLENET_D2, type Calibration, type TableAnalysis, type AnalysisResultV1 } from '../../shared/contracts';
 import type { NativeEvent } from '../../shared/native-contracts';
 import type { AppEvent } from '../../shared/api';
 import { overallAnalysisProgress } from '../../domain/analysis-progress';
@@ -127,7 +127,7 @@ async function fastResult(result: NativeEvent, video: AnalysisResultV1['video'],
   const selection = result.viewSelection as { model?: Record<string, unknown> };
   const ranD2 = selection.model?.model_filename !== null && selection.model?.model_filename !== undefined;
   // New fast tasks must be v6; the dedicated schema rejects v5, mixes and unknown policies.
-  return mobilenetV4AnalysisResultV6Schema.parse({
+  return currentFastAnalysisResultSchema.parse({
     schema_version: 6, video, source_video: source, processing,
     rallies: result.fastRallies, segments: result.fastSegments,
     rally_recognition: {

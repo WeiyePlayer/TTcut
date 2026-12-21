@@ -153,4 +153,50 @@ final class SourceTimeRalliesTests: XCTestCase {
         !result.pauses.contains { $0.start <= time && time < $0.end }
       })
   }
+
+  func testWeakReturnNeedsDistributedMotionAndContinuousSupport() {
+    func flight(_ xs: [Double]) -> [TrajectoryPoint] {
+      xs.enumerated().map { frame, x in
+        TrajectoryPoint(frame: frame, time: Double(frame) / 20, x: x, y: 50,
+          confidence: 1, visible: true)
+      }
+    }
+    let valid = flight([18, 12, 6, 0])
+    XCTAssertTrue(BlurBallVisibilityRallies.isWeakReturn(valid, width: 200))
+    XCTAssertFalse(BlurBallVisibilityRallies.isWeakReturn(flight([18, 18, 18, 0]), width: 200))
+    var missing = valid
+    missing[1].visible = false
+    XCTAssertFalse(BlurBallVisibilityRallies.isWeakReturn(missing, width: 200))
+  }
+
+  func testPauseSplitDiscardsSubMinimumAndVerticalTossRemnants() throws {
+    let fps = 30.0
+    let points: [TrajectoryPoint] = (0...Int(6.2 * fps)).map { frame in
+      let t = Double(frame) / fps
+      let x: Double
+      let y: Double
+      if t < 0.3 {
+        x = 100 + 80 * sin(t * .pi * 4)
+        y = 40
+      } else if t < 1.9 {
+        x = 100
+        y = 40
+      } else if t < 3.9 {
+        x = 100 + 80 * sin(t * .pi * 2)
+        y = 40
+      } else if t < 5.4 {
+        x = 100
+        y = 40
+      } else {
+        x = 40 + Double(frame % 2)
+        y = 70 - 45 * abs(((t - 5.4) * 2.5).truncatingRemainder(dividingBy: 2) - 1)
+      }
+      return TrajectoryPoint(frame: frame, time: t, x: x, y: y, confidence: 1, visible: true)
+    }
+    let result = try SourceTimeRallies.detect(
+      points, calibration: calibration, motionConfig: config)
+    XCTAssertEqual(result.rallies.count, 1, "Expected only real exchange: \(result.rallies)")
+    XCTAssertGreaterThanOrEqual(result.rallies[0].startTime, 1.6)
+    XCTAssertLessThanOrEqual(result.rallies[0].endTime, 4.15)
+  }
 }

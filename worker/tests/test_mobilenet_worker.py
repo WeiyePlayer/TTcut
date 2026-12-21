@@ -357,6 +357,7 @@ def fast_environment(monkeypatch):
 @pytest.mark.parametrize(("predictions", "view", "reason"), [
     ([None] * 12, "full_frame", "too_few_reliable_frames"),
     ([d2_prediction(0.30, 0.70)] * 12, "center_4x3", "table_inside_crop"),
+    ([d2_prediction(0.3445, 0.8153)] * 12, "full_frame", "table_off_center"),
     ([d2_prediction(0.15, 0.85)] * 12, "full_frame", "table_too_wide"),
     ([d2_prediction(0.30, 0.70)] * 6 + [d2_prediction(0.14, 0.60)] * 6, "full_frame", "table_near_crop_edge"),
 ])
@@ -395,7 +396,7 @@ def test_view_selection_feeds_one_scan_in_the_chosen_view(monkeypatch, tmp_path,
     assert result["fast_model"]["model_filename"] == loaded[0][0]
     assert (result["fast_model"]["input_width"], result["fast_model"]["input_height"]) == (width, height)
     assert result["fast_model"]["preprocessing"] == mobilenet_sampling.preprocessing_id(False, view)
-    assert len(selection["samples"]) == 12 and selection["method"] == "tablenet_d2_video_v1"
+    assert len(selection["samples"]) == 12 and selection["method"] == "tablenet_d2_video_v2"
     assert selection["model"]["model_sha256"] == "d" * 64
     assert selection["constants"]["min_crop_votes"] == 7
     assert stages[0] == "view_selection" and stages.index("load_model") > stages.index("view_selection")

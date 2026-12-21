@@ -17,6 +17,7 @@ public enum SourceTimeRallies {
   public static let pauseContext = 0.2
   public static let pauseMinimumSupport = 0.3
   public static let pauseMaximumSpeed = 0.35
+  public static let minimumSplitFragmentSeconds = 0.6
 
   static func median(_ values: [Double]) -> Double {
     let sorted = values.sorted()
@@ -131,6 +132,7 @@ public enum SourceTimeRallies {
       bounceFrames.contains(point.frame)
         && !pauses.contains { $0.start <= point.time && point.time < $0.end }
     }.map(\.time)
+    let projection = try BlurBallVisibilityRallies.TableProjection(calibration: calibration)
     var rallies: [VisibilityRally] = []
     for candidate in candidates {
       var pieces = [(candidate.startTime, candidate.endTime + 1e-9)]
@@ -143,11 +145,32 @@ public enum SourceTimeRallies {
         }
       }
       for (start, end) in pieces {
-        let support = clock.points[candidate.startFrame...candidate.endFrame].filter {
-          $0.visible && $0.time >= start && $0.time < end
+        let segment = clock.points[candidate.startFrame...candidate.endFrame].filter {
+          $0.time >= start && $0.time < end
         }
+        let support = segment.filter(\.visible)
         guard let first = support.first, let last = support.last, last.time > first.time else {
           continue
+        }
+        let wasSplit = start > candidate.startTime + 1e-9 || end < candidate.endTime - 1e-9
+        if wasSplit {
+          let short = last.time - first.time + 1e-9 < minimumSplitFragmentSeconds
+          if short && bounces.lazy.filter({ first.time <= $0 && $0 <= last.time }).prefix(2).count < 2 {
+            continue
+          }
+          if short || !motionConfig.verticalExchangeEnabled {
+            guard VisibilityRallies.isBallExchange(segment, fps: clock.hz, config: motionConfig)
+            else { continue }
+          }
+          if !motionConfig.verticalExchangeEnabled {
+            let fragment = VisibilityRally(
+              startFrame: first.frame, endFrame: last.frame,
+              startTime: first.time, endTime: last.time)
+            guard !BlurBallVisibilityRallies.hasInsufficientFlightMotion(
+                fragment, segment, calibration: calibration, projection: projection,
+                config: motionConfig, preservePartialExchanges: true)
+            else { continue }
+          }
         }
         // Native continuous visibility intentionally retains zero-board-count rallies.
         let previousPause = pauses.last { $0.end <= first.time }

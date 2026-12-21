@@ -27,10 +27,12 @@ public enum TableNetD2 {
   static let minCornerScore = 0.20
   static let quadMarginRatio = 0.6
 
-  public static let viewMethod = "tablenet_d2_video_v1"
+  public static let viewMethod = "tablenet_d2_video_v2"
   static let maxTableWidth16x9 = 0.528
   static let referenceCropWidth = 0.75
   static let sideMargin = 0.03
+  static let edgeTableRatio = 0.14
+  static let edgeFreeSpaceRatio = 0.25
   static let segmentTolerance = 0.06
   static let minReliableFrames = 6
   static let minCropVotes = 7
@@ -52,6 +54,7 @@ public enum TableNetD2 {
   public static let viewConstants: [String: Double] = [
     "sample_count": Double(sampleCount), "max_table_width_16x9": maxTableWidth16x9,
     "reference_crop_width": referenceCropWidth, "side_margin": sideMargin,
+    "edge_table_ratio": edgeTableRatio, "edge_free_space_ratio": edgeFreeSpaceRatio,
     "segment_tolerance": segmentTolerance, "min_reliable_frames": Double(minReliableFrames),
     "min_crop_votes": Double(minCropVotes), "crop_equals_frame_tolerance": cropEqualsFrameTolerance,
     "min_presence": minPresence, "max_truncation": maxTruncation, "min_corner_score": minCornerScore,
@@ -654,6 +657,8 @@ public enum TableNetD2 {
     let groups = cameraSegments(extents)
     let covered = groups.reduce(0) { $0 + $1.count }
     var votes = 0
+    var edgeVotes = 0
+    let cropWidth = window.x1 - window.x0
     var fullSegments: [(count: Int, reason: String)] = []
     for group in groups {
       let left = median(group.map { extents[$0].left })
@@ -665,7 +670,15 @@ public enum TableNetD2 {
       if verticalCrop { safe = safe && top >= window.y0 + sideMargin && bottom <= window.y1 - sideMargin }
       let narrow = tableWidth <= result.widthThreshold
       let vote = safe && narrow
-      if vote { votes += group.count } else {
+      if vote {
+        votes += group.count
+        // Keep the original crop tally. Only a majority of offset frames can veto it.
+        if width * 3 > height * 4 {
+          let clearance = min(left - window.x0, window.x1 - right)
+          let limit = min(tableWidth * edgeTableRatio, (cropWidth - tableWidth) * edgeFreeSpaceRatio)
+          if clearance + 1e-12 < limit { edgeVotes += group.count }
+        }
+      } else {
         fullSegments.append((group.count, narrow ? "table_near_crop_edge" : "table_too_wide"))
       }
       result.segments.append(ViewSegment(
@@ -676,6 +689,10 @@ public enum TableNetD2 {
     result.cropVotes = votes
     if 2 * covered < extents.count {
       result.reason = "table_position_inconsistent"
+      return result
+    }
+    if edgeVotes >= minCropVotes {
+      result.reason = "table_off_center"
       return result
     }
     if votes >= minCropVotes {

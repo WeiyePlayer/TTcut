@@ -160,7 +160,7 @@ def test_zero_bounce_whole_rally_is_deleted_with_evidence():
 
 @pytest.mark.parametrize('restart,expected', [(True, 2), (False, 1)])
 def test_exclusion_removes_last_bounce_and_right_side_must_restart(restart, expected):
-    points = [point(i) for i in range(101)]
+    points = [point(i, x=20 + 160 * abs((i % 16) - 8) / 8, y=70) for i in range(101)]
     fragment = {'start_time_seconds': 2, 'end_time_seconds': 3.05,
                 'evidence': [{'reason': 'dead_bounce_cluster'}]}
     result, calls = run_with_candidate(points, [event(points[i]) for i in (10, 40, 60, 90)], [fragment], restart)
@@ -207,3 +207,82 @@ def test_real_motion_candidate_is_not_split_by_a_four_second_bounce_detection_ga
     assert len(result.rallies) == 1
     assert result.rallies[0].bounce_count == 2
     assert not result.excluded_fragments
+
+
+def test_split_prefix_shorter_than_minimum_duration_or_motionless_is_discarded():
+    # Sub-0.6s prefix before an exclusion must not survive as a standalone rally.
+    exchange = [point(i, x=20 + 160 * abs((i % 16) - 8) / 8, y=70) for i in range(101)]
+    early_exclusion = {'start_time_seconds': 0.50, 'end_time_seconds': 1.50,
+                       'evidence': [{'reason': 'dead_bounce_cluster'}]}
+    short_result, _ = run_with_candidate(
+        exchange, [event(exchange[5]), event(exchange[80])], [early_exclusion], restart=True,
+    )
+    assert len(short_result.rallies) == 1
+    assert short_result.rallies[0].start_time == 1.50
+
+    # A 0.8s vertical serve-toss / stationary prefix with one false bounce must also be discarded.
+    toss_then_exchange = [
+        point(i, x=40 + (i % 2), y=70 - 40 * abs((i % 8) - 4) / 4) if i < 18
+        else point(i, x=20 + 160 * abs((i % 16) - 8) / 8, y=70)
+        for i in range(101)
+    ]
+    toss_exclusion = {'start_time_seconds': 0.85, 'end_time_seconds': 1.85,
+                      'evidence': [{'reason': 'dead_bounce_cluster'}]}
+    toss_result, _ = run_with_candidate(
+        toss_then_exchange, [event(toss_then_exchange[10]), event(toss_then_exchange[80])],
+        [toss_exclusion], restart=True,
+    )
+    assert len(toss_result.rallies) == 1
+    assert toss_result.rallies[0].start_time == 1.85
+
+
+def test_source_time_pause_split_discards_short_and_vertical_toss_remnants(monkeypatch):
+    # 0.0..0.3s: short fragment; 0.3..1.9s: held pause; 1.9..3.9s: real exchange;
+    # 3.9..5.4s: held pause; 5.4..6.2s: 0.8s vertical toss remnant.
+    fps = 30
+    points = []
+    for frame in range(int(6.2 * fps) + 1):
+        t = frame / fps
+        if t < 0.3:
+            x, y = 20 + 160 * abs(((t * 4) % 2) - 1), 70.0
+        elif t < 1.9:
+            x, y = 100.0, 70.0
+        elif t < 3.9:
+            x, y = 20 + 160 * abs(((t * 2) % 2) - 1), 70.0
+        elif t < 5.4:
+            x, y = 100.0, 70.0
+        else:
+            x, y = 40.0 + (frame % 2), 70.0 - 45.0 * abs((((t - 5.4) * 2.5) % 2) - 1)
+        points.append(TrajectoryPoint(frame, t, 1, x, y, 'blurball', 1.0))
+
+    def fake_bounces(pts, *_args, **_kwargs):
+        return [
+            _BounceCandidate(min(pts, key=lambda p: abs(p.time - target)), 10, 'test')
+            for target in (0.2, 2.5, 3.2, 5.8)
+        ]
+
+    monkeypatch.setattr(hybrid, 'detect_blurball_bounce_events', fake_bounces)
+    result = hybrid.source_time_hybrid_rallies(points, CALIBRATION, motion_config=CONFIG)
+    assert len(result.rallies) == 1
+    assert 1.6 <= result.rallies[0].start_time <= 2.1
+    assert 3.8 <= result.rallies[0].end_time <= 4.15
+    assert result.rallies[0].bounce_count == 2
+
+
+def test_short_split_with_two_bounces_still_requires_exchange():
+    for xs, expected in [([20, 60, 100, 140, 180, 140, 100, 60, 20], True), ([20] * 9, False)]:
+        points = [point(i, x=x, y=70) for i, x in enumerate(xs)]
+        assert hybrid._is_valid_split_fragment(
+            points, points, 20, CALIBRATION, CONFIG, bounce_count=2,
+        ) is expected
+
+
+def test_zero_bounce_overlap_cannot_extend_positive_exclusions():
+    def part(start, end, reason):
+        return dict(start_time_seconds=start, end_time_seconds=end, evidence=[dict(reason=reason)])
+    soft = 'zero_bounce_rally'
+    pause = part(7, 9, 'observed_pause')
+    transfer = part(10, 12, 'slow_transfer')
+    result = hybrid.normalize_fragments([part(5, 11, soft), pause, transfer])
+    assert result == [part(5, 7, soft), pause, part(9, 10, soft), transfer]
+    assert hybrid.normalize_fragments(result) == result

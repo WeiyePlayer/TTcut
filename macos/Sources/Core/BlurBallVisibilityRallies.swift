@@ -128,9 +128,34 @@ public enum BlurBallVisibilityRallies {
     return refined
   }
 
+  // Mirror the hybrid worker's observed weak return for split fragments only.
+  static func isWeakReturn(_ run: [TrajectoryPoint], width: Double) -> Bool {
+    guard run.count >= 4 else { return false }
+    let elapsed = duration(run)
+    let displacement = run.last!.x - run[0].x
+    guard elapsed >= 0.1 - 1e-9, elapsed <= 0.75 + 1e-9,
+      abs(displacement) >= width * 0.08,
+      abs(displacement) / elapsed / width >= minimumSpeedRatioPerSecond
+    else { return false }
+    var forward = 0.0, backward = 0.0
+    var movingSteps = 0
+    for (a, b) in zip(run, run.dropFirst()) {
+      guard a.visible, b.visible, b.time > a.time, b.time - a.time <= 0.1 + 1e-9 else { return false }
+      let step = b.x - a.x
+      if step * displacement > 0 {
+        forward += abs(step)
+        if abs(step) >= width * 0.005 { movingSteps += 1 }
+      } else {
+        backward += abs(step)
+      }
+    }
+    return movingSteps >= 3 && backward <= forward * 0.15
+  }
+
   static func hasInsufficientFlightMotion(
     _ rally: VisibilityRally, _ points: [TrajectoryPoint], calibration: Calibration,
-    projection: TableProjection, config: VisibilityMotionConfig
+    projection: TableProjection, config: VisibilityMotionConfig,
+    preservePartialExchanges: Bool = false
   ) -> Bool {
     let runs = contiguousVisibleRuns(points.filter {
       $0.visible && rally.startTime <= $0.time && $0.time <= rally.endTime
@@ -165,6 +190,10 @@ public enum BlurBallVisibilityRallies {
         motionReversals($0, width: width) == 0 && yRange($0) > height * 0.3
           && ($0.last!.x - $0[0].x) * direction > 0
       }) {
+        if preservePartialExchanges && weakFlights.contains(where: { run in
+          (run.last!.x - run[0].x) * direction < 0 && isWeakReturn(run, width: width)
+            && flights.contains { (0.0...0.5).contains(run[0].time - $0.last!.time) }
+        }) { return false }
         return true
       }
     }

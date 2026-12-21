@@ -103,10 +103,34 @@ def test_width_threshold_is_inclusive_and_unrounded():
 
 
 def test_safe_margin_boundary():
-    assert d2.select_view([frame(0.155, 0.6)] * 12, 1280, 720)["view"] == "center_4x3"
-    assert d2.select_view([frame(0.4, 0.845)] * 12, 1280, 720)["view"] == "center_4x3"
-    assert d2.select_view([frame(0.1549, 0.6)] * 12, 1280, 720)["reason"] == "table_near_crop_edge"
-    assert d2.select_view([frame(0.4, 0.8451)] * 12, 1280, 720)["reason"] == "table_near_crop_edge"
+    assert d2.select_view([frame(0.155, 0.355)] * 12, 1280, 720)["view"] == "center_4x3"
+    assert d2.select_view([frame(0.645, 0.845)] * 12, 1280, 720)["view"] == "center_4x3"
+    assert d2.select_view([frame(0.1549, 0.3549)] * 12, 1280, 720)["reason"] == "table_near_crop_edge"
+    assert d2.select_view([frame(0.6451, 0.8451)] * 12, 1280, 720)["reason"] == "table_near_crop_edge"
+
+
+def test_off_center_requires_both_strict_ratios_and_seven_eligible_votes():
+    left = frame(0.1847, 0.6555)
+    right = frame(0.3445, 0.8153)
+    middle = frame(0.3, 0.7)
+    for side in (left, right):
+        decision = d2.select_view([side] * 7 + [middle] * 5, 1280, 720)
+        assert (decision["view"], decision["reason"], decision["crop_votes"]) == (
+            "full_frame", "table_off_center", 12,
+        )
+        assert d2.select_view([side] * 6 + [middle] * 6, 1280, 720)["view"] == "center_4x3"
+    assert d2.select_view([left] * 3 + [right] * 4 + [middle] * 5, 1280, 720)["reason"] == "table_off_center"
+    # A short edge outside the hard margin cannot supply the seventh eligible vote.
+    split = [left] * 5 + [frame(0.08, 0.45)] * 2 + [middle] * 5
+    assert d2.select_view(split, 1280, 720)["view"] == "center_4x3"
+    for x, width in [(0.125 + 0.14 * 0.4, 0.4), (0.125 + 0.25 * 0.25, 0.5)]:
+        assert d2.select_view([frame(x, x + width)] * 12, 1280, 720)["view"] == "center_4x3"
+        assert d2.select_view([frame(x - 1e-5, x + width - 1e-5)] * 12, 1280, 720)["reason"] == "table_off_center"
+    # A landscape crop can also lose one row due to 4:3 integer rounding.
+    rounded = frame(0.34, 0.822, 520, 292)
+    assert d2.select_view([rounded] * 12, 520, 292)["reason"] == "table_off_center"
+    portrait = frame(0.04, 0.50, 1080, 1920, top=0.40, bottom=0.60)
+    assert d2.select_view([portrait] * 12, 1080, 1920)["view"] == "center_4x3"
 
 
 def test_truncation_half_is_unreliable():

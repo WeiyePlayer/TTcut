@@ -8,7 +8,13 @@ import { mobilenetV4AnalysisResultV6Schema, currentTableAnalysisSchema, MOBILENE
 import { nativeEventSchema } from '../src/shared/native-contracts';
 // Captured from the Swift TTcutWorker (debug build) on a real match clip and the full video:
 // analyze_fast chose the 4:3 view with 12 crop votes; calibrate kept 9 consistent D2 frames.
-import native from './fixtures/macos-native-results.json';
+import captured from './fixtures/macos-native-results.json';
+
+// Replay the captured geometry with the current selection contract.
+const native = structuredClone(captured);
+Object.assign(native.fast.result.viewSelection, {
+  method: TABLENET_D2.view_method, constants: TABLENET_D2.view_constants,
+});
 
 const state = vi.hoisted(() => ({
   call: vi.fn(), probe: vi.fn(), upsert: vi.fn(), events: [] as AppEvent[],

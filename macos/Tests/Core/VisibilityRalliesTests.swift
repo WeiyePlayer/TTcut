@@ -110,6 +110,18 @@ final class VisibilityRalliesTests: XCTestCase {
     let roi = try AnalysisROI(calibration: calibration).stabilizedForVisibility(
       sourceWidth: 960, sourceHeight: 544)
     XCTAssertEqual([roi.x, roi.y, roi.x + roi.width, roi.y + roi.height], [224, 176, 704, 416])
+
+    // 90-degree rotated oblique table must produce the same top padding as unrotated corners.
+    let rotatedOblique = Calibration(
+      width: 1920, height: 1080,
+      points: [Point(1286, 511), Point(1616, 573), Point(871, 700), Point(632, 591)])
+    let unrotatedOblique = Calibration(
+      width: 1920, height: 1080,
+      points: [Point(632, 591), Point(1286, 511), Point(1616, 573), Point(871, 700)])
+    let roiRotated = try AnalysisROI(calibration: rotatedOblique)
+    let roiUnrotated = try AnalysisROI(calibration: unrotatedOblique)
+    XCTAssertEqual(roiRotated.y, roiUnrotated.y)
+    XCTAssertEqual(roiRotated.y, 117)
   }
 
   func testBlurBallRefinementRejectsOneWayFragmentAndKeepsReturn() throws {

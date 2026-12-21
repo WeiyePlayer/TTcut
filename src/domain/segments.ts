@@ -25,14 +25,17 @@ const EPSILON = 1e-9;
 export const FINAL_RALLY_TAIL_SECONDS = 1;
 export type ExcludedRange = { start_time_seconds: number; end_time_seconds: number };
 
-/** Legacy histories keep their original grouping rules. Only new native decisions opt in. */
+/** Legacy histories keep their original grouping rules. Only positive exclusions clamp rolls. */
 export function exportExclusions(result: AnalysisResultV1): readonly ExcludedRange[] {
   if (!('rally_recognition' in result) || !('excluded_fragments' in result)) return [];
   const recognition = result.rally_recognition;
   const usesSourceTime = recognition.method === 'continuous_visibility'
     ? 'timebase' in recognition && Boolean(recognition.timebase)
     : 'version' in recognition && recognition.version >= 4;
-  return usesSourceTime ? result.excluded_fragments ?? [] : [];
+  if (!usesSourceTime) return [];
+  return (result.excluded_fragments ?? []).filter((fragment) => (
+    fragment.evidence.some((item) => item.reason !== 'zero_bounce_rally')
+  ));
 }
 
 export function clampRollToExclusions(

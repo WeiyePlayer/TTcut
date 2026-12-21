@@ -127,4 +127,26 @@ describe('hybrid result and editing/export rules', () => {
     expect(buildCutGroups([rally(1, 5)], 0, 4, 30, 'hybrid_motion_bounce')[0]?.end).toBe(9);
     expect(buildCutGroups([rally(1, 5), rally(8, 10, 2)], 0, 0, 30, 'bounce_events')).toHaveLength(1);
   });
+  it('excludes pure zero_bounce_rally fragments from export roll clamping while keeping positive exclusions', () => {
+    const result = hybridAnalysisResultV3Schema.parse({
+      ...fixture(),
+      rally_recognition: sourceTimeProvenance,
+      rallies: [rally(1, 5, 1, 2), rally(6.5, 9, 2, 2)],
+      bounce_times_seconds: [2, 4, 7, 8],
+      excluded_fragments: [
+        { start_time_seconds: 5.2, end_time_seconds: 6.0, evidence: [{ reason: 'zero_bounce_rally', bounce_count: 0 }] },
+        { start_time_seconds: 9.5, end_time_seconds: 10.5, evidence: [{ reason: 'observed_pause' }] },
+      ],
+    });
+    expect(exportExclusions(result)).toEqual([result.excluded_fragments[1]]);
+    const groups = createCutGroups(result, { mode: 'all', pre_roll_seconds: 1.5, post_roll_seconds: 2 });
+    // Pure zero_bounce_rally between 5.2 and 6.0 does not block merging or clamp post-roll;
+    // the positive observed_pause at 9.5 still clamps the trailing post-roll.
+    expect(groups.map((group) => [group.start, group.end, group.rallyIds])).toEqual([
+      [0, 9.5, ['rally_001', 'rally_002']],
+    ]);
+    const clips = createCustomClipDraft(result.rallies, 1.5, 2, 30, 30, 'hybrid_motion_bounce', exportExclusions(result));
+    expect(clips[0]!.end).toBe(6);
+    expect(clips[1]!.end).toBe(9.5);
+  });
 });

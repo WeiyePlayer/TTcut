@@ -218,6 +218,19 @@ def test_hybrid_result_splits_overlapping_context_and_recounts_bounces():
     assert normalized[1]['start_time_seconds'] > normalized[0]['end_time_seconds']
     assert [item['bounce_count'] for item in normalized] == [3, 2]
 
+    clipped_short = _normalize_hybrid_rallies(
+        [
+            {'id': 'rally_001', 'index': 1, 'start_time_seconds': 1.0,
+             'end_time_seconds': 5.0, 'bounce_count': 2},
+            {'id': 'rally_002', 'index': 2, 'start_time_seconds': 4.6,
+             'end_time_seconds': 5.2, 'bounce_count': 1},
+        ],
+        [2.0, 4.0, 5.0],
+    )
+    assert len(clipped_short) == 1
+    assert clipped_short[0]['id'] == 'rally_001'
+    assert clipped_short[0]['end_time_seconds'] == 4.8
+
 
 @pytest.mark.parametrize('visible_frames', [0, 6])
 def test_empty_hybrid_result_reports_ball_detection_coverage(monkeypatch, visible_frames):
@@ -658,3 +671,13 @@ def test_worker_two_stage_with_no_candidate_rallies_returns_empty_result(monkeyp
     assert calls["refine"] == 0
     assert result["bounce_times_seconds"] == []
     assert result["rallies"] == []
+
+
+def test_touching_context_keeps_short_rally_and_assigns_shared_bounce_once():
+    rallies = [
+        {'start_time_seconds': 1.0, 'end_time_seconds': 1.5},
+        {'start_time_seconds': 1.5, 'end_time_seconds': 4.0},
+    ]
+    result = _normalize_hybrid_rallies(rallies, [1.5, 2.0])
+    assert [r['bounce_count'] for r in result] == [1, 1]
+    assert result[0]['end_time_seconds'] < result[1]['start_time_seconds']

@@ -55,12 +55,14 @@ MIN_CORNER_SCORE = 0.20
 QUAD_MARGIN_RATIO = 0.6
 
 # Fast-mode view selection (section 5 of docs/fast-mode-v3-c5.md).
-VIEW_METHOD = "tablenet_d2_video_v1"
+VIEW_METHOD = "tablenet_d2_video_v2"
 CENTER_4X3 = "center_4x3"
 FULL_FRAME = "full_frame"
 MAX_TABLE_WIDTH_16X9 = 0.528
 REFERENCE_CROP_WIDTH = 0.75
 SIDE_MARGIN = 0.03
+EDGE_TABLE_RATIO = 0.14
+EDGE_FREE_SPACE_RATIO = 0.25
 SEGMENT_TOLERANCE = 0.06
 MIN_RELIABLE_FRAMES = 6
 MIN_CROP_VOTES = 7
@@ -88,6 +90,8 @@ VIEW_CONSTANTS = {
     "max_table_width_16x9": MAX_TABLE_WIDTH_16X9,
     "reference_crop_width": REFERENCE_CROP_WIDTH,
     "side_margin": SIDE_MARGIN,
+    "edge_table_ratio": EDGE_TABLE_RATIO,
+    "edge_free_space_ratio": EDGE_FREE_SPACE_RATIO,
     "segment_tolerance": SEGMENT_TOLERANCE,
     "min_reliable_frames": MIN_RELIABLE_FRAMES,
     "min_crop_votes": MIN_CROP_VOTES,
@@ -452,6 +456,7 @@ def select_view(predictions: Sequence[dict | None], width: int, height: int) -> 
     groups = camera_segments(reliable_extents)
     covered = sum(len(group) for group in groups)
     votes = 0
+    edge_votes = 0
     full_segments: list[tuple[int, str]] = []
     for group in groups:
         values = np.array([reliable_extents[i] for i in group])
@@ -464,6 +469,13 @@ def select_view(predictions: Sequence[dict | None], width: int, height: int) -> 
         crop_vote = safe and narrow
         if crop_vote:
             votes += len(group)
+            # Count only otherwise eligible crop votes. A minority of offset
+            # shots must not cancel a majority for the original 4:3 rule.
+            if width * 3 > height * 4:
+                clearance = min(left - x0, x1 - right)
+                limit = min(table_width * EDGE_TABLE_RATIO, (crop_w - table_width) * EDGE_FREE_SPACE_RATIO)
+                if clearance + 1e-12 < limit:
+                    edge_votes += len(group)
         else:
             full_segments.append((len(group), "table_too_wide" if not narrow else "table_near_crop_edge"))
         result["segments"].append({
@@ -474,6 +486,8 @@ def select_view(predictions: Sequence[dict | None], width: int, height: int) -> 
     result["crop_votes"] = votes
     if 2 * covered < len(reliable_extents):
         return {**result, "view": FULL_FRAME, "reason": "table_position_inconsistent"}
+    if edge_votes >= MIN_CROP_VOTES:
+        return {**result, "view": FULL_FRAME, "reason": "table_off_center"}
     if votes >= MIN_CROP_VOTES:
         return {**result, "view": CENTER_4X3, "reason": "table_inside_crop"}
     if full_segments:
