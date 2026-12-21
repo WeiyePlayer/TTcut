@@ -44,9 +44,9 @@ public struct AnalysisROI: Codable, Sendable {
     let transform = try Homography(from: table, to: calibration.points)
     let expanded = [Point(-35, -25), Point(309, -25), Point(309, 177.5), Point(-35, 177.5)].map(
       transform.apply)
-    let edge = max(
-      calibration.points[0].distance(to: calibration.points[1]),
-      calibration.points[2].distance(to: calibration.points[3]))
+    let edge = (0..<4).map {
+      calibration.points[$0].distance(to: calibration.points[($0 + 1) % 4])
+    }.max()!
     x = max(0, min(calibration.width, Int(floor(expanded.map(\.x).min()!))))
     y = max(0, min(calibration.height, Int(floor(expanded.map(\.y).min()! - 0.5 * edge))))
     let right = max(0, min(calibration.width, Int(ceil(expanded.map(\.x).max()!))))

@@ -6,7 +6,7 @@ import {
   MOBILENET_V4_DUAL,
   analysisRequestSchema,
   analysisResultSchema,
-  mobilenetV4AnalysisResultV6Schema,
+  currentFastAnalysisResultSchema,
   calibrationResultSchema,
   workerEventSchema,
   type AnalysisMode,
@@ -429,7 +429,7 @@ export async function startAnalysis(
           ),
         request,
         // New fast tasks must be v6 (Step 1250 + C5); never accept v5, a mix or an unknown policy.
-        parseResult: (data): AnalysisResultV1 => (fast ? mobilenetV4AnalysisResultV6Schema : analysisResultSchema).parse(data),
+        parseResult: (data): AnalysisResultV1 => (fast ? currentFastAnalysisResultSchema : analysisResultSchema).parse(data),
         onProgress: (event) => emitProgress(
           window,
           taskId,
@@ -439,7 +439,7 @@ export async function startAnalysis(
           processingMedia.mode === 'normalized_cfr' ? 'normalized' : 'source',
         ),
       });
-      const data = (fast ? mobilenetV4AnalysisResultV6Schema : analysisResultSchema).parse({
+      const data = (fast ? currentFastAnalysisResultSchema : analysisResultSchema).parse({
         ...workerResult,
         video: reconcileAnalysisVideoMetadata(workerResult.video, processingMedia.metadata),
         source_video: sourceMetadata,

@@ -146,20 +146,20 @@ def build_analysis_roi(
     ], dtype=np.float64)
     projected = _project_table_points(calibration, expanded)
 
-    original_long_edges = _project_table_points(calibration, np.asarray([
+    table_corners = _project_table_points(calibration, np.asarray([
         [0.0, 0.0],
         [TABLE_LENGTH_CM, 0.0],
         [TABLE_LENGTH_CM, TABLE_WIDTH_CM],
         [0.0, TABLE_WIDTH_CM],
     ], dtype=np.float64))
-    long_edge_lengths = (
-        float(np.linalg.norm(original_long_edges[1] - original_long_edges[0])),
-        float(np.linalg.norm(original_long_edges[2] - original_long_edges[3])),
+    edge_lengths = tuple(
+        float(np.linalg.norm(table_corners[(index + 1) % 4] - table_corners[index]))
+        for index in range(4)
     )
-    long_edge_pixels = max(long_edge_lengths)
-    if not math.isfinite(long_edge_pixels) or long_edge_pixels <= 0:
+    longest_edge_pixels = max(edge_lengths)
+    if not math.isfinite(longest_edge_pixels) or longest_edge_pixels <= 0:
         raise AnalysisRoiError("The projected table long edge is invalid.")
-    top_padding = config.height_ratio * long_edge_pixels
+    top_padding = config.height_ratio * longest_edge_pixels
 
     raw_x0 = math.floor(float(np.min(projected[:, 0])))
     raw_x1 = math.ceil(float(np.max(projected[:, 0])))

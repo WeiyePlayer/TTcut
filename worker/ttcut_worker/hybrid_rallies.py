@@ -14,6 +14,7 @@ from typing import Sequence
 
 from .blurball_bounce import _BounceCandidate, detect_blurball_bounce_events
 from .blurball_rallies import (
+    _has_insufficient_flight_motion,
     _slow_transfer_runs, _transfer_observation_runs, blurball_visibility_rallies,
     _contiguous_visible_runs,
     _observed_exchange_times,
@@ -33,7 +34,7 @@ from .types import RallySummary, TrajectoryPoint
 from .rally_timebase import RALLY_CLOCK_HZ, observed_pauses, rally_clock_points, rally_timebase_provenance
 from . import visibility_rallies as visibility
 from .visibility_rallies import (
-    VisibilityMotionConfig, continuous_visibility_rallies,
+    VisibilityMotionConfig, VisibilityRallySummary, continuous_visibility_rallies,
     CONTINUOUS_VISIBILITY_START_SECONDS, CONTINUOUS_VISIBILITY_END_SECONDS,
 )
 
@@ -47,6 +48,36 @@ STRIKE_MINIMUM_SPEED_RATIO = 0.35
 STRIKE_LANDING_MINIMUM_SPEED_RATIO = 0.10
 TRANSFER_STRIKE_CONTEXT_SECONDS = 0.25
 TRANSFER_STRIKE_MINIMUM_TABLE_RATIO = 0.50
+SPLIT_FRAGMENT_MINIMUM_SECONDS = 0.60
+
+
+def _is_valid_split_fragment(
+    segment: Sequence[TrajectoryPoint],
+    visible: Sequence[TrajectoryPoint],
+    fps: float,
+    calibration: TableCalibration,
+    motion_config: VisibilityMotionConfig,
+    *, bounce_count: int,
+) -> bool:
+    """Reject tiny or motionless remnants created when an exclusion splits a candidate."""
+    if len(visible) < 2:
+        return False
+    short = visible[-1].time - visible[0].time + 1e-9 < SPLIT_FRAGMENT_MINIMUM_SECONDS
+    # A single detection can be a toss beside a pause. Two observed bounces
+    # still need a supported exchange to override the duration guard.
+    if short and bounce_count < 2:
+        return False
+    if motion_config.vertical_exchange_enabled:
+        return not short or visibility._is_ball_exchange(segment, fps, motion_config)
+    summary = VisibilityRallySummary(
+        visible[0].frame, visible[-1].frame, visible[0].time, visible[-1].time,
+    )
+    return (
+        visibility._is_ball_exchange(segment, fps, motion_config)
+        and not _has_insufficient_flight_motion(
+            summary, segment, calibration, motion_config, preserve_partial_exchanges=True,
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -86,11 +117,17 @@ def source_time_hybrid_rallies(
                         remaining.append((end, last))
             pieces = remaining
         for start, end in pieces:
-            support = [p for p in clock_points if p.visibility and start <= p.time < end]
+            segment = [p for p in clock_points if start <= p.time < end]
+            support = [p for p in segment if p.visibility]
             if len(support) < 2:
                 continue
             first, last = support[0], support[-1]
             count = sum(first.time <= p.time <= last.time for p in valid)
+            was_split = start > rally.start_time + 1e-9 or end < rally.end_time - 1e-9
+            if was_split and not _is_valid_split_fragment(
+                segment, support, clock_hz, calibration, motion_config, bounce_count=count,
+            ):
+                continue
             if count:
                 rallies.append(RallySummary(source[first.frame].frame, source[last.frame].frame,
                                             first.time, last.time, count))
@@ -281,6 +318,35 @@ def dead_bounce_fragments(
 
 
 def normalize_fragments(fragments: Sequence[dict]) -> list[dict]:
+    # Preserve the exact hard boundaries. A zero-bounce observation can overlap
+    # a pause, but must never extend the pause into adjacent roll time.
+    soft, hard = [], []
+    for fragment in fragments:
+        target = soft if all(e["reason"] == "zero_bounce_rally" for e in fragment["evidence"]) else hard
+        target.append(fragment)
+    positive = _merge_overlaps(hard)
+    if not soft:
+        return positive
+    residual = []
+    for fragment in _merge_overlaps(soft):
+        start, end = fragment["start_time_seconds"], fragment["end_time_seconds"]
+        for exclusion in positive:
+            left, right = exclusion["start_time_seconds"], exclusion["end_time_seconds"]
+            if left >= end:
+                break
+            if right <= start:
+                continue
+            if start < left:
+                residual.append({**fragment, "start_time_seconds": start, "end_time_seconds": left})
+            start = right
+            if start >= end:
+                break
+        if start < end:
+            residual.append({**fragment, "start_time_seconds": start})
+    return sorted(positive + residual, key=lambda f: f["start_time_seconds"])
+
+
+def _merge_overlaps(fragments: Sequence[dict]) -> list[dict]:
     merged: list[dict] = []
     for fragment in sorted(fragments, key=lambda f: (f["start_time_seconds"], f["end_time_seconds"])):
         if fragment["end_time_seconds"] <= fragment["start_time_seconds"]:
@@ -399,6 +465,12 @@ def hybrid_motion_rallies(
             segment = [p for p in ordered if start <= p.time < stop]
             visible = [p for p in segment if p.visibility]
             if len(visible) < 2:
+                continue
+            was_split = start > candidate.start_time + 1e-9 or stop < end - 1e-9
+            if not restart and was_split and not _is_valid_split_fragment(
+                segment, visible, fps, calibration, motion_config,
+                bounce_count=sum(visible[0].time <= e.point.time <= visible[-1].time for e in valid),
+            ):
                 continue
             ranges = blurball_visibility_rallies(
                 segment, fps, calibration, motion_config=motion_config, preserve_partial_exchanges=True,

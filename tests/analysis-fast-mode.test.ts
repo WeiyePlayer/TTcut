@@ -3,8 +3,8 @@ import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 import type { AppEvent } from '../src/shared/api';
-import { MOBILENET_V4_DUAL, TABLENET_D2 } from '../src/shared/contracts';
-import v6Result from './fixtures/mobilenet-v4-result-v6.json';
+import { analysisResultSchema, MOBILENET_V4_DUAL, TABLENET_D2 } from '../src/shared/contracts';
+import legacyV6 from './fixtures/mobilenet-v4-result-v6.json';
 import v5Result from './fixtures/mobilenet-v4-result-v5.json';
 
 const state = vi.hoisted(() => ({
@@ -35,7 +35,14 @@ import { startAnalysis } from '../src/main/analysis';
 import { activeTaskIds, cancelTask } from '../src/main/processes';
 
 const actualPlatform = process.platform;
-const workerResult = v6Result;
+const workerResult = structuredClone(legacyV6);
+Object.assign(workerResult.rally_recognition.view_selection, {
+  method: TABLENET_D2.view_method, constants: TABLENET_D2.view_constants,
+});
+
+it('keeps saved v6 records with the original view method readable', () => {
+  expect(analysisResultSchema.parse(legacyV6)).toEqual(legacyV6);
+});
 const video = {
   ...workerResult.video, path: 'C:/video/match.mp4', video_codec: 'hevc', audio_codec: 'aac', container: 'mp4',
   color_transfer: 'smpte2084', variable_frame_rate: false,
@@ -44,7 +51,7 @@ const video = {
 beforeEach(() => {
   Object.defineProperty(process, 'platform', { value: 'win32' });
   state.requests.length = 0; state.envs.length = 0; state.spawn.mockReset(); state.upsert.mockReset();
-  state.result = v6Result;
+  state.result = workerResult;
   state.probe.mockResolvedValue(video);
   state.prepare.mockResolvedValue({ metadata: video, mode: 'source_cfr', targetFpsRatio: null,
     encoder: null, warningCode: null, cacheCreated: false, cachePath: null });
@@ -123,12 +130,17 @@ it('rejects a calibration choice that does not match the processing mode', async
 
 type Mutable = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 function mutated(change: (result: Mutable) => void): unknown {
-  const result = structuredClone(v6Result) as Mutable;
+  const result = structuredClone(workerResult) as Mutable;
   change(result);
   return result;
 }
 
 it.each([
+  ['a stale v1 worker result', () => legacyV6],
+  ['a v2 method with v1 constants', () => mutated(r => { r.rally_recognition.view_selection.constants = legacyV6.rally_recognition.view_selection.constants; })],
+  ['a crop ignoring the off-center majority', () => mutated(r => {
+    Object.assign(r.rally_recognition.view_selection.segments[0], { left: 0.3445, right: 0.8153, width: 0.4708 });
+  })],
   ['a v5 result', () => v5Result],
   ['a missing view_selection', () => mutated((result) => { delete result.rally_recognition.view_selection; })],
   ['a view that does not match the model', () => mutated((result) => { result.fast_model.view = 'full_frame'; })],
@@ -157,6 +169,10 @@ it.each([
 });
 
 it.each([
+  ['table_off_center', (selection: Mutable) => {
+    Object.assign(selection, { view: 'full_frame', reason: 'table_off_center' });
+    Object.assign(selection.segments[0], { left: 0.3445, right: 0.8153, width: 0.4708 });
+  }],
   ['table_too_wide', (selection: Mutable) => {
     Object.assign(selection, { view: 'full_frame', reason: 'table_too_wide', crop_votes: 0 });
     selection.segments[0].crop_vote = false;

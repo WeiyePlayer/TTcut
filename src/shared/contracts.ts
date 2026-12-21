@@ -113,7 +113,7 @@ export const TABLENET_D2 = {
   checkpoint_sha256: '0328853bb00bd37b37fee36ca95eeefcabd4f54b1b7351011e0cf784ed84d8df',
   onnx_filename: 'tablenet_d2.onnx',
   coreml_filename: 'TableNetD2.mlmodelc',
-  view_method: 'tablenet_d2_video_v1',
+  view_method: 'tablenet_d2_video_v2',
   aggregation_rule: 'tablenet_d2_median_v1',
   sample_count: 12,
   view_constants: {
@@ -121,6 +121,8 @@ export const TABLENET_D2 = {
     max_table_width_16x9: 0.528,
     reference_crop_width: 0.75,
     side_margin: 0.03,
+    edge_table_ratio: 0.14,
+    edge_free_space_ratio: 0.25,
     segment_tolerance: 0.06,
     min_reliable_frames: 6,
     min_crop_votes: 7,
@@ -1286,22 +1288,25 @@ function checkMobilenetV4Result(
 const fastViewSchema = z.enum(FAST_VIEWS);
 const fastViewReasonSchema = z.enum([
   'crop_equals_frame', 'table_inside_crop', 'too_few_reliable_frames', 'table_position_inconsistent',
-  'table_too_wide', 'table_near_crop_edge', 'insufficient_crop_votes', 'inference_error',
+  'table_too_wide', 'table_near_crop_edge', 'table_off_center', 'insufficient_crop_votes', 'inference_error',
 ]);
 const nullableFraction = finiteNumber.nullable();
 
+const currentViewConstants = z.object(Object.fromEntries(
+  Object.entries(TABLENET_D2.view_constants).map(([key, value]) => [key, z.literal(value)]),
+) as { [K in keyof typeof TABLENET_D2.view_constants]: z.ZodLiteral<typeof TABLENET_D2.view_constants[K]> }).strict();
+const legacyViewConstants = currentViewConstants.omit({ edge_table_ratio: true, edge_free_space_ratio: true });
+
 /** Whole-video rally-model view chosen by TableNet D2 before the scan (diagnostic only). */
 export const viewSelectionSchema = z.object({
-  method: z.literal(TABLENET_D2.view_method),
+  method: z.enum(['tablenet_d2_video_v1', TABLENET_D2.view_method]),
+  constants: z.union([currentViewConstants, legacyViewConstants]),
   model: z.object({
     id: z.literal(TABLENET_D2.model_id),
     checkpoint_sha256: z.literal(TABLENET_D2.checkpoint_sha256),
     model_filename: z.string().min(1).nullable(),
     model_sha256: z.string().regex(/^[a-f0-9]{64}$/).nullable(),
   }).strict(),
-  constants: z.object(Object.fromEntries(
-    Object.entries(TABLENET_D2.view_constants).map(([key, value]) => [key, z.literal(value)]),
-  ) as { [K in keyof typeof TABLENET_D2.view_constants]: z.ZodLiteral<typeof TABLENET_D2.view_constants[K]> }).strict(),
   crop_window: z.object({ x0: finiteNumber.min(0).max(1), x1: finiteNumber.min(0).max(1), y0: finiteNumber.min(0).max(1), y1: finiteNumber.min(0).max(1) }).strict(),
   width_threshold: finiteNumber.positive(),
   samples: z.array(z.object({
@@ -1334,6 +1339,11 @@ export const viewSelectionSchema = z.object({
   error: z.string().min(1).optional(),
 }).strict().superRefine((value, ctx) => {
   const invalid = (message: string) => ctx.addIssue({ code: 'custom', message });
+  const current = value.method === TABLENET_D2.view_method;
+  if (current !== ('edge_table_ratio' in value.constants)) invalid('View method and constants must match');
+  if (value.reason === 'table_off_center' && (!current || value.crop_votes < TABLENET_D2.view_constants.min_crop_votes)) {
+    invalid('Off-center protection requires a majority of eligible v2 crop votes');
+  }
   const cropReasons = new Set(['crop_equals_frame', 'table_inside_crop']);
   if ((value.view === 'center_4x3') !== cropReasons.has(value.reason)) invalid('View selection reason must match the chosen view');
   if (value.reason === 'crop_equals_frame' ? value.samples.length !== 0 : value.samples.length !== TABLENET_D2.sample_count) {
@@ -1395,13 +1405,37 @@ export const mobilenetV4AnalysisResultV6Schema = analysisResultBaseSchema.extend
   const model = result.fast_model;
   const view = MOBILENET_V4_DUAL.views[model.view];
   // The chosen view, its model file, input size and preprocessing are one binding.
-  if (result.rally_recognition.view_selection.view !== model.view) invalid('Fast model view must match the view selection');
+  const selection = result.rally_recognition.view_selection;
+  if (selection.view !== model.view) invalid('Fast model view must match the view selection');
+  if (selection.method === TABLENET_D2.view_method) {
+    const { x0, x1 } = selection.crop_window;
+    const { edge_table_ratio, edge_free_space_ratio, min_crop_votes } = TABLENET_D2.view_constants;
+    let edgeVotes = 0;
+    if (result.video.width * 3 > result.video.height * 4) {
+      for (const segment of selection.segments) {
+        if (!segment.crop_vote) continue;
+        const width = segment.right - segment.left;
+        const gap = Math.min(segment.left - x0, x1 - segment.right);
+        const limit = Math.min(width * edge_table_ratio, (x1 - x0 - width) * edge_free_space_ratio);
+        if (gap + 1e-12 < limit) edgeVotes += segment.frame_count;
+      }
+    }
+    if ((edgeVotes >= min_crop_votes) !== (selection.reason === 'table_off_center')) {
+      invalid('Off-center decision must match the eligible segments');
+    }
+  }
   if (model.input_width !== view.input_width || model.input_height !== view.input_height) invalid('Fast model input size must match its view');
   if (model.preprocessing !== view.preprocessing && model.preprocessing !== view.hdr_preprocessing) invalid('Fast model preprocessing must match its view');
   const expectedFile = model.engine === 'onnx' ? view.onnx_filename : view.coreml_filename;
   if (model.model_filename !== expectedFile) invalid('Fast model file must be the chosen view\'s Step 1250 model');
   checkMobilenetV4Result(result, ctx, MOBILENET_V4_DUAL);
 });
+
+// Saved v6 records can use v1. A newly launched worker must implement the current rule.
+export const currentFastAnalysisResultSchema = mobilenetV4AnalysisResultV6Schema.refine(
+  result => result.rally_recognition.view_selection.method === TABLENET_D2.view_method,
+  'New fast analyses require the current TableNet D2 view method',
+);
 
 export const analysisResultSchema = z.union([
   mobilenetV4AnalysisResultV6Schema,

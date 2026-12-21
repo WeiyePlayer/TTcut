@@ -96,13 +96,40 @@ final class TableNetD2Tests: XCTestCase {
     }
     XCTAssertEqual(view(0.236, 0.236 + 0.528).view, "center_4x3")
     XCTAssertEqual(view(0.236, 0.236 + 0.528 + 1e-6).reason, "table_too_wide")
-    XCTAssertEqual(view(0.155, 0.6).view, "center_4x3")
-    XCTAssertEqual(view(0.4, 0.845).view, "center_4x3")
-    XCTAssertEqual(view(0.1549, 0.6).reason, "table_near_crop_edge")
-    XCTAssertEqual(view(0.4, 0.8451).reason, "table_near_crop_edge")
+    XCTAssertEqual(view(0.155, 0.355).view, "center_4x3")
+    XCTAssertEqual(view(0.645, 0.845).view, "center_4x3")
+    XCTAssertEqual(view(0.1549, 0.3549).reason, "table_near_crop_edge")
+    XCTAssertEqual(view(0.6451, 0.8451).reason, "table_near_crop_edge")
     let truncated = TableNetD2.selectView(Array(repeating: frame(0.3, 0.7, truncation: 0.5), count: 12), width: 1280, height: 720)
     XCTAssertEqual(truncated.reason, "too_few_reliable_frames")
     XCTAssertEqual(truncated.samples[0].failureReason, "table_truncated")
+  }
+
+  func testOffCenterRequiresBothStrictRatiosAndSevenEligibleVotes() {
+    func select(_ frames: [TableNetD2.Prediction]) -> TableNetD2.ViewSelection {
+      TableNetD2.selectView(frames, width: 1280, height: 720)
+    }
+    let left = frame(0.1847, 0.6555)
+    let right = frame(0.3445, 0.8153)
+    let middle = frame(0.3, 0.7)
+    for side in [left, right] {
+      let decision = select(Array(repeating: side, count: 7) + Array(repeating: middle, count: 5))
+      XCTAssertEqual(decision.view, "full_frame")
+      XCTAssertEqual(decision.reason, "table_off_center")
+      XCTAssertEqual(decision.cropVotes, 12)
+      XCTAssertEqual(select(Array(repeating: side, count: 6) + Array(repeating: middle, count: 6)).view, "center_4x3")
+    }
+    let tail = Array(repeating: middle, count: 5)
+    XCTAssertEqual(select(Array(repeating: left, count: 3) + Array(repeating: right, count: 4) + tail).reason, "table_off_center")
+    XCTAssertEqual(select(Array(repeating: left, count: 5) + Array(repeating: frame(0.08, 0.45), count: 2) + tail).view, "center_4x3")
+    for (x, width) in [(0.181, 0.4), (0.1875, 0.5)] {
+      XCTAssertEqual(select(Array(repeating: frame(x, x + width), count: 12)).view, "center_4x3")
+      XCTAssertEqual(select(Array(repeating: frame(x - 1e-5, x + width - 1e-5), count: 12)).reason, "table_off_center")
+    }
+    let rounded = frame(0.34, 0.822, width: 520, height: 292)
+    XCTAssertEqual(TableNetD2.selectView(Array(repeating: rounded, count: 12), width: 520, height: 292).reason, "table_off_center")
+    let portrait = frame(0.04, 0.50, width: 1080, height: 1920, top: 0.40, bottom: 0.60)
+    XCTAssertEqual(TableNetD2.selectView(Array(repeating: portrait, count: 12), width: 1080, height: 1920).view, "center_4x3")
   }
 
   func testSegmentsAndInconsistentCameras() {
