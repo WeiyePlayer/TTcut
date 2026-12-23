@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { app, BrowserWindow, ipcMain, screen, type IpcMainInvokeEvent, type WebContents } from 'electron';
-import { nativePreviewCommandSchema, nativePreviewOpenSchema, type NativePreviewCommand, type NativePreviewEvent, type PreviewBounds, type PreviewScoreboard } from '../shared/native-preview';
+import { nativePreviewCommandSchema, nativePreviewOpenSchema, type NativePreviewCommand, type NativePreviewEvent, type PreviewBounds, type PreviewScoreboard, type PreviewSpeed } from '../shared/native-preview';
 import { IPC } from '../shared/ipc';
 import { registeredVideoPath } from './media-protocol';
 import { logLine } from './logger';
@@ -26,6 +26,7 @@ export class NativePreviewSession {
   private offset = 0;
   private sequence = 0;
   private paused = true;
+  private speed: PreviewSpeed = 1;
   private target = 0;
   private mode: 'direct' | 'software' | 'proxy' = 'direct';
   private bounds: PreviewBounds;
@@ -105,7 +106,10 @@ export class NativePreviewSession {
   private receive(value: Record<string, unknown>) {
     if (this.failed) return;
     if (value.type === 'initialized') {
-      this.initialized = true; this.updateBounds(); this.load();
+      this.initialized = true; this.updateBounds();
+      // A retry may have replaced the host process, which always starts at 1x.
+      if (this.speed !== 1) this.send({ op: 'speed', speed: this.speed });
+      this.load();
       if (this.scoreboard) this.send({ op: 'overlay', scoreboard: this.scoreboard });
       void logLine('preview', 'INFO', `libmpv ${String(value.version)} opened ${path.basename(this.source)} without full conversion`).catch(() => undefined);
     } else if (value.type === 'state') {
@@ -163,7 +167,8 @@ export class NativePreviewSession {
       else if (Date.now() - this.slowSince >= 4000) {
         const ratio = (state!.time - this.performanceTime) / ((Date.now() - this.slowSince) / 1000);
         this.slowSince = 0;
-        if (ratio >= 0 && ratio < .65) {
+        // Media time advances at the chosen speed, so slow motion is not a stall.
+        if (ratio >= 0 && ratio < .65 * this.speed) {
           if (this.mode === 'direct') this.recoverSoftware();
           else { this.mode = 'proxy'; void this.loadSegment(this.target); }
         }
@@ -199,6 +204,12 @@ export class NativePreviewSession {
     if (command.type === 'bounds') { this.bounds = command.bounds; this.updateBounds(); }
     else if (command.type === 'scoreboard') { this.scoreboard = command.scoreboard; this.send({ op: 'overlay', scoreboard: command.scoreboard }); }
     else if (command.type === 'scoreboard-edit') { this.send({ op: 'overlay-edit', field: command.field, clipId: command.clipId }); }
+    else if (command.type === 'speed') {
+      if (command.speed === this.speed) return;
+      // Restart the throughput sample; it must not span two different speeds.
+      this.speed = command.speed; this.slowSince = 0;
+      if (this.initialized) this.send({ op: 'speed', speed: command.speed });
+    }
     else if (command.type === 'pause') { this.paused = command.paused; this.send({ op: 'pause', paused: command.paused }); }
     else if (command.type === 'seek') {
       this.target = this.duration > 0 ? Math.min(command.time, this.duration) : command.time;

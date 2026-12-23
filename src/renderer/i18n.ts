@@ -61,6 +61,7 @@ const zh = {
   mergedVideo: '合并视频',
   winnerTitle: '本回合胜方',
   playMode: '播放模式',
+  playbackSpeed: '播放倍速',
   autoCut: '自动剪辑', history: '历史剪辑', settings: '设置', back: '返回',
   agentNav: 'Agent',
   agent: {
@@ -385,6 +386,7 @@ const en: Messages = {
   mergedVideo: 'Combined video',
   winnerTitle: 'Winner',
   playMode: 'Playback mode',
+  playbackSpeed: 'Playback speed',
   autoCut: 'Auto Cut', history: 'History', settings: 'Settings', back: 'Back',
   agentNav: 'Agent',
   agent: {

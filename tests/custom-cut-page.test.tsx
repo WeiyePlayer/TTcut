@@ -528,6 +528,72 @@ it.each([true, false])('uses the codec of the selected playback file (original=%
   }
 });
 
+describe('monitor playback speed', () => {
+  const monitor = () => document.querySelector<HTMLVideoElement>('.custom-monitor video')!;
+  const speed = () => screen.getByRole('combobox', { name: 'Playback speed' });
+  const page = (props: Partial<Parameters<typeof CustomCutPage>[0]> = {}) => <CustomCutPage video={video} analysis={analysis} clips={initialClips} playbackMode="source" onPlaybackModeChange={vi.fn()} translations={messages('en')} mediaAvailable onClipsChange={vi.fn()} onToggleAll={vi.fn()} outputs={{ combined_video: true, rally_videos: false, premiere_xml: false }} onOutputsChange={vi.fn()} onExport={vi.fn()} {...props} />;
+
+  it('starts at 1x and applies each speed without moving or pausing the monitor', () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    try {
+      render(page());
+      expect(speed()).toHaveValue('1');
+      expect(within(speed()).getAllByRole('option').map((option) => option.textContent)).toEqual(['0.25×', '0.5×', '1×', '1.25×', '1.5×']);
+      expect(monitor().playbackRate).toBe(1);
+      setVideoTime(monitor(), 3.5);
+      for (const value of [0.25, 0.5, 1.25, 1.5, 1]) {
+        fireEvent.change(speed(), { target: { value: String(value) } });
+        expect(speed()).toHaveValue(String(value));
+        expect(monitor().playbackRate).toBe(value);
+        // A reload (compatible preview) falls back to this rate instead of 1x.
+        expect(monitor().defaultPlaybackRate).toBe(value);
+      }
+      expect(monitor().currentTime).toBe(3.5);
+      expect(play).not.toHaveBeenCalled();
+      expect(pause).not.toHaveBeenCalled();
+    } finally { play.mockRestore(); pause.mockRestore(); }
+  });
+
+  it('returns to 1x for another video and whenever the page is reopened', () => {
+    const view = render(page());
+    fireEvent.change(speed(), { target: { value: '0.5' } });
+    view.rerender(page({ video: { ...video, mediaUrl: 'ttcut-media://other' } }));
+    expect(speed()).toHaveValue('1');
+    expect(monitor().playbackRate).toBe(1);
+    fireEvent.change(speed(), { target: { value: '1.5' } });
+    view.unmount();
+    render(page());
+    expect(speed()).toHaveValue('1');
+    expect(monitor().playbackRate).toBe(1);
+  });
+
+  it('never reaches the draft, outputs or export request', () => {
+    const onExport = vi.fn(), onClipsChange = vi.fn(), onOutputsChange = vi.fn(), onPlaybackModeChange = vi.fn();
+    render(page({ onExport, onClipsChange, onOutputsChange, onPlaybackModeChange }));
+    fireEvent.click(screen.getByRole('button', { name: EXPORT_BUTTON }));
+    fireEvent.change(speed(), { target: { value: '0.25' } });
+    fireEvent.click(screen.getByRole('button', { name: EXPORT_BUTTON }));
+    expect(onExport).toHaveBeenCalledTimes(2);
+    expect(onExport.mock.calls[1]).toEqual(onExport.mock.calls[0]);
+    expect(onClipsChange).not.toHaveBeenCalled();
+    expect(onOutputsChange).not.toHaveBeenCalled();
+    expect(onPlaybackModeChange).not.toHaveBeenCalled();
+  });
+
+  it('hands the keyboard back after a mouse choice but keeps focus for keyboard users', () => {
+    render(page());
+    act(() => speed().focus());
+    fireEvent.pointerDown(speed());
+    fireEvent.change(speed(), { target: { value: '0.5' } });
+    expect(speed()).not.toHaveFocus();
+    act(() => speed().focus());
+    fireEvent.keyDown(speed(), { key: 'ArrowDown' });
+    fireEvent.change(speed(), { target: { value: '1' } });
+    expect(speed()).toHaveFocus();
+  });
+});
+
 it('shows the Windows preview error and retries in place', async () => {
   const prepareVideoPreview = vi.fn()
     .mockRejectedValueOnce(new Error("Error invoking remote method 'video:prepare-preview': Error: PREVIEW_VALIDATION_FAILED:VIDEO_TRUNCATED"))

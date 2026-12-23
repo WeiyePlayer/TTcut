@@ -291,6 +291,10 @@ static bool execute(const json& value) {
   } else if (op == "pause") {
     desiredPaused = value.at("paused").get<bool>();
     api_mpv_set_property_string(player, "pause", desiredPaused ? "yes" : "no");
+  } else if (op == "speed") {
+    // mpv keeps this property across loadfile, and corrects audio pitch by default.
+    const int result = api_mpv_set_property_string(player, "speed", f(value.at("speed").get<double>()).c_str());
+    if (result < 0) std::cerr << "speed: " << api_mpv_error_string(result) << '\n';
   } else if (op == "overlay") {
     if (editor && (!value.at("scoreboard").value("enabled", false) || value.at("scoreboard").value("clipId", std::string()) != overlay.value("clipId", std::string()))) finishEdit(true);
     overlay = value.at("scoreboard"); drawOverlay();

@@ -523,7 +523,7 @@ td input { accent-color: var(--blue); }
 .timeline-tool:is(.tool-undo, .tool-zoom) { margin-left: 13px; }
 .timeline-tool:is(.tool-undo, .tool-zoom)::before { content: ''; position: absolute; left: -8px; height: 18px; width: 1px; background: var(--line-strong); }
 .tool-instruction { font-size: 12px; color: var(--muted); }
-.transport { display: flex; gap: 8px; align-items: center; font-size: 13px; white-space: nowrap; }
+.transport { display: flex; min-width: 0; gap: 8px; align-items: center; font-size: 13px; white-space: nowrap; }
 .play-button { background: var(--secondary); width: 32px; height: 32px; }
 .play-button svg { fill: currentColor; }
 .play-button[aria-pressed=true] svg { stroke-width: 3; }
@@ -534,6 +534,10 @@ td input { accent-color: var(--blue); }
 .playback-choice select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .playback-choice label:focus-within { outline: 2px solid var(--blue); border-radius: 6px; }
 .playback-mode-toggle { background: transparent; padding: 0 0 0 10px; height: 32px; border: 0; cursor: pointer; }
+.playback-speed { position: relative; flex: none; display: flex; align-items: center; gap: 4px; height: 32px; padding: 0 7px 0 10px; border-radius: 8px; background: var(--secondary); cursor: pointer; }
+.playback-speed span { min-width: 34px; font-variant-numeric: tabular-nums; }
+.playback-speed select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.playback-speed:focus-within { outline: 2px solid var(--blue); }
 .transport-winner { min-width: 0; gap: 6px; margin-left: auto; }
 .transport-winner button { display: flex; align-items: center; justify-content: center; gap: 3px; height: 32px; min-width: 32px; max-width: 110px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 8px; cursor: pointer; background: white; }
 .transport-winner button span { text-overflow: ellipsis; overflow: hidden; }

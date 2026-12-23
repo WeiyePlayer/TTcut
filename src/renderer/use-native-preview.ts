@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { NativePreviewCommand, NativePreviewEvent, PreviewBounds } from '../shared/native-preview';
+import type { NativePreviewCommand, NativePreviewEvent, PreviewBounds, PreviewSpeed } from '../shared/native-preview';
 import type { PreviewController } from './preview-controller';
 
-export function useNativePreview(source: string, enabled: boolean) {
+export function useNativePreview(source: string, enabled: boolean, speed: PreviewSpeed = 1) {
   const surfaceRef = useRef<HTMLDivElement>(null);
   const session = useRef<string | null>(null);
   const onFrame = useRef<(event: Extract<NativePreviewEvent, { type: 'state' }>) => void>(() => undefined);
@@ -94,5 +94,7 @@ export function useNativePreview(source: string, enabled: boolean) {
       void window.ttcut.nativePreviewClose!(id).catch(() => undefined);
     };
   }, [enabled, source, failure, send]);
+  // Declared after the session effect so a new session also receives the speed.
+  useEffect(() => { if (enabled) send({ type: 'speed', speed }); }, [enabled, source, speed, send]);
   return { native: true as const, status, error, url: source, seekTo, togglePlayback, getPlaybackIntent, retry, surfaceRef, onFrame, onInput, send };
 }
