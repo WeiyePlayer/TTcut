@@ -17,10 +17,14 @@ export const previewScoreboardSchema = z.object({
 }).strict();
 export const scoreboardFieldSchema = z.enum(['leftName', 'rightName', 'left', 'right', 'leftGames', 'rightGames']);
 export type ScoreboardField = z.infer<typeof scoreboardFieldSchema>;
+/** Monitor-only transport speeds; never part of a draft, history record or export request. */
+export const PREVIEW_SPEEDS = [0.25, 0.5, 1, 1.25, 1.5] as const;
+export type PreviewSpeed = (typeof PREVIEW_SPEEDS)[number];
 export const nativePreviewCommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('bounds'), bounds: previewBoundsSchema }).strict(),
   z.object({ type: z.literal('seek'), time: z.number().finite().min(0), playing: z.boolean(), exact: z.boolean(), sequence: z.number().int().nonnegative() }).strict(),
   z.object({ type: z.literal('pause'), paused: z.boolean() }).strict(),
+  z.object({ type: z.literal('speed'), speed: z.literal(PREVIEW_SPEEDS) }).strict(),
   z.object({ type: z.literal('scoreboard'), scoreboard: previewScoreboardSchema }).strict(),
   z.object({ type: z.literal('scoreboard-edit'), field: scoreboardFieldSchema, clipId: z.string().max(200) }).strict(),
   z.object({ type: z.literal('retry') }).strict(),

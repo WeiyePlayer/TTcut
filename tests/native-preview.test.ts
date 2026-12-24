@@ -96,6 +96,47 @@ describe('native playback session', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(child.commands.at(-1)).toMatchObject({ op: 'load', paused: false });
   });
+  /** Plays for `seconds`, advancing media time at `rate` seconds per real second. */
+  const playAt = async (rate: number, seconds: number, from = 0) => {
+    for (let step = 0; step <= seconds * 4; step++) {
+      child.event(state({ time: from + step * .25 * rate, paused: false, samples: step + 1 }));
+      await vi.advanceTimersByTimeAsync(250);
+    }
+  };
+  it('forwards only a changed speed and restores it before loading in a replacement host', () => {
+    child.event({ type: 'initialized' });
+    const speeds = () => child.commands.filter(command => command.op === 'speed');
+    session.command({ type: 'speed', speed: 1 }); expect(speeds()).toEqual([]);
+    session.command({ type: 'speed', speed: .5 }); session.command({ type: 'speed', speed: .5 });
+    expect(speeds()).toEqual([{ op: 'speed', speed: .5 }]);
+    child.event({ type: 'error', message: 'first' }); child.event({ type: 'error', message: 'final' });
+    child = new FakeChild(); mocks.spawn.mockReturnValue(child);
+    session.command({ type: 'retry' }); expect(speeds()).toEqual([]);
+    child.event({ type: 'initialized' });
+    const ops = child.commands.map(command => command.op);
+    expect(speeds()).toEqual([{ op: 'speed', speed: .5 }]);
+    expect(ops.indexOf('speed')).toBeLessThan(ops.indexOf('load'));
+  });
+  it.each([.25, .5, 1.5] as const)('does not mistake steady %sx playback for a slow decoder', async speed => {
+    child.event({ type: 'initialized' });
+    session.command({ type: 'speed', speed }); session.command({ type: 'pause', paused: false });
+    await playAt(speed, 13);
+    expect(child.commands.filter(command => command.op === 'load')).toHaveLength(1);
+    expect(mocks.segment).not.toHaveBeenCalled();
+  });
+  it.each([.25, .5, 1, 1.5] as const)('still recovers in software when decoding cannot sustain %sx', async speed => {
+    child.event({ type: 'initialized' });
+    session.command({ type: 'speed', speed }); session.command({ type: 'pause', paused: false });
+    await playAt(speed * .5, 6);
+    expect(child.commands.filter(command => command.op === 'load').at(-1)).toMatchObject({ software: true });
+  });
+  it('restarts the throughput sample when the speed changes mid-playback', async () => {
+    child.event({ type: 'initialized' }); session.command({ type: 'pause', paused: false });
+    await playAt(.25, 0); session.command({ type: 'speed', speed: .25 });
+    await playAt(.25, 3);
+    session.command({ type: 'speed', speed: 1.5 }); await playAt(1.5, 6, .75);
+    expect(child.commands.filter(command => command.op === 'load')).toHaveLength(1);
+  });
   it('closes the process and suppresses all late events', async () => {
     await session.close(); send.mockClear(); child.event(state());
     expect(child.exitCode).toBe(0); expect(send).not.toHaveBeenCalled();
@@ -114,6 +155,8 @@ describe('native playback session', () => {
 });
 
 it('rejects arbitrary commands, paths and unbounded geometry at the IPC boundary', () => {
+  for (const speed of [.25, .5, 1, 1.25, 1.5]) expect(nativePreviewCommandSchema.safeParse({ type: 'speed', speed }).success).toBe(true);
+  for (const speed of [0, -1, 2, 1.1, NaN, Infinity, '1']) expect(nativePreviewCommandSchema.safeParse({ type: 'speed', speed }).success).toBe(false);
   expect(nativePreviewCommandSchema.safeParse({ type: 'command', command: ['run', 'evil'] }).success).toBe(false);
   expect(nativePreviewOpenSchema.safeParse({ sessionId: 'id', mediaUrl: 'D:/video.mp4', bounds: {} }).success).toBe(false);
   expect(nativePreviewCommandSchema.safeParse({ type: 'bounds', bounds: { x: 0, y: 0, width: Infinity, height: 100, visible: true } }).success).toBe(false);

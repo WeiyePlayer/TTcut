@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { useNativePreview } from '../src/renderer/use-native-preview';
 import { NativePreviewSurface } from '../src/renderer/NativePreviewSurface';
-import type { NativePreviewEvent, PreviewScoreboard } from '../src/shared/native-preview';
+import type { NativePreviewEvent, PreviewScoreboard, PreviewSpeed } from '../src/shared/native-preview';
 let preview: ReturnType<typeof useNativePreview>;
 function Harness(){preview=useNativePreview('ttcut-media://media/test',true);return <div ref={preview.surfaceRef}/>;}
 afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.useRealTimers();vi.restoreAllMocks();});
@@ -134,4 +134,26 @@ it('keeps the native child hidden beneath an open guide and restores it after di
   view.rerender(<><Harness /></>);
   await act(async () => { await vi.advanceTimersByTimeAsync(50); });
   expect(command.mock.calls.some(([, value]) => value.type === 'bounds' && value.bounds.visible)).toBe(true);
+});
+it('sends the speed to the current session and again to a session opened for another source', async () => {
+  const open = vi.fn().mockResolvedValue(undefined), command = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  vi.stubGlobal('ttcut', { nativePreviewOpen: open, nativePreviewCommand: command, nativePreviewClose: vi.fn().mockResolvedValue(undefined), onNativePreviewEvent: () => () => {} });
+  function SpeedHarness({ source, speed }: { source: string; speed: PreviewSpeed }) {
+    const native = useNativePreview(source, true, speed);
+    return <div ref={native.surfaceRef} />;
+  }
+  const speeds = () => command.mock.calls.filter(([, value]) => value.type === 'speed').map(([id, value]) => [id, value.speed]);
+  const view = render(<SpeedHarness source="ttcut-media://media/a" speed={1} />);
+  await act(async () => {});
+  const first = open.mock.calls[0]![0].sessionId;
+  view.rerender(<SpeedHarness source="ttcut-media://media/a" speed={0.25} />);
+  await act(async () => {});
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(speeds()).toEqual([[first, 1], [first, 0.25]]);
+  view.rerender(<SpeedHarness source="ttcut-media://media/b" speed={0.25} />);
+  await act(async () => {});
+  const second = open.mock.calls[1]![0].sessionId;
+  expect(second).not.toBe(first);
+  expect(speeds().at(-1)).toEqual([second, 0.25]);
 });

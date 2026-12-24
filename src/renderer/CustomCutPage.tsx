@@ -26,6 +26,7 @@ import { customGuidePreference } from './custom-guide-preference';
 import { useCompatiblePreview } from './use-compatible-preview';
 import { useCustomPlayback } from './use-custom-playback';
 import type { CustomPlaybackMode } from '../domain/custom-playback';
+import { PREVIEW_SPEEDS, type PreviewSpeed } from '../shared/native-preview';
 
 const PLAYBACK_CUE_DURATION_MS = 500;
 const PLAYBACK_SCROLL_TIMEOUT_MS = 800;
@@ -256,8 +257,20 @@ export function CustomCutPage({
   const scoreboardMaxY = Math.max(0, 1 - scoreboardPreviewHeight * scoreboardScale);
   const nativeEnabled = window.ttcut?.platform === 'win32' && Boolean(window.ttcut.nativePreviewOpen);
   const browserPreview = useCompatiblePreview(videoRef, video.mediaUrl, previewMetadata.video_codec, nativeEnabled);
-  const nativePreview = useNativePreview(video.mediaUrl, nativeEnabled);
+  // Monitor-only: kept out of the draft, history and export request, and back to 1x for another video.
+  const [speedChoice, setSpeedChoice] = useState<{ source: string; speed: PreviewSpeed }>({ source: video.mediaUrl, speed: 1 });
+  const speed = speedChoice.source === video.mediaUrl ? speedChoice.speed : 1;
+  const speedPointerRef = useRef(false);
+  const nativePreview = useNativePreview(video.mediaUrl, nativeEnabled, speed);
   const preview = nativeEnabled ? nativePreview : browserPreview;
+  useEffect(() => {
+    const player = videoRef.current;
+    if (!player) return;
+    // Swapping in a compatible preview reloads the element, which resets
+    // playbackRate to defaultPlaybackRate.
+    player.defaultPlaybackRate = speed;
+    player.playbackRate = speed;
+  }, [speed]);
   const [currentTime, setCurrentTime] = useState(0);
   const [currentEditingClipId, setCurrentEditingClipId] = useState<string | null>(null);
   const [playbackCue, setPlaybackCue] = useState<PlaybackCue | null>(null);
@@ -837,6 +850,21 @@ export function CustomCutPage({
                 </select>
               </label>
             </div>
+            <label className="playback-speed" title={translations.playbackSpeed}>
+              <span aria-hidden="true">{speed}×</span><Icon name="down" size={14} />
+              <select aria-label={translations.playbackSpeed} value={speed}
+                onPointerDown={() => { speedPointerRef.current = true; }}
+                onKeyDown={() => { speedPointerRef.current = false; }}
+                onChange={event => {
+                  setSpeedChoice({ source: video.mediaUrl, speed: Number(event.target.value) as PreviewSpeed });
+                  // A focused select owns Space, A and D. Hand them back after a
+                  // mouse choice; keyboard users keep focus to continue adjusting.
+                  if (speedPointerRef.current) event.currentTarget.blur();
+                  speedPointerRef.current = false;
+                }}>
+                {PREVIEW_SPEEDS.map(value => <option key={value} value={value}>{value}×</option>)}
+              </select>
+            </label>
             {scoreboard.enabled && !nativeEnabled && <div className="transport-winner" role="group" aria-label={translations.winnerTitle}>
               <span>{translations.winnerTitle}</span>
               {(['left', 'right'] as const).map(side => {
