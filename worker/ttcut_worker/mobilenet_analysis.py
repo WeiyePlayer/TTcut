@@ -8,6 +8,8 @@ scored, so the scan costs the same as a single-view analysis.
 from __future__ import annotations
 
 import os
+import queue
+import threading
 import time
 from pathlib import Path
 from typing import Callable
@@ -192,26 +194,68 @@ def _scan(request: dict, progress: Progress, video: Path, identity, policy: dict
 
     total = max(1, round(stream_duration * SAMPLING_FPS))
     chunks: list[np.ndarray] = []
-    pending: list[np.ndarray] = []
     count = 0
     last_report = 0.0
-    frames = sampled_frames(video, width, height, hdr, view)
+    batch_queue: queue.Queue[tuple[str, object]] = queue.Queue(maxsize=2)
+    stop_event = threading.Event()
+    batch_size = model.batch_size
+
+    def _put(item: tuple[str, object]) -> bool:
+        while not stop_event.is_set():
+            try:
+                batch_queue.put(item, timeout=0.05)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    def _produce() -> None:
+        frames = sampled_frames(video, width, height, hdr, view)
+        pending: list[np.ndarray] = []
+        try:
+            for frame in frames:
+                if stop_event.is_set():
+                    return
+                pending.append(frame)
+                if len(pending) == batch_size:
+                    if not _put(("batch", pending)):
+                        return
+                    pending = []
+            if pending and not stop_event.is_set():
+                if not _put(("batch", pending)):
+                    return
+            _put(("done", None))
+        except BaseException as exc:
+            _put(("error", exc))
+        finally:
+            close = getattr(frames, "close", None)
+            if callable(close):
+                close()
+
+    producer = threading.Thread(target=_produce, name="ttcut-mobilenet-reader", daemon=True)
+    producer.start()
     try:
-        for frame in frames:
-            pending.append(frame)
-            if len(pending) == model.batch_size:
-                chunks.append(model.probabilities(pending))
-                count += len(pending)
-                pending.clear()
-                now = time.monotonic()
-                if now - last_report >= PROGRESS_INTERVAL_SECONDS:
-                    progress("analysis", count, max(count, total))
-                    last_report = now
-        if pending:
-            chunks.append(model.probabilities(pending))
-            count += len(pending)
+        while True:
+            kind, payload = batch_queue.get()
+            if kind == "done":
+                break
+            if kind == "error":
+                raise payload  # type: ignore[misc]
+            batch = payload  # type: ignore[assignment]
+            chunks.append(model.probabilities(batch))
+            count += len(batch)
+            now = time.monotonic()
+            if now - last_report >= PROGRESS_INTERVAL_SECONDS:
+                progress("analysis", count, max(count, total))
+                last_report = now
     finally:
-        frames.close()
+        stop_event.set()
+        while True:
+            try:
+                batch_queue.get_nowait()
+            except queue.Empty:
+                break
+        producer.join()
     if not count:
         raise VideoError("The video contains no decodable frames.")
     progress("analysis", count, count)

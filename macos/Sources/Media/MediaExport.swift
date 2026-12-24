@@ -1,6 +1,35 @@
 import Foundation
 import TTcutCore
 
+private final class SegmentProgressTracker: @unchecked Sendable {
+  private let lock = NSLock()
+  private var parts: [Double]
+  private let totalSlots: Double
+  private var reported = 0.0
+
+  init(count: Int) {
+    parts = [Double](repeating: 0, count: count)
+    totalSlots = Double(count + 1)
+  }
+
+  func update(index: Int, value: Double) -> Double {
+    lock.lock()
+    defer { lock.unlock() }
+    parts[index] = max(parts[index], min(1, max(0, value)))
+    let sum = parts.reduce(0, +)
+    reported = max(reported, sum / totalSlots)
+    return reported
+  }
+
+  func concat(_ value: Double) -> Double {
+    lock.lock()
+    defer { lock.unlock() }
+    let clamped = min(1, max(0, value))
+    reported = max(reported, (Double(parts.count) + clamped) / totalSlots)
+    return reported
+  }
+}
+
 private final class HDRSideDataScan: @unchecked Sendable {
   private let lock = NSLock()
   private var found = false
@@ -334,12 +363,13 @@ public struct MediaExporter: Sendable {
     }
     return info
   }
+  @discardableResult
   public func merged(
     video: VideoInfo, ranges: [CutRange], destination: URL, strategy: ExportStrategy,
     hardwareEncode: Bool = false,
     scoreboards: [ScoreboardOverlay]? = nil,
     progress: @escaping @Sendable (Double) -> Void = { _ in }
-  ) async throws {
+  ) async throws -> VideoInfo {
     try video.validate()
     let colorPlan = try ExportColorPlan(source: video)
     guard scoreboards == nil || (scoreboards!.count == ranges.count && scoreboards!.allSatisfy(\.isValid)) else {
@@ -358,8 +388,7 @@ public struct MediaExporter: Sendable {
               "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-avoid_negative_ts", "make_zero",
               "-movflags", "+faststart+write_colr", destination.path,
             ], duration: duration, progress: progress)
-          _ = try await validate(destination, source: video, duration: duration, segments: 1)
-          return
+          return try await validate(destination, source: video, duration: duration, segments: 1)
         } catch is CancellationError { throw CancellationError() } catch {
           try? FileManager.default.removeItem(at: destination)
         }
@@ -370,7 +399,7 @@ public struct MediaExporter: Sendable {
     var disableBFrames = tryHardware && ranges.contains {
       $0.duration * video.fps + 1e-9 < Double(Self.minimumReorderedFrames)
     }
-    func exportPass(videoToolbox: Bool) async throws {
+    func exportPass(videoToolbox: Bool) async throws -> VideoInfo {
       try await transcode(
         video: video, ranges: ranges, destination: destination, strategy: strategy,
         videoToolbox: videoToolbox, disableBFrames: disableBFrames, scoreboards: scoreboards,
@@ -380,15 +409,14 @@ public struct MediaExporter: Sendable {
       do {
         FileHandle.standardError.write(Data("TTcut encode: \(video.outputCodec)_videotoolbox\n".utf8))
         do {
-          try await exportPass(videoToolbox: true)
+          return try await exportPass(videoToolbox: true)
         } catch is ShortHEVCSegment {
           // Average FPS can overestimate the frame count in a sparse VFR interval.
           try Task.checkCancellation()
           FileHandle.standardError.write(Data("TTcut: short HEVC segment, restarting without B-frames\n".utf8))
           disableBFrames = true
-          try await exportPass(videoToolbox: true)
+          return try await exportPass(videoToolbox: true)
         }
-        return
       } catch let error as TTError where Self.canRetryInSoftware(error) {
         try Task.checkCancellation()
         // Restart all segments together. Mixing encoder parameter sets breaks stream copy concatenation.
@@ -398,7 +426,7 @@ public struct MediaExporter: Sendable {
         }
       }
     }
-    try await exportPass(videoToolbox: false)
+    return try await exportPass(videoToolbox: false)
   }
   private static func canRetryInSoftware(_ error: TTError) -> Bool {
     switch error.code {
@@ -414,7 +442,7 @@ public struct MediaExporter: Sendable {
     video: VideoInfo, ranges: [CutRange], destination: URL, strategy: ExportStrategy,
     videoToolbox: Bool, disableBFrames: Bool, scoreboards: [ScoreboardOverlay]?, colorPlan: ExportColorPlan,
     duration: Double, progress: @escaping @Sendable (Double) -> Void
-  ) async throws {
+  ) async throws -> VideoInfo {
     let checkReordering = videoToolbox && colorPlan.target.outputCodec == "hevc" && !disableBFrames
     if strategy == .compatible {
       try await encode(video: video, ranges: ranges, destination: destination, disableBFrames: disableBFrames, videoToolbox: videoToolbox,
@@ -429,22 +457,42 @@ public struct MediaExporter: Sendable {
         ".segments-" + UUID().uuidString, isDirectory: true)
       try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
       defer { try? FileManager.default.removeItem(at: work) }
-      var lines = [String]()
       let shortSegment = disableBFrames || (!videoToolbox && ranges.contains {
         $0.duration * video.fps < Double(Self.minimumReorderedFrames)
       })
-      for (index, range) in ranges.enumerated() {
-        try Task.checkCancellation()
-        let segment = work.appendingPathComponent("\(index).mp4")
-        try await encode(
-          video: video, ranges: [range], destination: segment, disableBFrames: shortSegment, videoToolbox: videoToolbox,
-          seekStart: range.start, scoreboards: scoreboards.map { [$0[index]] }, colorPlan: colorPlan
-        ) { part in
-          progress((Double(index) + part) / Double(ranges.count + 1))
+      let tracker = SegmentProgressTracker(count: ranges.count)
+      let maxConcurrent = min(2, ranges.count)
+      try await withThrowingTaskGroup(of: Void.self) { group in
+        var nextIndex = 0
+        func addNext() {
+          guard nextIndex < ranges.count else { return }
+          let index = nextIndex
+          nextIndex += 1
+          let range = ranges[index]
+          let segment = work.appendingPathComponent("\(index).mp4")
+          let board = scoreboards.map { [$0[index]] }
+          group.addTask {
+            try Task.checkCancellation()
+            try await self.encode(
+              video: video, ranges: [range], destination: segment, disableBFrames: shortSegment,
+              videoToolbox: videoToolbox, seekStart: range.start, scoreboards: board,
+              colorPlan: colorPlan
+            ) { part in
+              progress(tracker.update(index: index, value: part))
+            }
+            _ = try await self.validate(
+              segment, source: colorPlan.target, duration: range.duration, segments: 1,
+              requireSDRMetadata: colorPlan.toneMapTransfer != nil, checkReordering: checkReordering)
+            progress(tracker.update(index: index, value: 1))
+          }
         }
-        _ = try await validate(segment, source: colorPlan.target, duration: range.duration, segments: 1, requireSDRMetadata: colorPlan.toneMapTransfer != nil, checkReordering: checkReordering)
-        lines.append("file '\(index).mp4'")
+        for _ in 0..<maxConcurrent { addNext() }
+        while try await group.next() != nil {
+          try Task.checkCancellation()
+          addNext()
+        }
       }
+      let lines = ranges.indices.map { "file '\($0).mp4'" }
       let list = work.appendingPathComponent("segments.txt")
       try lines.joined(separator: "\n").write(to: list, atomically: true, encoding: .utf8)
       try await run(
@@ -452,9 +500,9 @@ public struct MediaExporter: Sendable {
           "-f", "concat", "-safe", "1", "-i", list.path, "-map", "0:v:0", "-map", "0:a:0?", "-c",
           "copy", "-movflags", "+faststart+write_colr", destination.path,
         ], duration: duration
-      ) { part in progress((Double(ranges.count) + part) / Double(ranges.count + 1)) }
+      ) { part in progress(tracker.concat(part)) }
     }
-    _ = try await validate(destination, source: colorPlan.target, duration: duration, segments: ranges.count, requireSDRMetadata: colorPlan.toneMapTransfer != nil, checkReordering: checkReordering)
+    return try await validate(destination, source: colorPlan.target, duration: duration, segments: ranges.count, requireSDRMetadata: colorPlan.toneMapTransfer != nil, checkReordering: checkReordering)
   }
   static func coverToneFilter(_ video: VideoInfo) -> String {
     video.hdr == .sdr

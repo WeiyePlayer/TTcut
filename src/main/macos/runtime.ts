@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { access, readFile } from 'node:fs/promises';
+import { access, readFile, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -25,7 +25,7 @@ const manifestSchema = z.object({
 export function verifyMacRuntime(): Promise<void> {
   verified ??= (async () => {
     const root = macRuntimeRoot();
-    for (const name of ['TTcutWorker', 'TTcutMediaWorker', 'ffmpeg', 'ffprobe']) await access(path.join(root, 'bin', name), constants.X_OK);
+    await Promise.all(['TTcutWorker', 'TTcutMediaWorker', 'ffmpeg', 'ffprobe'].map((name) => access(path.join(root, 'bin', name), constants.X_OK)));
     const manifest = manifestSchema.parse(JSON.parse(await readFile(path.join(root, 'manifest.json'), 'utf8')));
     const listed = new Set(manifest.files.map((file) => file.path));
     const required = ['bin/TTcutWorker', 'bin/TTcutMediaWorker', 'bin/ffmpeg', 'bin/ffprobe',
@@ -38,12 +38,22 @@ export function verifyMacRuntime(): Promise<void> {
     if ([...listed].some((file) => /^Models\/(Table|MobileNetV4)\.mlmodelc\//.test(file) || file.startsWith('Policies/rally_decoder_v4_'))) {
       throw new Error('BUNDLED_RUNTIME_MANIFEST_INVALID');
     }
-    for (const file of manifest.files) {
-      const full = path.resolve(root, file.path);
-      if (!full.startsWith(`${root}${path.sep}`)) throw new Error('BUNDLED_RUNTIME_MANIFEST_INVALID');
-      const bytes = await readFile(full);
-      if (bytes.length !== file.bytes || createHash('sha256').update(bytes).digest('hex') !== file.sha256) throw new Error(`BUNDLED_RESOURCE_CORRUPT: ${file.path}`);
-    }
+    const rootPrefix = `${root}${path.sep}`;
+    let cursor = 0;
+    const workers = Math.min(6, manifest.files.length);
+    await Promise.all(Array.from({ length: workers }, async () => {
+      while (cursor < manifest.files.length) {
+        const file = manifest.files[cursor++]!;
+        const full = path.resolve(root, file.path);
+        if (!full.startsWith(rootPrefix)) throw new Error('BUNDLED_RUNTIME_MANIFEST_INVALID');
+        const info = await stat(full);
+        if (info.size !== file.bytes) throw new Error(`BUNDLED_RESOURCE_CORRUPT: ${file.path}`);
+        const bytes = await readFile(full);
+        if (bytes.length !== file.bytes || createHash('sha256').update(bytes).digest('hex') !== file.sha256) {
+          throw new Error(`BUNDLED_RESOURCE_CORRUPT: ${file.path}`);
+        }
+      }
+    }));
     verifiedDigests = new Map(manifest.files.map((file) => [file.path, file.sha256]));
   })().catch((error) => { verified = undefined; throw Object.assign(error, { code: 'BUNDLED_COMPONENT_MISSING' }); });
   return verified;

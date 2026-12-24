@@ -24,6 +24,7 @@ vi.mock('../src/main/processes', () => ({
 }));
 
 import { resolveComponents, resolveUsableMediaComponents } from '../src/main/components';
+import { runProcess } from '../src/main/processes';
 
 let root = '';
 beforeAll(async () => {
@@ -53,6 +54,26 @@ describe('bundled production components', () => {
     const media = await resolveUsableMediaComponents();
     expect(media.mediaEncoder).toBe('libx264');
     expect(media.ffmpeg).toBe(path.join(root, '.runtime', 'windows', 'ffmpeg', 'ffmpeg.exe'));
+  });
+
+  it('caches media component validation by binary stat and skips unused -buildconf', async () => {
+    const runProcessMock = vi.mocked(runProcess);
+    runProcessMock.mockClear();
+
+    const first = await resolveUsableMediaComponents();
+    const second = await resolveUsableMediaComponents();
+    expect(second).toEqual(first);
+    // Warm cache from previous test or first call should avoid redundant subprocesses.
+    const callsAfterSecond = runProcessMock.mock.calls.length;
+    await resolveUsableMediaComponents();
+    expect(runProcessMock.mock.calls.length).toBe(callsAfterSecond);
+    expect(runProcessMock.mock.calls.some(([, args]) => args[0] === '-buildconf')).toBe(false);
+
+    // Modifying ffmpeg.exe invalidates the stat-keyed cache and triggers fresh validation.
+    await writeFile(first.ffmpeg!, 'fixture-updated');
+    await resolveUsableMediaComponents();
+    expect(runProcessMock.mock.calls.length).toBeGreaterThan(callsAfterSecond);
+    expect(runProcessMock.mock.calls.some(([, args]) => args[0] === '-buildconf')).toBe(false);
   });
 });
 

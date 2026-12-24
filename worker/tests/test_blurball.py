@@ -174,3 +174,34 @@ def test_blurball_short_gap_recovers_a_length_edge_contact():
         point(7, 0.7, 20, 147), point(8, 0.8, 30, 135), point(9, 0.9, 40, 123), point(10, 1.0, 50, 111),
     ]
     assert detect_blurball_bounce_frames(trajectory, calibration()) == [7]
+
+
+def test_prepare_frame_lut_matches_reference_normalization_exactly():
+    import cv2
+    from ttcut_worker.blurball_predictor import _MEAN, _STD, _prepare_frame, _prepare_frame_into
+
+    rng = np.random.default_rng(7)
+    frame = rng.integers(0, 256, (120, 180, 3), dtype=np.uint8)
+    transform, _ = _affine_transforms(180, 120, 64, 48)
+    warped = cv2.warpAffine(frame, transform, (64, 48), flags=cv2.INTER_LINEAR)
+    expected = (
+        np.ascontiguousarray(warped.transpose(2, 0, 1), dtype=np.float32) / np.float32(255.0) - _MEAN
+    ) / _STD
+    np.testing.assert_array_equal(_prepare_frame(frame, transform, 64, 48), expected)
+    out = np.empty((3, 48, 64), dtype=np.float32)
+    warp_buffer = np.empty((48, 64, 3), dtype=np.uint8)
+    _prepare_frame_into(frame, transform, 64, 48, out, warp_buffer=warp_buffer)
+    np.testing.assert_array_equal(out, expected)
+
+
+def test_decode_heatmap_handles_empty_and_corner_pixels():
+    _, inverse = _affine_transforms(512, 288)
+    heatmap = np.zeros((288, 512), dtype=np.float32)
+    assert _decode_heatmap(heatmap, inverse, 0, 0) == ()
+    heatmap[0, 0] = 0.95
+    heatmap[287, 511] = 0.85
+    detections = _decode_heatmap(heatmap, inverse, 10, 20)
+    assert len(detections) == 2
+    scores = sorted(det[2] for det in detections)
+    assert scores[0] == pytest.approx(0.85, abs=1e-5)
+    assert scores[1] == pytest.approx(0.95, abs=1e-5)

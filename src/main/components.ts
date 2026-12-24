@@ -88,19 +88,22 @@ async function validateBundledModels(paths: ComponentPaths): Promise<void> {
     throw new Error('MODEL_MANIFEST_INVALID');
   }
   const verify = async (entries: Array<{ filename?: string; size_bytes?: number; sha256?: string }>, files: Map<string, string>) => {
+    const checks: Array<{ file: string; sizeBytes: number; expectedSha: string }> = [];
     for (const entry of entries) {
       const file = entry.filename ? files.get(entry.filename) : undefined;
       if (!file || typeof entry.size_bytes !== 'number' || !/^[a-f0-9]{64}$/.test(entry.sha256 ?? '')) {
         throw new Error('MODEL_MANIFEST_INVALID');
       }
-      const fileStat = await stat(file);
-      if (fileStat.size !== entry.size_bytes || await sha256(file) !== entry.sha256) throw new Error('MODEL_HASH_MISMATCH');
+      checks.push({ file, sizeBytes: entry.size_bytes, expectedSha: entry.sha256! });
       files.delete(entry.filename!);
     }
     if (files.size) throw new Error('MODEL_MANIFEST_INVALID');
+    await Promise.all(checks.map(async ({ file, sizeBytes, expectedSha }) => {
+      const fileStat = await stat(file);
+      if (fileStat.size !== sizeBytes || await sha256(file) !== expectedSha) throw new Error('MODEL_HASH_MISMATCH');
+    }));
   };
-  await verify(manifest.models, expected);
-  await verify(manifest.policies, expectedPolicies);
+  await Promise.all([verify(manifest.models, expected), verify(manifest.policies, expectedPolicies)]);
   // The frozen Balanced Viterbi + C5 policy and both views are bound to the exact Step 1250 checkpoint;
   // TableNet D2 is bound to frozen_D2_v1.
   const source = (filename: string) => manifest.models!.find((model) => model.filename === filename);
@@ -276,14 +279,33 @@ export async function activateManagedAnalysisRuntime(_variant: unknown): Promise
   // Compatibility no-op for old migration helpers. Production uses the immutable bundled runtime.
 }
 
+let validatedMediaCache: { key: string; promise: Promise<void> } | null = null;
+let validatedAnalysisCache: { key: string; promise: Promise<void> } | null = null;
+
+function clearComponentValidationCaches(): void {
+  validatedMediaCache = null;
+  validatedAnalysisCache = null;
+}
+
 export async function resolveUsableAnalysisComponents(
   device: 'auto' | 'directml' | 'cuda' | 'cpu',
   _activateRuntime = true,
 ): Promise<ComponentPaths> {
   const paths = await resolveComponents(device);
-  if (!paths.python || !await exists(paths.python)) throw new Error('RUNTIME_MISSING');
+  const pythonInfo = paths.python ? await stat(paths.python).catch(() => null) : null;
+  if (!paths.python || !pythonInfo?.isFile()) throw new Error('RUNTIME_MISSING');
   if (paths.runtimeVariant === 'external' && paths.tracknetWeights) return paths;
-  await validateAnalysisRuntime(paths.python);
+  const key = JSON.stringify([
+    paths.python, pythonInfo.size, pythonInfo.mtimeMs, paths.blurballWeights,
+    process.env.TTCUT_FORCE_ONNX_CPU ?? '',
+  ]);
+  if (validatedAnalysisCache?.key !== key) {
+    const promise = validateAnalysisRuntime(paths.python).then(() => undefined);
+    const entry = { key, promise };
+    validatedAnalysisCache = entry;
+    void promise.catch(() => { if (validatedAnalysisCache === entry) validatedAnalysisCache = null; });
+  }
+  await validatedAnalysisCache.promise;
   return paths;
 }
 
@@ -292,10 +314,9 @@ export async function validateMediaComponent(
   ffprobe: string,
   encoder: MediaEncoder = 'libx264',
 ): Promise<{ version: string; encoder: MediaEncoder }> {
-  const [version, probeVersion, build, encoders] = await Promise.all([
+  const [version, probeVersion, encoders] = await Promise.all([
     runProcess(ffmpeg, ['-version'], { timeoutMs: 10_000 }),
     runProcess(ffprobe, ['-version'], { timeoutMs: 10_000 }),
-    runProcess(ffmpeg, ['-buildconf'], { timeoutMs: 10_000 }),
     runProcess(ffmpeg, ['-hide_banner', '-encoders'], { timeoutMs: 10_000 }),
   ]);
   const requiredEncoders = encoder === 'libopenh264' ? ['libopenh264'] : ['libx264', 'libx265'];
@@ -319,14 +340,29 @@ export async function validateX264EightKCapability(ffmpeg: string): Promise<void
 export async function resolveUsableMediaComponents(): Promise<Pick<ComponentPaths, 'ffmpeg' | 'ffprobe' | 'mediaEncoder'>> {
   if (process.platform === 'darwin') return macMediaComponents();
   const paths = await resolveComponents();
-  if (!paths.ffmpeg || !paths.ffprobe || !await exists(paths.ffmpeg) || !await exists(paths.ffprobe)) {
+  const [ffmpegInfo, ffprobeInfo] = await Promise.all([
+    paths.ffmpeg ? stat(paths.ffmpeg).catch(() => null) : Promise.resolve(null),
+    paths.ffprobe ? stat(paths.ffprobe).catch(() => null) : Promise.resolve(null),
+  ]);
+  if (!paths.ffmpeg || !paths.ffprobe || !ffmpegInfo?.isFile() || !ffprobeInfo?.isFile()) {
     throw new Error('MEDIA_COMPONENT_MISSING');
   }
-  await validateMediaComponent(paths.ffmpeg, paths.ffprobe);
+  const key = JSON.stringify([
+    paths.ffmpeg, ffmpegInfo.size, ffmpegInfo.mtimeMs,
+    paths.ffprobe, ffprobeInfo.size, ffprobeInfo.mtimeMs, 'libx264',
+  ]);
+  if (validatedMediaCache?.key !== key) {
+    const promise = validateMediaComponent(paths.ffmpeg, paths.ffprobe).then(() => undefined);
+    const entry = { key, promise };
+    validatedMediaCache = entry;
+    void promise.catch(() => { if (validatedMediaCache === entry) validatedMediaCache = null; });
+  }
+  await validatedMediaCache.promise;
   return { ffmpeg: paths.ffmpeg, ffprobe: paths.ffprobe, mediaEncoder: 'libx264' };
 }
 
 export async function inspectComponentPaths(paths: ComponentPaths): Promise<ComponentStatus> {
+  clearComponentValidationCaches();
   const recordFailure = async (stage: string, error: unknown) => {
     const runtime = formatAnalysisRuntimeDiagnostics(error);
     const processResult = error instanceof ProcessExecutionError ? {

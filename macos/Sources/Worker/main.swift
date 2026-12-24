@@ -44,17 +44,20 @@ final class Decoder {
   }
   func sample(at time: Double) throws -> TTFrame {
     guard tt_reader_seek(handle, time) == 0 else { throw nativeError() }
-    for _ in 0..<max(1, Int(ceil(video.fps * 10))) {
-      guard var frame = try next() else { throw TTError("AUTO_CALIBRATION_SEEK_EOF") }
-      // Like `ffmpeg -ss` input seeking in tablenet_d2._ffmpeg_frame: the first frame at or after the target.
-      if frame.time < time - 1e-6 { continue }
-      guard abs(frame.time - time) <= max(2 / video.fps, 0.05) else {
-        throw TTError("AUTO_CALIBRATION_SEEK_OVERSHOT")
-      }
-      frame.index = Int64((frame.time * video.fps).rounded(.toNearestOrEven))
-      return frame
+    var frame = TTFrame()
+    let limit = Int32(max(1, Int(ceil(video.fps * 10))))
+    let status = tt_reader_next_at(handle, time - 1e-6, limit, &frame)
+    if status == 0 { throw TTError("AUTO_CALIBRATION_SEEK_EOF") }
+    if status == -2 { throw TTError("AUTO_CALIBRATION_SEEK_LIMIT") }
+    if status < 0 { throw Self.readerError() }
+    guard frame.width == video.width, frame.height == video.height else {
+      throw TTError("DECODED_DIMENSIONS_CHANGED")
     }
-    throw TTError("AUTO_CALIBRATION_SEEK_LIMIT")
+    guard abs(frame.time - time) <= max(2 / video.fps, 0.05) else {
+      throw TTError("AUTO_CALIBRATION_SEEK_OVERSHOT")
+    }
+    frame.index = Int64((frame.time * video.fps).rounded(.toNearestOrEven))
+    return frame
   }
   func prepare(_ roi: AnalysisROI) throws -> PreparedFrame? {
     guard var frame = try next() else { return nil }
@@ -94,11 +97,16 @@ final class Inference {
     else { throw TTError("MODEL_OUTPUT_MISSING") }
     return output
   }
-  func predictAsync(_ values: [Float], shape: [Int]) async throws -> MLMultiArray {
+  func predictAsync(_ frames: [PreparedFrame], shape: [Int]) async throws -> MLMultiArray {
     let array = try MLMultiArray(shape: shape.map(NSNumber.init), dataType: .float32)
-    guard array.count == values.count else { throw TTError("MODEL_INPUT_SHAPE") }
-    values.withUnsafeBufferPointer {
-      array.dataPointer.copyMemory(from: $0.baseAddress!, byteCount: values.count * 4)
+    let total = frames.reduce(0) { $0 + $1.pixels.count }
+    guard array.count == total else { throw TTError("MODEL_INPUT_SHAPE") }
+    var dst = array.dataPointer.assumingMemoryBound(to: Float.self)
+    for frame in frames {
+      frame.pixels.withUnsafeBufferPointer {
+        dst.update(from: $0.baseAddress!, count: frame.pixels.count)
+      }
+      dst = dst.advanced(by: frame.pixels.count)
     }
     let provider = try MLDictionaryFeatureProvider(dictionary: [
       "frames": MLFeatureValue(multiArray: array)
@@ -109,22 +117,40 @@ final class Inference {
     else { throw TTError("MODEL_OUTPUT_MISSING") }
     return output
   }
-  static func plane(_ output: MLMultiArray, channel: Int) throws -> (
-    pixels: [Float], width: Int, height: Int
-  ) {
+  static func withPlane<T>(
+    _ output: MLMultiArray, channel: Int, scratch: inout [Float],
+    _ body: (UnsafePointer<Float>, Int, Int) throws -> T
+  ) throws -> T {
     let shape = output.shape.map(\.intValue)
     let strides = output.strides.map(\.intValue)
     guard shape.count == 4, shape[0] == 1, channel >= 0, channel < shape[1],
       output.dataType == .float32
     else { throw TTError("MODEL_OUTPUT_SHAPE") }
+    let height = shape[2]
+    let width = shape[3]
     let pointer = output.dataPointer.assumingMemoryBound(to: Float.self)
-    var pixels = [Float](repeating: 0, count: shape[2] * shape[3])
-    for y in 0..<shape[2] {
-      for x in 0..<shape[3] {
-        pixels[y * shape[3] + x] = pointer[channel * strides[1] + y * strides[2] + x * strides[3]]
+    let channelBase = pointer.advanced(by: channel * strides[1])
+    if strides[3] == 1 && strides[2] == width {
+      return try body(channelBase, width, height)
+    }
+    let count = height * width
+    if scratch.count != count { scratch = [Float](repeating: 0, count: count) }
+    scratch.withUnsafeMutableBufferPointer { dst in
+      if strides[3] == 1 {
+        for y in 0..<height {
+          dst.baseAddress!.advanced(by: y * width).update(from: channelBase.advanced(by: y * strides[2]), count: width)
+        }
+      } else {
+        for y in 0..<height {
+          let rowOffset = y * strides[2]
+          let dstOffset = y * width
+          for x in 0..<width {
+            dst[dstOffset + x] = channelBase[rowOffset + x * strides[3]]
+          }
+        }
       }
     }
-    return (pixels, shape[3], shape[2])
+    return try scratch.withUnsafeBufferPointer { try body($0.baseAddress!, width, height) }
   }
 }
 
@@ -146,16 +172,28 @@ final class TableNetD2Runner {
     let shape = array.shape.map(\.intValue)
     let strides = array.strides.map(\.intValue)
     let pointer = array.dataPointer.assumingMemoryBound(to: Float.self)
+    var expectedStride = 1
+    var dense = true
+    for axis in stride(from: shape.count - 1, through: 0, by: -1) {
+      if shape[axis] > 1 && strides[axis] != expectedStride { dense = false; break }
+      expectedStride *= shape[axis]
+    }
     var output = [Float](repeating: 0, count: array.count)
-    // Row-major copy honouring the array's strides.
-    for flat in 0..<array.count {
-      var rest = flat
-      var offset = 0
-      for axis in stride(from: shape.count - 1, through: 0, by: -1) {
-        offset += rest % shape[axis] * strides[axis]
-        rest /= shape[axis]
+    if dense {
+      output.withUnsafeMutableBufferPointer {
+        $0.baseAddress!.update(from: pointer, count: array.count)
       }
-      output[flat] = pointer[offset]
+    } else {
+      // Row-major copy honouring the array's strides.
+      for flat in 0..<array.count {
+        var rest = flat
+        var offset = 0
+        for axis in stride(from: shape.count - 1, through: 0, by: -1) {
+          offset += rest % shape[axis] * strides[axis]
+          rest /= shape[axis]
+        }
+        output[flat] = pointer[offset]
+      }
     }
     guard output.allSatisfy(\.isFinite) else { throw TTError("INFERENCE_ERROR", "TableNet D2 produced non-finite values") }
     return output
@@ -364,14 +402,21 @@ final class Worker {
     var points: [TrajectoryPoint] = []
     var previous: Point?
     let total = request.video.frameCount ?? Int(ceil(request.video.duration * request.video.fps))
+    points.reserveCapacity(max(0, total))
+    var detections = [TTDetection](repeating: TTDetection(), count: roi.modelWidth * roi.modelHeight)
+    var planeScratch: [Float] = []
     func consume(_ output: MLMultiArray, channels: [Int], targets: [PreparedFrame]) throws {
       for (channel, frame) in zip(channels, targets) {
-        let plane = try Inference.plane(output, channel: channel)
-        var detections = [TTDetection](repeating: TTDetection(), count: plane.width * plane.height)
-        let count = tt_decode_heatmap(
-          plane.pixels, Int32(plane.width), Int32(plane.height), threshold,
-          Int32(roi.x), Int32(roi.y), Int32(roi.width), Int32(roi.height), &detections,
-          Int32(detections.count))
+        let count = try Inference.withPlane(output, channel: channel, scratch: &planeScratch) { pixels, width, height in
+          let required = width * height
+          if detections.count < required {
+            detections = [TTDetection](repeating: TTDetection(), count: required)
+          }
+          return tt_decode_heatmap(
+            pixels, Int32(width), Int32(height), threshold,
+            Int32(roi.x), Int32(roi.y), Int32(roi.width), Int32(roi.height), &detections,
+            Int32(detections.count))
+        }
         guard count >= 0 else { throw nativeError() }
         let candidates = detections.prefix(Int(count)).filter {
           previous == nil || previous!.distance(to: Point($0.x, $0.y)) < 100
@@ -400,7 +445,7 @@ final class Worker {
       let task = Task.detached(priority: .userInitiated) { () throws -> MLMultiArray? in
         try Task.checkCancellation()
         guard !job.channels.isEmpty else { return nil }
-        return try await predictor.predictAsync(job.frames.flatMap(\.pixels), shape: [1,9,roi.modelHeight,roi.modelWidth])
+        return try await predictor.predictAsync(job.frames, shape: [1,9,roi.modelHeight,roi.modelWidth])
       }
       pending.append((job, task))
       return true
@@ -431,7 +476,7 @@ final class Worker {
   /// Fast mode: TableNet D2 chooses the centre 4:3 (340x255) or aspect-fit full frame (448x252)
   /// once per video, then 6 Hz Step 1250 MobileNetV4-Conv-Medium + Balanced Viterbi + C5.
   /// Sampling and preprocessing match worker/ttcut_worker/mobilenet_sampling.py byte for byte.
-  func runFast() throws {
+  func runFast() async throws {
     guard let runtime = request.runtimeDirectory else { throw TTError("INVALID_REQUEST") }
     let video = request.video
     let unit = min(video.width / 4, video.height / 3)
@@ -450,81 +495,106 @@ final class Worker {
     guard FileManager.default.fileExists(atPath: compiled.path) else { throw TTError("MODEL_MISSING", compiled.path) }
     let model = try MLModel(contentsOf: compiled, configuration: config)
     progress("load_model", 1, 1)
-    guard
-      let reader = tt_reader_open_sampled(
-        video.path, Int32(video.rotation), video.hdr == .sdr ? 0 : 1, video.fps, 6, view == .fullFrame ? 1 : 0)
-    else { throw nativeError() }
-    defer { tt_reader_close(reader) }
     let batchSize = 16
     let inputWidth = view.inputWidth
     let inputHeight = view.inputHeight
-    let planeSize = inputHeight * inputWidth
-    let frameValues = 3 * planeSize
     let streamDuration = (video.videoDuration ?? 0) > 0 ? min(video.videoDuration!, video.duration) : video.duration
     let total = max(1, Int(ceil(streamDuration * MobileNetRallyDecoder.analysisFPS)))
     var scores: [[Double]] = []
-    var pending: [Float] = []
-    var pendingCount = 0
-    func flush() throws {
-      guard pendingCount > 0 else { return }
-      let input = try MLMultiArray(shape: [pendingCount, 3, inputHeight, inputWidth].map(NSNumber.init), dataType: .float32)
-      let inputStrides = input.strides.map(\.intValue)
-      if inputStrides == [frameValues, planeSize, inputWidth, 1] {
-        pending.withUnsafeBufferPointer {
-          input.dataPointer.copyMemory(from: $0.baseAddress!, byteCount: pending.count * MemoryLayout<Float>.size)
-        }
-      } else {
-        let dst = input.dataPointer.assumingMemoryBound(to: Float.self)
-        for b in 0..<pendingCount {
-          let base = b * frameValues
-          for c in 0..<3 {
-            for y in 0..<inputHeight {
-              let srcRow = base + c * planeSize + y * inputWidth
-              let dstRow = b * inputStrides[0] + c * inputStrides[1] + y * inputStrides[2]
-              for x in 0..<inputWidth {
-                dst[dstRow + x * inputStrides[3]] = pending[srcRow + x]
+    scores.reserveCapacity(total)
+    let source = try FastBatchJobs(video: video, view: view, batchSize: batchSize)
+    defer { source.close() }
+    final class FastPredictor: @unchecked Sendable {
+      let model: MLModel
+      let inputHeight: Int
+      let inputWidth: Int
+      let planeSize: Int
+      let frameValues: Int
+      init(model: MLModel, inputHeight: Int, inputWidth: Int) {
+        self.model = model
+        self.inputHeight = inputHeight
+        self.inputWidth = inputWidth
+        self.planeSize = inputHeight * inputWidth
+        self.frameValues = 3 * self.planeSize
+      }
+      func predict(_ batch: FastBatch) async throws -> [[Double]] {
+        let count = batch.count
+        let input = try MLMultiArray(shape: [count, 3, inputHeight, inputWidth].map(NSNumber.init), dataType: .float32)
+        let inputStrides = input.strides.map(\.intValue)
+        if inputStrides == [frameValues, planeSize, inputWidth, 1] {
+          batch.pixels.withUnsafeBufferPointer {
+            input.dataPointer.copyMemory(from: $0.baseAddress!, byteCount: count * frameValues * MemoryLayout<Float>.size)
+          }
+        } else {
+          let dst = input.dataPointer.assumingMemoryBound(to: Float.self)
+          for b in 0..<count {
+            let base = b * frameValues
+            for c in 0..<3 {
+              for y in 0..<inputHeight {
+                let srcRow = base + c * planeSize + y * inputWidth
+                let dstRow = b * inputStrides[0] + c * inputStrides[1] + y * inputStrides[2]
+                for x in 0..<inputWidth {
+                  dst[dstRow + x * inputStrides[3]] = batch.pixels[srcRow + x]
+                }
               }
             }
           }
         }
-      }
-      let features = try MLDictionaryFeatureProvider(dictionary: ["frames": MLFeatureValue(multiArray: input)])
-      guard let logits: MLMultiArray = try model.prediction(from: features).featureValue(for: "logits")?.multiArrayValue,
-        logits.dataType == MLMultiArrayDataType.float32, logits.shape.map({ $0.intValue }) == [pendingCount, 3]
-      else { throw TTError("MODEL_OUTPUT_SHAPE") }
-      let strides = logits.strides.map { $0.intValue }
-      let pointer = logits.dataPointer.assumingMemoryBound(to: Float.self)
-      for row in 0..<pendingCount {
-        let values = (0..<3).map { pointer[row * strides[0] + $0 * strides[1]] }
-        guard values.allSatisfy({ $0.isFinite }) else { throw TTError("INFERENCE_ERROR", "Non-finite fast-mode scores") }
-        // Single float32 softmax in fixed order [serve, play, other], matching Python worker.
-        let top = values.max()!
-        let exponent = values.map { expf($0 - top) }
-        let sum = exponent[0] + exponent[1] + exponent[2]
-        guard sum.isFinite, sum > 0 else { throw TTError("INFERENCE_ERROR", "Invalid fast-mode softmax sum") }
-        let probs = exponent.map { Double($0 / sum) }
-        let probSum = probs[0] + probs[1] + probs[2]
-        guard probs.allSatisfy({ $0.isFinite }), abs(probSum - 1.0) <= 1e-4 else {
-          throw TTError("INFERENCE_ERROR", "Invalid fast-mode probabilities")
+        let features = try MLDictionaryFeatureProvider(dictionary: ["frames": MLFeatureValue(multiArray: input)])
+        guard let logits: MLMultiArray = try await model.prediction(from: features).featureValue(for: "logits")?.multiArrayValue,
+          logits.dataType == MLMultiArrayDataType.float32, logits.shape.map({ $0.intValue }) == [count, 3]
+        else { throw TTError("MODEL_OUTPUT_SHAPE") }
+        let strides = logits.strides.map { $0.intValue }
+        let pointer = logits.dataPointer.assumingMemoryBound(to: Float.self)
+        var batchScores: [[Double]] = []
+        batchScores.reserveCapacity(count)
+        for row in 0..<count {
+          let v0 = pointer[row * strides[0]]
+          let v1 = pointer[row * strides[0] + strides[1]]
+          let v2 = pointer[row * strides[0] + 2 * strides[1]]
+          guard v0.isFinite, v1.isFinite, v2.isFinite else {
+            throw TTError("INFERENCE_ERROR", "Non-finite fast-mode scores")
+          }
+          // Single float32 softmax in fixed order [serve, play, other], matching Python worker.
+          let top = max(v0, max(v1, v2))
+          let e0 = expf(v0 - top), e1 = expf(v1 - top), e2 = expf(v2 - top)
+          let sum = e0 + e1 + e2
+          guard sum.isFinite, sum > 0 else { throw TTError("INFERENCE_ERROR", "Invalid fast-mode softmax sum") }
+          let p0 = Double(e0 / sum), p1 = Double(e1 / sum), p2 = Double(e2 / sum)
+          let probSum = p0 + p1 + p2
+          guard p0.isFinite, p1.isFinite, p2.isFinite, abs(probSum - 1.0) <= 1e-4 else {
+            throw TTError("INFERENCE_ERROR", "Invalid fast-mode probabilities")
+          }
+          batchScores.append([p0, p1, p2])
         }
-        scores.append(probs)
+        return batchScores
       }
-      pending.removeAll(keepingCapacity: true)
-      pendingCount = 0
-      progress("analysis", scores.count, max(scores.count, total))
     }
-    var frame = TTFrame()
-    var buffer = [Float](repeating: 0, count: frameValues)
-    while true {
-      let status = tt_reader_next(reader, &frame)
-      if status < 0 { throw nativeError() }
-      if status == 0 { break }
-      guard tt_prepare_mobilenet_v4(&frame, &buffer) == 0 else { throw nativeError() }
-      pending.append(contentsOf: buffer)
-      pendingCount += 1
-      if pendingCount == batchSize { try autoreleasepool { try flush() } }
+    let predictor = FastPredictor(model: model, inputHeight: inputHeight, inputWidth: inputWidth)
+    var inFlight: [Task<[[Double]], Error>] = []
+    func submit() throws -> Bool {
+      guard let batch = try source.next() else { return false }
+      let task = Task.detached(priority: .userInitiated) { () throws -> [[Double]] in
+        try Task.checkCancellation()
+        return try await predictor.predict(batch)
+      }
+      inFlight.append(task)
+      return true
     }
-    try flush()
+    do {
+      for _ in 0..<4 { if try !submit() { break } }
+      while !inFlight.isEmpty {
+        try Task.checkCancellation()
+        let batchScores = try await inFlight.removeFirst().value
+        scores.append(contentsOf: batchScores)
+        progress("analysis", scores.count, max(scores.count, total))
+        _ = try submit()
+      }
+    } catch {
+      inFlight.forEach { $0.cancel() }
+      for task in inFlight { _ = await task.result }
+      throw error
+    }
     guard !scores.isEmpty else { throw TTError("VIDEO_NO_FRAMES", "No frames were decoded") }
     progress("postprocess", 0, 1)
     let recognized = try decoder.recognize(scores, fps: MobileNetRallyDecoder.analysisFPS)
@@ -548,7 +618,7 @@ final class Worker {
     }
     try request.video.validate()
     if request.operation == "analyze_fast" {
-      try runFast()
+      try await runFast()
       return
     }
     if request.operation == "calibrate" {

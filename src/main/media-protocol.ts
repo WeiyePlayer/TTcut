@@ -60,7 +60,11 @@ export function installMediaProtocol(): void {
       }
       const start = range?.start ?? 0;
       const end = range?.end ?? info.size - 1;
-      const stream = createReadStream(media.filePath, { start, end });
+      const stream = createReadStream(media.filePath, {
+        start,
+        end,
+        ...(media.contentType === 'image/jpeg' ? {} : { highWaterMark: 256 * 1024 }),
+      });
       return new Response(Readable.toWeb(stream) as ReadableStream, {
         status: range ? 206 : 200,
         headers: {

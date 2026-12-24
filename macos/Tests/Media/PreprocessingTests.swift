@@ -65,4 +65,24 @@ final class PreprocessingTests: XCTestCase {
       XCTAssertEqual(actual.confidence, reference[2], accuracy: 1e-5)
     }
   }
+
+  func testDecodeHeatmapEdgeCases() {
+    var output = [TTDetection](repeating: TTDetection(), count: 16)
+    let empty = [Float](repeating: 0.1, count: 40 * 24)
+    XCTAssertEqual(tt_decode_heatmap(empty, 40, 24, 0.5, 0, 0, 40, 24, &output, 16), 0)
+
+    var corners = [Float](repeating: 0, count: 40 * 24)
+    corners[0] = 0.9
+    corners[24 * 40 - 1] = 0.8
+    let cornerCount = tt_decode_heatmap(corners, 40, 24, 0.5, 0, 0, 40, 24, &output, 16)
+    XCTAssertEqual(cornerCount, 2)
+    let scores = output.prefix(Int(cornerCount)).map(\.confidence).sorted()
+    XCTAssertEqual(scores[0], 0.8, accuracy: 1e-5)
+    XCTAssertEqual(scores[1], 0.9, accuracy: 1e-5)
+
+    var invalid = [Float](repeating: 0, count: 40 * 24)
+    invalid[0] = 0.9
+    invalid[17] = Float.nan
+    XCTAssertEqual(tt_decode_heatmap(invalid, 40, 24, 0.5, 0, 0, 40, 24, &output, 16), 0)
+  }
 }

@@ -116,9 +116,9 @@ public enum BlurBallVisibilityRallies {
         let boundary = min(rally.startTime, passEnds[previousPass] + 1 / fps)
         rally.leadInStartTime = max(rally.leadInStartTime ?? 0, boundary)
       }
-      rally = trimReturnedBallPrefix(rally, ordered, config: motionConfig, fps: fps)
+      rally = trimReturnedBallPrefix(rally, slice(ordered, frames, rally.startFrame, rally.endFrame), config: motionConfig, fps: fps)
       if hasInsufficientFlightMotion(
-        rally, ordered, calibration: calibration, projection: projection, config: motionConfig)
+        rally, slice(ordered, frames, rally.startFrame, rally.endFrame), calibration: calibration, projection: projection, config: motionConfig)
       {
         lastRejected = rally
       } else {

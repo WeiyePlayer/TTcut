@@ -1,5 +1,6 @@
 import { startMacAnalysis } from './macos/analysis';
 import { sendTaskEvent, type TaskEventSink } from './task-events';
+import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
@@ -206,6 +207,7 @@ export async function startAnalysis(
   if (hasActiveTasks()) throw new Error('TASK_BUSY');
   const fast = value.analysisMode === 'fast';
   if (fast !== (value.calibrationChoice.method === 'none')) throw new Error('INVALID_REQUEST');
+  const initialStat = await stat(value.videoPath).catch(() => null);
   let sourceMetadata = await probeVideo(value.videoPath);
   if ((value.calibrationChoice.method === 'manual' || value.calibrationChoice.method === 'precalibrated')
     && (sourceMetadata.width !== value.calibrationChoice.calibration.video_width
@@ -267,10 +269,20 @@ export async function startAnalysis(
         };
       }
 
-      // The initial probe feeds the calibration UI/worker. Probe the original
-      // again after calibration so VFR detection and the cache identity belong
-      // to the exact source that will enter the processing stage.
-      sourceMetadata = await probeVideo(value.videoPath, controller.signal);
+      // The initial probe feeds the calibration UI/worker. Re-probe after automatic calibration
+      // (or if the source file changed) so VFR detection and cache identity match the file entering processing.
+      const currentStat = value.calibrationChoice.method === 'automatic' || !initialStat
+        ? null
+        : await stat(value.videoPath).catch(() => null);
+      if (
+        value.calibrationChoice.method === 'automatic'
+        || !initialStat
+        || !currentStat
+        || initialStat.size !== currentStat.size
+        || initialStat.mtimeMs !== currentStat.mtimeMs
+      ) {
+        sourceMetadata = await probeVideo(value.videoPath, controller.signal);
+      }
       const chosenCalibration = 'calibration' in calibrationChoice ? calibrationChoice.calibration : undefined;
       if (chosenCalibration && (sourceMetadata.width !== chosenCalibration.video_width
         || sourceMetadata.height !== chosenCalibration.video_height)) {

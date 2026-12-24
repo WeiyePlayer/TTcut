@@ -25,7 +25,7 @@ export async function prepareMacPreview(mediaUrl: string, taskId: string): Promi
     if (!validCache) {
       if (controller.signal.aborted) throw new Error('PROCESS_CANCELLED');
       await rm(destination, { force: true });
-      const rendered = await renderMacMedia(taskId, 'preview', source, destination);
+      const rendered = await renderMacMedia(taskId, 'preview', source, destination, [], () => {}, { sourceVideo: sourceVideo.native_video });
       if (!rendered) throw new Error('PREVIEW_RESULT_MISSING');
       validatePreview(sourceVideo, rendered);
       await logLine(taskId, 'INFO', `Native preview validated: ${JSON.stringify({

@@ -188,9 +188,11 @@ def blurball_visibility_rallies(
         if previous_pass >= 0 and rally.start_time - pass_ends[previous_pass] <= 3:
             boundary = min(rally.start_time, pass_ends[previous_pass] + 1 / fps)
             rally = replace(rally, lead_in_start_time=max(rally.lead_in_start_time or 0, boundary))
-        rally = _trim_returned_ball_prefix(rally, ordered, motion_config, fps)
+        rally_segment = ordered[bisect_left(frames, rally.start_frame):bisect_right(frames, rally.end_frame)]
+        rally = _trim_returned_ball_prefix(rally, rally_segment, motion_config, fps)
+        trimmed_segment = ordered[bisect_left(frames, rally.start_frame):bisect_right(frames, rally.end_frame)]
         if not _has_insufficient_flight_motion(
-            rally, ordered, calibration, motion_config,
+            rally, trimmed_segment, calibration, motion_config,
             preserve_partial_exchanges=preserve_partial_exchanges,
         ):
             refined.append(rally)

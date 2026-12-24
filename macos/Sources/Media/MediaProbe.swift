@@ -136,17 +136,22 @@ public struct MediaProbe: Sendable {
     try info.validate()
     return info
   }
+  private func boundaryPackets(_ info: VideoInfo, around time: Double) async throws -> [[String: Any]] {
+    let section = "\(max(0,time-2))%\(time+2)"
+    let document = try await json(
+      [
+        "-read_intervals", section, "-show_packets", "-show_entries",
+        "packet=codec_type,pts_time,duration_time,flags",
+      ], url: info.url)
+    return document["packets"] as? [[String: Any]] ?? []
+  }
   public func withBoundaries(_ info: VideoInfo, ranges: [CutRange]) async throws -> VideoInfo {
     var result = info
     guard ranges.count == 1 else { return result }
-    for time in [ranges[0].start, ranges[0].end] {
-      let section = "\(max(0,time-2))%\(time+2)"
-      let document = try await json(
-        [
-          "-read_intervals", section, "-show_packets", "-show_entries",
-          "packet=codec_type,pts_time,duration_time,flags",
-        ], url: info.url)
-      for packet in document["packets"] as? [[String: Any]] ?? [] {
+    async let startPackets = boundaryPackets(info, around: ranges[0].start)
+    async let endPackets = boundaryPackets(info, around: ranges[0].end)
+    for packets in try await [startPackets, endPackets] {
+      for packet in packets {
         guard let pts = Double(packet["pts_time"] as? String ?? "") else { continue }
         if packet["codec_type"] as? String == "video",
           (packet["flags"] as? String ?? "").contains("K")

@@ -219,7 +219,7 @@ export async function startMacAnalysis(window: TaskEventSink, value: AnalysisOpt
           else {
             if (controller.signal.aborted) throw new Error('PROCESS_CANCELLED');
             await rm(cache, { force: true });
-            const normalized = await renderMacMedia(taskId, 'normalize', source.path, partial, [], (percent) => progress({ schemaVersion: 1, taskID: taskId, type: 'progress', stage: 'video_normalization', current: percent, total: 100 }));
+            const normalized = await renderMacMedia(taskId, 'normalize', source.path, partial, [], (percent) => progress({ schemaVersion: 1, taskID: taskId, type: 'progress', stage: 'video_normalization', current: percent, total: 100 }), { sourceVideo: source.native_video });
             if (!normalized || normalized.variable_frame_rate) throw new Error('NORMALIZATION_INVALID');
             await rename(partial, cache); createdCache = directory;
             video = { ...normalized, path: cache, native_video: { ...normalized.native_video!, path: cache } };

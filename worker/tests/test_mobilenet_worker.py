@@ -514,3 +514,47 @@ def test_tampered_or_missing_resources_stop_analysis(monkeypatch, tmp_path):
     monkeypatch.setenv("TTCUT_RALLY_POLICY", str(old))
     events = run_worker(monkeypatch, fast_request(video))
     assert events[-1]["type"] == "error" and events[-1]["code"] == "MODEL_RESOURCE_ERROR"
+
+
+def test_mobilenet_preprocess_lut_is_bit_exact():
+    rng = np.random.default_rng(13)
+    for view, (width, height) in mobilenet_sampling.INPUT_SIZES.items():
+        rgb = rng.integers(0, 256, (height, width, 3), dtype=np.uint8)
+        expected = np.ascontiguousarray(
+            np.transpose(
+                (rgb.astype(np.float32) / np.float32(255.0) - mobilenet_sampling.IMAGENET_MEAN)
+                / mobilenet_sampling.IMAGENET_STD,
+                (2, 0, 1),
+            )
+        )
+        np.testing.assert_array_equal(mobilenet_sampling.preprocess(rgb, view), expected)
+
+
+def test_mobilenet_scan_closes_frame_stream_when_inference_fails(monkeypatch, tmp_path):
+    video = tmp_path / "match.mp4"
+    video.write_bytes(b"x")
+    fast_environment(monkeypatch)
+    fake_d2(monkeypatch, [d2_prediction(0.3, 0.7)] * 12)
+    closed = []
+
+    def failing_stream(*_args, **_kwargs):
+        try:
+            for _ in range(100):
+                yield np.zeros((3, INPUT_HEIGHT, INPUT_WIDTH), dtype=np.float32)
+        finally:
+            closed.append(True)
+
+    class FailingModel:
+        batch_size = 4
+        provider = "cpu"
+        model_sha256 = "0" * 64
+        load_seconds = 0.01
+
+        def probabilities(self, _frames):
+            raise InferenceError("injected mid-stream failure")
+
+    monkeypatch.setattr(mobilenet_analysis, "sampled_frames", failing_stream)
+    monkeypatch.setattr(mobilenet_analysis, "load_mobilenet_v4", lambda *_a, **_k: FailingModel())
+    with pytest.raises(InferenceError, match="injected mid-stream failure"):
+        mobilenet_analysis.analyze_mobilenet_v4(fast_request(video), lambda *_a: None)
+    assert closed == [True]

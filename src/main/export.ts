@@ -444,6 +444,7 @@ export async function validateExportOutput(
   source: VideoMetadata,
   orientation: 'preserved' | 'normalized' = 'preserved',
   signal?: AbortSignal,
+  extraTimingExpectations: readonly ExportTimingExpectation[] = [],
 ): Promise<ExportValidationResult> {
   const colorPlan = exportColorPlan(source);
   source = colorPlan.target;
@@ -516,6 +517,15 @@ export async function validateExportOutput(
     source,
   );
   if (!timing.withinTolerance) throw new ExportDurationMismatchError(timing);
+  for (const extra of extraTimingExpectations) {
+    const extraTiming = assessExportDuration(
+      metadata.duration_seconds,
+      extra.targetSeconds,
+      extra.segmentCount,
+      source,
+    );
+    if (!extraTiming.withinTolerance) throw new ExportDurationMismatchError(extraTiming);
+  }
   return { metadata, timing };
 }
 
@@ -617,8 +627,7 @@ async function writeScoreboardAssets(
   if (scoreboards.some((scoreboard) => scoreboard.image_error)) throw new Error('SCOREBOARD_RENDER_FAILED');
   await mkdir(directory, { recursive: true });
   const display = scoreboardDisplayDimensions(video);
-  const assets: ScoreboardAsset[] = [];
-  for (const [index, scoreboard] of scoreboards.entries()) {
+  const prepared = scoreboards.map((scoreboard, index) => {
     const dimensions = scoreboardDimensions(display.width, display.height, scoreboard.scale ?? 1, scoreboard.style);
     const imagePath = path.join(directory, `scoreboard-${String(index + 1).padStart(6, '0')}.png`);
     let image: Buffer;
@@ -637,13 +646,16 @@ async function writeScoreboardAssets(
       const { left, right, left_games, right_games } = scoreboard;
       image = createScoreboardPng(dimensions.width, dimensions.height, { left, right, left_games, right_games }, scoreboard.style);
     }
-    await writeFile(imagePath, image);
-    assets.push({ x: scoreboard.x, y: scoreboard.y, scale: scoreboard.scale, style: scoreboard.style, imagePath });
-  }
-  return assets;
+    return {
+      image,
+      asset: { x: scoreboard.x, y: scoreboard.y, scale: scoreboard.scale, style: scoreboard.style, imagePath },
+    };
+  });
+  await Promise.all(prepared.map(({ asset, image }) => writeFile(asset.imagePath, image)));
+  return prepared.map(({ asset }) => asset);
 }
 
-async function encodeExportSegment(
+async function runExportSegmentEncode(
   window: TaskEventSink,
   taskId: string,
   components: { ffmpeg: string; mediaEncoder: MediaEncoder },
@@ -651,8 +663,7 @@ async function encodeExportSegment(
     video: VideoMetadata; group: CutGroup; output: string; seekStart: number;
     stage: string; index: number; progressRange?: FfmpegProgressRange | undefined; scoreboard?: ScoreboardAsset | undefined;
   },
-  signal?: AbortSignal,
-): Promise<ExportValidationResult> {
+): Promise<void> {
   const { video, group, output } = segment;
   const encode = (seekStart: number) => runFfmpeg(window, taskId, components.ffmpeg,
     buildSegmentReencodeArgs(video.path, output, group, seekStart, video, components.mediaEncoder, segment.scoreboard),
@@ -667,7 +678,20 @@ async function encodeExportSegment(
     await rm(output, { force: true });
     await encode(0);
   }
-  return validateExportOutput(output, { targetSeconds: group.end - group.start, segmentCount: 1 }, video, 'normalized', signal);
+}
+
+async function encodeExportSegment(
+  window: TaskEventSink,
+  taskId: string,
+  components: { ffmpeg: string; mediaEncoder: MediaEncoder },
+  segment: {
+    video: VideoMetadata; group: CutGroup; output: string; seekStart: number;
+    stage: string; index: number; progressRange?: FfmpegProgressRange | undefined; scoreboard?: ScoreboardAsset | undefined;
+  },
+  signal?: AbortSignal,
+): Promise<ExportValidationResult> {
+  await runExportSegmentEncode(window, taskId, components, segment);
+  return validateExportOutput(segment.output, { targetSeconds: segment.group.end - segment.group.start, segmentCount: 1 }, segment.video, 'normalized', signal);
 }
 
 async function executeFastSegmented(
@@ -706,17 +730,20 @@ async function executeFastSegmented(
         + ` seekStart=${seekStart.toFixed(6)} encoder=${selectMediaEncoder(exportColorPlan(analysisVideo).target, components.mediaEncoder)}`,
     );
     try {
-      const validation = await encodeExportSegment(window, taskId, components, {
+      await runExportSegmentEncode(window, taskId, components, {
         video: analysisVideo, group, output: segmentPath, seekStart, stage: 'cutting-and-exporting',
         index: index + 1, progressRange, scoreboard: scoreboards?.[index],
-      }, signal);
+      });
+      const [validation, signature] = await Promise.all([
+        validateExportOutput(segmentPath, { targetSeconds: segmentDuration, segmentCount: 1 }, analysisVideo, 'normalized', signal),
+        probeStreamSignature(segmentPath, components.ffprobe, signal),
+      ]);
       encodedSegmentDurations.push(
         analysisVideo.audio_codec === null
           ? group.end - group.start
           : validation.metadata.duration_seconds,
       );
       await logExportTiming(taskId, `Fast segment ${index + 1} timing`, validation.timing, analysisVideo);
-      const signature = await probeStreamSignature(segmentPath, components.ffprobe, signal);
       if (!signature.video.extradataHash) throw new Error('EXPORT_SEGMENT_FAILED');
       if (signatures.length > 0 && !sameStreamSignature(signatures[0]!, signature)) {
         throw new Error('EXPORT_SEGMENT_INCOMPATIBLE');
@@ -842,7 +869,7 @@ async function executeExport(
     const requestedBudget = assessExportDuration(duration, duration, groups.length, analysis.video);
     await logExportTiming(taskId, 'Export timing budget (fast segmented)', requestedBudget, analysis.video);
     if (process.platform === 'darwin') {
-      const rendered = await renderMacMedia(taskId, 'export', analysis.video.path, partial, groups, (percent) => send(window, { type: 'progress', data: { taskId, kind: 'export', stage: 'cutting', percent } }), { scoreboards: scoreboardAssets, hardwareEncode });
+      const rendered = await renderMacMedia(taskId, 'export', analysis.video.path, partial, groups, (percent) => send(window, { type: 'progress', data: { taskId, kind: 'export', stage: 'cutting', percent } }), { scoreboards: scoreboardAssets, hardwareEncode, sourceVideo: analysis.video.native_video });
       if (!rendered) throw new Error('EXPORT_INVALID');
       finalMetadata = rendered;
       finalTiming = assessExportDuration(rendered.duration_seconds, duration, groups.length, analysis.video);
@@ -1303,7 +1330,7 @@ async function executeCustomArtifactExport(
           let outputMetadata: VideoMetadata | null;
           if (process.platform === 'darwin') {
             outputMetadata = await renderMacMedia(taskId, 'export', video.path, partialPath, [segment], undefined, {
-              scoreboards: scoreboardAssets ? [scoreboardAssets[offset]!] : undefined, hardwareEncode,
+              scoreboards: scoreboardAssets ? [scoreboardAssets[offset]!] : undefined, hardwareEncode, sourceVideo: video.native_video,
             });
           } else {
           const seekStart = selectSeekStart(segment.start, keyframes);

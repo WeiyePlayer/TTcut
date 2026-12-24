@@ -7,6 +7,7 @@
 #include <string>
 #include <memory>
 #include <algorithm>
+#include <thread>
 #include <vector>
 extern "C" {
 #include <libavformat/avformat.h>
@@ -73,7 +74,8 @@ TTReader *tt_reader_open(const char *path, int rotation, int hdr, double fps, in
         r->codec->get_format = selectVideoToolbox;
         r->codec->thread_count = 1;
     } else {
-        r->codec->thread_count = 2;
+        const unsigned hw = std::thread::hardware_concurrency();
+        r->codec->thread_count = hw > 0 ? std::min<int>(static_cast<int>(hw), 8) : 4;
     }
     code = avcodec_open2(r->codec, decoder, nullptr);
     if (code < 0) { fail("open decoder", code, videoToolbox); return nullptr; }
@@ -108,10 +110,10 @@ static int createGraph(TTReader *r) {
     std::string chain = r->hdr ? std::string(tonemap) + ",format=bgr24" : "format=bgr24";
     if (r->sampleFps) {
         // Mirrors worker/ttcut_worker/mobilenet_sampling.py so both platforms sample the same frames.
-        // Like FFmpeg's autorotate, turn the coded frame upright before any colour conversion.
+        // Apply fps decimation before lossless upright transposition so discarded frames are not rotated.
         const bool quarter = r->rotation == 90 || r->rotation == 270;
-        const std::string upright = r->rotation == 90 ? "transpose=clock," : r->rotation == 180 ? "hflip,vflip,"
-            : r->rotation == 270 ? "transpose=cclock," : "";
+        const std::string upright = r->rotation == 90 ? ",transpose=clock" : r->rotation == 180 ? ",hflip,vflip"
+            : r->rotation == 270 ? ",transpose=cclock" : "";
         const int width = quarter ? r->frame->height : r->frame->width, height = quarter ? r->frame->width : r->frame->height;
         std::string view;
         if (r->fullFrame) {
@@ -126,8 +128,8 @@ static int createGraph(TTReader *r) {
             view = "crop=" + std::to_string(cropW) + ":" + std::to_string(cropH) + ":"
                 + std::to_string(left) + ":" + std::to_string(top) + ",scale=340:255:flags=bicubic,format=rgb24";
         }
-        chain = upright + "setpts=PTS-STARTPTS,fps=fps=" + std::to_string(r->sampleFps)
-            + ":start_time=0:round=near" + (r->hdr ? std::string(",") + tonemap : "") + "," + view;
+        chain = "setpts=PTS-STARTPTS,fps=fps=" + std::to_string(r->sampleFps)
+            + ":start_time=0:round=near" + upright + (r->hdr ? std::string(",") + tonemap : "") + "," + view;
     }
     AVFilterInOut *inputs = avfilter_inout_alloc(), *outputs = avfilter_inout_alloc();
     outputs->name = av_strdup("in"); outputs->filter_ctx = r->input; outputs->pad_idx = 0;
@@ -139,12 +141,18 @@ static int createGraph(TTReader *r) {
     return code < 0 ? fail("configure decoder filter", code) : 0;
 }
 static int emitFrame(TTReader *r, TTFrame *out, double timestamp) {
+    const bool needsRotate = !r->sampleFps && (r->rotation == 90 || r->rotation == 180 || r->rotation == 270);
+    if (!needsRotate && r->filtered->linesize[0] > 0) {
+        // Keep r->filtered alive until the next tt_reader_next / seek / close to avoid a full-frame copy.
+        *out = {r->filtered->data[0], r->filtered->width, r->filtered->height, r->filtered->linesize[0],
+                r->index++, std::max(0.0, timestamp)};
+        return 1;
+    }
     cv::Mat raw(r->filtered->height, r->filtered->width, CV_8UC3, r->filtered->data[0], r->filtered->linesize[0]);
-    if (r->sampleFps) raw.copyTo(r->pixels);  // already upright
+    if (!needsRotate) raw.copyTo(r->pixels);
     else if (r->rotation == 90) cv::rotate(raw, r->pixels, cv::ROTATE_90_CLOCKWISE);
     else if (r->rotation == 180) cv::rotate(raw, r->pixels, cv::ROTATE_180);
-    else if (r->rotation == 270) cv::rotate(raw, r->pixels, cv::ROTATE_90_COUNTERCLOCKWISE);
-    else raw.copyTo(r->pixels);
+    else cv::rotate(raw, r->pixels, cv::ROTATE_90_COUNTERCLOCKWISE);
     av_frame_unref(r->filtered);
     *out = {r->pixels.data, r->pixels.cols, r->pixels.rows, (int)r->pixels.step, r->index++, std::max(0.0, timestamp)};
     return 1;
@@ -155,7 +163,7 @@ static int decodeFrame(TTReader *r) {
         int code = avcodec_receive_frame(r->codec, r->frame);
         if (code == AVERROR_EOF) return 0;
         if (code >= 0) return 1;
-        if (code != AVERROR(EAGAIN)) return fail("receive frame", code);
+        if (code != AVERROR(EAGAIN)) return fail("receive frame", code, r->mapped != nullptr);
         if (r->eof) return fail("decoder stopped before EOF");
         while ((code = av_read_frame(r->format, r->packet)) >= 0) {
             if (r->packet->stream_index == r->stream) break;
@@ -169,7 +177,7 @@ static int decodeFrame(TTReader *r) {
             code = avcodec_send_packet(r->codec, r->packet);
             av_packet_unref(r->packet);
         }
-        if (code < 0) return fail("decode packet", code);
+        if (code < 0) return fail("decode packet", code, r->mapped != nullptr);
     }
 }
 static int nextSampled(TTReader *r, TTFrame *out) {
@@ -206,63 +214,65 @@ static int nextSampled(TTReader *r, TTFrame *out) {
         if (code < 0) return fail("convert frame input", code);
     }
 }
+static int filterAndEmit(TTReader *r, TTFrame *out, double timestamp) {
+    if (r->mapped) {
+        if (r->frame->format != AV_PIX_FMT_VIDEOTOOLBOX)
+            return fail("expected VideoToolbox frame", 0, true);
+        // FFmpeg maps the CVPixelBuffer read-only and copies the frame properties, including PTS.
+        int code = av_hwframe_map(r->mapped, r->frame, AV_HWFRAME_MAP_READ);
+        if (code < 0) return fail("map VideoToolbox frame", code, true);
+        av_frame_unref(r->frame);
+        av_frame_move_ref(r->frame, r->mapped);
+        if (r->index == 0) fprintf(stderr, "TTcut decode: videotoolbox (mapped)\n");
+    }
+    if (!r->graph && createGraph(r) < 0) return -1;
+    int code = av_buffersrc_add_frame_flags(r->input, r->frame, 0);
+    av_frame_unref(r->frame);
+    if (code < 0) return fail("convert frame input", code);
+    code = av_buffersink_get_frame(r->output, r->filtered);
+    if (code < 0) return fail("convert frame output", code);
+    return emitFrame(r, out, timestamp);
+}
 int tt_reader_next(TTReader *r, TTFrame *out) {
     if (!r || !out) return fail("invalid decoder");
+    av_frame_unref(r->filtered);
     if (r->sampleFps) {
         try { return nextSampled(r, out); } catch (const std::exception &e) { return fail(e.what()); }
     }
     try {
-        while (true) {
-            int code = avcodec_receive_frame(r->codec, r->frame);
-            if (code == AVERROR_EOF) return 0;
-            if (code == AVERROR(EAGAIN)) {
-                if (r->eof) return fail("decoder stopped before EOF");
-                while ((code = av_read_frame(r->format, r->packet)) >= 0) {
-                    if (r->packet->stream_index == r->stream) break;
-                    av_packet_unref(r->packet);
-                }
-                if (code == AVERROR_EOF) {
-                    r->eof = true;
-                    code = avcodec_send_packet(r->codec, nullptr);
-                } else {
-                    if (code < 0) return fail("read packet", code);
-                    code = avcodec_send_packet(r->codec, r->packet);
-                    av_packet_unref(r->packet);
-                }
-                if (code < 0) return fail("decode packet", code, r->mapped != nullptr);
+        int status = decodeFrame(r);
+        if (status <= 0) return status;
+        int64_t pts = r->frame->best_effort_timestamp;
+        const double timestamp = pts == AV_NOPTS_VALUE
+            ? r->index / r->fps
+            : pts * av_q2d(r->format->streams[r->stream]->time_base) - r->start;
+        return filterAndEmit(r, out, timestamp);
+    } catch (const std::exception &e) { return fail(e.what()); }
+}
+int tt_reader_next_at(TTReader *r, double minTimestamp, int maxFrames, TTFrame *out) {
+    if (!r || !out || r->sampleFps || maxFrames <= 0) return fail("invalid decoder");
+    av_frame_unref(r->filtered);
+    try {
+        const double timeBase = av_q2d(r->format->streams[r->stream]->time_base);
+        for (int step = 0; step < maxFrames; ++step) {
+            int status = decodeFrame(r);
+            if (status <= 0) return status;
+            int64_t pts = r->frame->best_effort_timestamp;
+            const double rawTimestamp = pts == AV_NOPTS_VALUE ? r->index / r->fps : pts * timeBase - r->start;
+            const double timestamp = std::max(0.0, rawTimestamp);
+            if (timestamp < minTimestamp) {
+                av_frame_unref(r->frame);
+                r->index++;
                 continue;
             }
-            if (code < 0) return fail("receive frame", code, r->mapped != nullptr);
-            if (r->mapped) {
-                if (r->frame->format != AV_PIX_FMT_VIDEOTOOLBOX)
-                    return fail("expected VideoToolbox frame", 0, true);
-                // FFmpeg maps the CVPixelBuffer read-only and copies the frame properties, including PTS.
-                code = av_hwframe_map(r->mapped, r->frame, AV_HWFRAME_MAP_READ);
-                if (code < 0) return fail("map VideoToolbox frame", code, true);
-                av_frame_unref(r->frame);
-                av_frame_move_ref(r->frame, r->mapped);
-                if (r->index == 0) fprintf(stderr, "TTcut decode: videotoolbox (mapped)\n");
-            }
-            if (!r->graph && createGraph(r) < 0) return -1;
-            int64_t pts = r->frame->best_effort_timestamp;
-            const double timestamp = pts == AV_NOPTS_VALUE ? r->index / r->fps : pts * av_q2d(r->format->streams[r->stream]->time_base) - r->start;
-            code = av_buffersrc_add_frame_flags(r->input, r->frame, AV_BUFFERSRC_FLAG_KEEP_REF);
-            if (code < 0) return fail("convert frame input", code);
-            code = av_buffersink_get_frame(r->output, r->filtered);
-            if (code < 0) return fail("convert frame output", code);
-            cv::Mat raw(r->filtered->height, r->filtered->width, CV_8UC3, r->filtered->data[0], r->filtered->linesize[0]);
-            if (r->rotation == 90) cv::rotate(raw, r->pixels, cv::ROTATE_90_CLOCKWISE);
-            else if (r->rotation == 180) cv::rotate(raw, r->pixels, cv::ROTATE_180);
-            else if (r->rotation == 270) cv::rotate(raw, r->pixels, cv::ROTATE_90_COUNTERCLOCKWISE);
-            else raw.copyTo(r->pixels);
-            av_frame_unref(r->filtered); av_frame_unref(r->frame);
-            *out = {r->pixels.data, r->pixels.cols, r->pixels.rows, (int)r->pixels.step, r->index++, std::max(0.0, timestamp)};
-            return 1;
+            return filterAndEmit(r, out, rawTimestamp);
         }
+        return -2;
     } catch (const std::exception &e) { return fail(e.what()); }
 }
 int tt_reader_seek(TTReader *r, double seconds) {
     if (!r || !std::isfinite(seconds) || seconds < 0) return fail("invalid seek");
+    av_frame_unref(r->filtered);
     auto stream = r->format->streams[r->stream];
     int64_t target = (int64_t)((seconds + r->start) / av_q2d(stream->time_base));
     int code = av_seek_frame(r->format, r->stream, target, AVSEEK_FLAG_BACKWARD);
@@ -272,13 +282,37 @@ int tt_reader_seek(TTReader *r, double seconds) {
     return 0;
 }
 void tt_reader_close(TTReader *r) { delete r; }
+struct NormalizeLUT {
+    float table[3][256];
+    NormalizeLUT() {
+        const float mean[] = {.485f, .456f, .406f}, std[] = {.229f, .224f, .225f};
+        for (int c = 0; c < 3; ++c)
+            for (int v = 0; v < 256; ++v)
+                table[c][v] = (v / 255.0f - mean[c]) / std[c];
+    }
+};
+static const NormalizeLUT &normalizeLut() {
+    static const NormalizeLUT lut;
+    return lut;
+}
 static void normalize(const cv::Mat &pixels, float *out) {
-    const float mean[] = {.485f, .456f, .406f}, std[] = {.229f, .224f, .225f};
-    int count = pixels.cols * pixels.rows;
-    for (int y = 0; y < pixels.rows; ++y) {
-        const uint8_t *row = pixels.ptr(y);
-        for (int x = 0; x < pixels.cols; ++x) for (int c = 0; c < 3; ++c)
-            out[c * count + y * pixels.cols + x] = (row[x * 3 + c] / 255.0f - mean[c]) / std[c];
+    const auto &lut = normalizeLut().table;
+    const int cols = pixels.cols, rows = pixels.rows;
+    const int count = cols * rows;
+    float *out0 = out;
+    float *out1 = out + count;
+    float *out2 = out + 2 * count;
+    for (int y = 0; y < rows; ++y) {
+        const uint8_t *row = pixels.ptr<uint8_t>(y);
+        float *d0 = out0 + y * cols;
+        float *d1 = out1 + y * cols;
+        float *d2 = out2 + y * cols;
+        for (int x = 0; x < cols; ++x) {
+            const uint8_t *px = row + x * 3;
+            d0[x] = lut[0][px[0]];
+            d1[x] = lut[1][px[1]];
+            d2[x] = lut[2][px[2]];
+        }
     }
 }
 static cv::Mat affine(int width, int height, int mw, int mh, bool inverse = false) {
@@ -288,10 +322,20 @@ static cv::Mat affine(int width, int height, int mw, int mh, bool inverse = fals
     cv::Point2f dst[3] = {d, {d.x, d.y-t}, {d.x-t, d.y-t}};
     return inverse ? cv::getAffineTransform(dst, src) : cv::getAffineTransform(src, dst);
 }
+static const cv::Mat &cachedAffine(int width, int height, int mw, int mh, bool inverse) {
+    struct Entry { int w = 0, h = 0, mw = 0, mh = 0; cv::Mat mat; };
+    static thread_local Entry forward, backward;
+    Entry &slot = inverse ? backward : forward;
+    if (slot.w != width || slot.h != height || slot.mw != mw || slot.mh != mh || slot.mat.empty()) {
+        slot = {width, height, mw, mh, affine(width, height, mw, mh, inverse)};
+    }
+    return slot.mat;
+}
 int tt_prepare_blurball(const TTFrame *f, int x, int y, int w, int h, int mw, int mh, float *out) {
     try {
-        cv::Mat frame(f->height, f->width, CV_8UC3, const_cast<uint8_t *>(f->bytes), f->stride), warped;
-        cv::warpAffine(frame(cv::Rect(x,y,w,h)), warped, affine(w,h,mw,mh), cv::Size(mw,mh), cv::INTER_LINEAR);
+        static thread_local cv::Mat warped;
+        cv::Mat frame(f->height, f->width, CV_8UC3, const_cast<uint8_t *>(f->bytes), f->stride);
+        cv::warpAffine(frame(cv::Rect(x,y,w,h)), warped, cachedAffine(w,h,mw,mh,false), cv::Size(mw,mh), cv::INTER_LINEAR);
         normalize(warped, out); return 0;
     } catch (const std::exception &e) { return fail(e.what()); }
 }
@@ -320,22 +364,48 @@ int tt_prepare_tablenet_d2(const TTFrame *f, int tw, int th, double scale, doubl
 }
 int tt_decode_heatmap(const float *data, int w, int h, float threshold, int rx, int ry, int rw, int rh, TTDetection *out, int capacity) {
     try {
-        cv::Mat heat(h,w,CV_32F,const_cast<float *>(data)), mask, labels;
-        if (!cv::checkRange(heat)) return 0;
-        cv::compare(heat, threshold, mask, cv::CMP_GT);
+        int minX = w, maxX = -1, minY = h, maxY = -1;
+        for (int y = 0; y < h; ++y) {
+            const float *row = data + y * w;
+            for (int x = 0; x < w; ++x) {
+                const float v = row[x];
+                if (!std::isfinite(v)) return 0;
+                if (v > threshold) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+        if (maxX < minX) return 0;
+        const int bw = maxX - minX + 1, bh = maxY - minY + 1;
+        static thread_local cv::Mat mask, labels;
+        cv::Mat heat(h, w, CV_32F, const_cast<float *>(data));
+        cv::Mat sub = heat(cv::Rect(minX, minY, bw, bh));
+        cv::compare(sub, threshold, mask, cv::CMP_GT);
         int count = cv::connectedComponents(mask, labels, 8), n = 0;
         std::vector<double> weights(count), xs(count), ys(count);
-        for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
-            int l=labels.at<int>(y,x); if (!l) continue;
-            double v=heat.at<float>(y,x); weights[l]+=v; xs[l]+=x*v; ys[l]+=y*v;
+        for (int y = 0; y < bh; ++y) {
+            const int *lrow = labels.ptr<int>(y);
+            const float *hrow = sub.ptr<float>(y);
+            const int gy = minY + y;
+            for (int x = 0; x < bw; ++x) {
+                int l = lrow[x]; if (!l) continue;
+                double v = hrow[x];
+                weights[l] += v;
+                xs[l] += (minX + x) * v;
+                ys[l] += gy * v;
+            }
         }
-        cv::Mat inverse=affine(rw,rh,w,h,true);
-        for (int l=1;l<count;++l) {
-            if (weights[l]<=0) continue;
-            if (n>=capacity) return fail("heatmap component capacity exceeded");
-            double x=xs[l]/weights[l], y=ys[l]/weights[l];
-            out[n++]={inverse.at<double>(0,0)*x+inverse.at<double>(0,1)*y+inverse.at<double>(0,2)+rx,
-                      inverse.at<double>(1,0)*x+inverse.at<double>(1,1)*y+inverse.at<double>(1,2)+ry, weights[l]};
+        const cv::Mat &inverse = cachedAffine(rw, rh, w, h, true);
+        const double m00 = inverse.at<double>(0, 0), m01 = inverse.at<double>(0, 1), m02 = inverse.at<double>(0, 2);
+        const double m10 = inverse.at<double>(1, 0), m11 = inverse.at<double>(1, 1), m12 = inverse.at<double>(1, 2);
+        for (int l = 1; l < count; ++l) {
+            if (weights[l] <= 0) continue;
+            if (n >= capacity) return fail("heatmap component capacity exceeded");
+            double x = xs[l] / weights[l], y = ys[l] / weights[l];
+            out[n++] = {m00 * x + m01 * y + m02 + rx, m10 * x + m11 * y + m12 + ry, weights[l]};
         }
         return n;
     } catch (const std::exception &e) { return fail(e.what()); }

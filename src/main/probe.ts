@@ -131,24 +131,31 @@ export async function probeVideo(videoPath: string, signal?: AbortSignal, mode: 
     throw new Error('VIDEO_UNREADABLE');
   }
   let frameCount = optionalInteger(video.nb_frames);
-  if (frameCount === null && mode === 'complete') frameCount = await countFrames(components.ffprobe, videoPath, signal);
   const fieldRatesDiffer = nominalFps > 0 && Math.abs(nominalFps - averageFps) / averageFps > 0.001;
-  let packetDurationsDiffer = false;
-  try {
-    packetDurationsDiffer = await sampledVfr(components.ffprobe, videoPath, signal);
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    // The rate fields remain the conservative fallback when packet sampling is unavailable.
-  }
+  // Run frame counting (if absent), bounded VFR packet sampling (only when field rates agree),
+  // and bounded HDR frame side-data sampling concurrently instead of sequentially.
+  const [countedFrames, packetDurationsDiffer, sampled] = await Promise.all([
+    frameCount === null && mode === 'complete'
+      ? countFrames(components.ffprobe, videoPath, signal)
+      : Promise.resolve(frameCount),
+    fieldRatesDiffer
+      ? Promise.resolve(false)
+      : sampledVfr(components.ffprobe, videoPath, signal).catch((error) => {
+        if (signal?.aborted) throw error;
+        // The rate fields remain the conservative fallback when packet sampling is unavailable.
+        return false;
+      }),
+    // Static HDR10 and HDR10+ SEI can be present only on decoded frames, not the stream header.
+    // Match the native macOS probe's bounded sampling, including SDR-labelled HEVC/Dolby Vision.
+    runProcess(components.ffprobe, [
+      '-v', 'error', '-select_streams', 'v:0', '-read_intervals', hdrSampleIntervals(duration),
+      '-show_frames', '-show_entries', 'frame=best_effort_timestamp_time:frame_side_data', '-of', 'json', videoPath,
+    ], signal ? { timeoutMs: 60_000, signal } : { timeoutMs: 60_000 }),
+  ]);
+  frameCount = countedFrames;
   const rotation = video.side_data_list?.find((item) => Number.isFinite(item.rotation))?.rotation
     ?? (video.tags?.rotate ? Number(video.tags.rotate) : null);
   const displayDimensions = displayVideoDimensions(video.width, video.height, rotation);
-  // Static HDR10 and HDR10+ SEI can be present only on decoded frames, not the stream header.
-  // Match the native macOS probe's bounded sampling, including SDR-labelled HEVC/Dolby Vision.
-  const sampled = await runProcess(components.ffprobe, [
-    '-v', 'error', '-select_streams', 'v:0', '-read_intervals', hdrSampleIntervals(duration),
-    '-show_frames', '-show_entries', 'frame=best_effort_timestamp_time:frame_side_data', '-of', 'json', videoPath,
-  ], signal ? { timeoutMs: 60_000, signal } : { timeoutMs: 60_000 });
   const frames = parseJson<{ frames?: Array<{ side_data_list?: ProbeSideData[] }> }>(sampled.stdout).frames ?? [];
   const fidelity = probeMediaFidelity({ pixel_format: video.pix_fmt ?? null, color_transfer: video.color_transfer ?? null }, video.bits_per_raw_sample,
     [...video.side_data_list ?? [], ...frames.flatMap((frame) => frame.side_data_list ?? [])]);
