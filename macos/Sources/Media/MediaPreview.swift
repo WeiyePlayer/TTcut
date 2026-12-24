@@ -26,10 +26,11 @@ public enum MediaPreview {
       : "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,\(HDRToneMap.hable(hlg: HDRToneMap.isHLG(video))),zscale=t=bt709:m=bt709:r=tv,"
   }
   /// Caller-owned output, without a dependency on history or shared cache directories.
+  @discardableResult
   public static func render(
     video: VideoInfo, paths: RuntimePaths, destination: URL,
     progress: @escaping @Sendable (Double) -> Void = { _ in }
-  ) async throws {
+  ) async throws -> VideoInfo {
     let filter =
       toneFilter(video)
       + "scale=w=trunc(min(1920\\,iw*sar)/2)*2:h=trunc(ow/(iw*sar/ih)/2)*2:out_range=tv,setsar=1"
@@ -38,7 +39,7 @@ public enum MediaPreview {
       [
         "-v", "error", "-nostdin", "-y", "-i", video.path, "-map", "0:v:0", "-map", "0:a:0?", "-vf",
         filter, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p",
-        "-threads", "2", "-c:a", "aac", "-ac", "2", "-color_primaries", "bt709", "-color_trc",
+        "-c:a", "aac", "-ac", "2", "-color_primaries", "bt709", "-color_trc",
         "bt709", "-colorspace", "bt709", "-color_range", "tv", "-map_metadata", "-1", "-movflags",
         "+faststart",
         "-progress", "pipe:1", destination.path,
@@ -50,6 +51,7 @@ public enum MediaPreview {
       })
     let result = try await MediaProbe(paths: paths).inspect(destination)
     try validate(source: video, preview: result)
+    return result
   }
 
 }

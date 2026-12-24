@@ -7,7 +7,7 @@ measurement of physical height or a table/net-position rule.
 from __future__ import annotations
 
 import math
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from statistics import median
 from typing import Sequence
@@ -101,6 +101,8 @@ def source_time_hybrid_rallies(
     pauses = observed_pauses(clock_points, motion_config)
     valid = [source[frame] for frame in result.bounce_frames
              if not any(start <= source[frame].time < end for start, end in pauses)]
+    clock_times = [p.time for p in clock_points]
+    valid_times = [p.time for p in valid]
     rallies = []
     fragments = list(result.excluded_fragments)
     for rally in result.rallies:
@@ -117,12 +119,12 @@ def source_time_hybrid_rallies(
                         remaining.append((end, last))
             pieces = remaining
         for start, end in pieces:
-            segment = [p for p in clock_points if start <= p.time < end]
+            segment = clock_points[bisect_left(clock_times, start):bisect_left(clock_times, end)]
             support = [p for p in segment if p.visibility]
             if len(support) < 2:
                 continue
             first, last = support[0], support[-1]
-            count = sum(first.time <= p.time <= last.time for p in valid)
+            count = bisect_right(valid_times, last.time) - bisect_left(valid_times, first.time)
             was_split = start > rally.start_time + 1e-9 or end < rally.end_time - 1e-9
             if was_split and not _is_valid_split_fragment(
                 segment, support, clock_hz, calibration, motion_config, bounce_count=count,
@@ -194,8 +196,15 @@ def hybrid_provenance(*, vertical_exchange_enabled: bool = False, source_time: b
     }
 
 
-def _after(point: TrajectoryPoint, points: Sequence[TrajectoryPoint], fps: float) -> float:
-    index = bisect_right([p.time for p in points], point.time)
+def _after(
+    point: TrajectoryPoint,
+    points: Sequence[TrajectoryPoint],
+    fps: float,
+    *,
+    times: Sequence[float] | None = None,
+) -> float:
+    point_times = times if times is not None else [p.time for p in points]
+    index = bisect_right(point_times, point.time)
     return points[index].time if index < len(points) else point.time + 1 / fps
 
 
@@ -205,12 +214,17 @@ def _supported(points: Sequence[TrajectoryPoint]) -> bool:
     )
 
 
-def _flight_metrics(events: Sequence[_BounceCandidate], points: Sequence[TrajectoryPoint]):
-    times = [p.time for p in points]
+def _flight_metrics(
+    events: Sequence[_BounceCandidate],
+    points: Sequence[TrajectoryPoint],
+    *,
+    times: Sequence[float] | None = None,
+):
+    point_times = times if times is not None else [p.time for p in points]
     heights: list[float | None] = []
     speeds: list[float | None] = []
     for a, b in zip(events, events[1:]):
-        flight = points[bisect_right(times, a.point.time) - 1:bisect_right(times, b.point.time)]
+        flight = points[bisect_right(point_times, a.point.time) - 1:bisect_right(point_times, b.point.time)]
         # Do not infer a rebound apex across missing detections.
         height = None
         if _supported(flight) and len(flight) >= 3:
@@ -272,8 +286,10 @@ def dead_bounce_fragments(
     events: Sequence[_BounceCandidate], points: Sequence[TrajectoryPoint], fps: float,
     *, motion_config: VisibilityMotionConfig | None = None,
     strike_times: Sequence[float] | None = None,
+    point_times: Sequence[float] | None = None,
 ) -> list[dict]:
-    heights, speeds = _flight_metrics(events, points)
+    times = point_times if point_times is not None else [p.time for p in points]
+    heights, speeds = _flight_metrics(events, points, times=times)
     gaps = [b.point.time - a.point.time for a, b in zip(events, events[1:])]
     strikes = strike_times if strike_times is not None else (
         observed_strike_times(points, motion_config) if motion_config is not None else ()
@@ -295,7 +311,7 @@ def dead_bounce_fragments(
                 and a.after_velocity[0] * b.before_velocity[0] < 0
                 and min(abs(a.after_velocity[0]), abs(b.before_velocity[0])) * fps
                 / motion_config.analysis_width_pixels >= STRIKE_LANDING_MINIMUM_SPEED_RATIO
-                and any(a.point.time <= time < b.point.time for time in strikes)
+                and bisect_left(strikes, a.point.time) < bisect_left(strikes, b.point.time)
                 for a, b in zip(events[start:end], events[start + 1:end + 1])
             )
             if exchange_flight:
@@ -308,7 +324,7 @@ def dead_bounce_fragments(
                 break
             longest = {
                 "start_time_seconds": events[start].point.time,
-                "end_time_seconds": _after(events[end].point, points, fps),
+                "end_time_seconds": _after(events[end].point, points, fps, times=times),
                 "evidence": [{"reason": "dead_bounce_cluster", "bounce_times_seconds": [e.point.time for e in events[start:end + 1]],
                               **values, "matched_metrics": matched}],
             }
@@ -414,40 +430,47 @@ def hybrid_motion_rallies(
     events: Sequence[_BounceCandidate] | None = None,
 ) -> HybridResult:
     ordered = sorted(points, key=lambda p: p.frame)
+    ordered_times = [p.time for p in ordered]
+    ordered_frames = [p.frame for p in ordered]
     candidates = blurball_visibility_rallies(
         ordered, fps, calibration, motion_config=motion_config, preserve_partial_exchanges=True,
     )
     events = sorted(detect_blurball_bounce_events(ordered, calibration) if events is None else events, key=lambda e: e.point.time)
+    event_times = [e.point.time for e in events]
     strikes = observed_strike_times(ordered, motion_config)
     fragments = []
     # Restrict clusters to individual motion candidates: no chain across an
     # already established rally boundary, regardless of distance between them.
     for candidate in candidates:
-        selected = [e for e in events if candidate.start_time <= e.point.time <= candidate.end_time]
+        selected = events[bisect_left(event_times, candidate.start_time):bisect_right(event_times, candidate.end_time)]
         fragments.extend(dead_bounce_fragments(
-            selected, ordered, fps, motion_config=motion_config, strike_times=strikes,
+            selected, ordered, fps, motion_config=motion_config, strike_times=strikes, point_times=ordered_times,
         ))
     if not motion_config.vertical_exchange_enabled:
         # Match the existing side-view transfer filter and its serve protections.
         for candidate in continuous_visibility_rallies(ordered, fps):
-            observed = [p for p in ordered if candidate.start_time - 0.2 <= p.time <= candidate.end_time]
+            observed = ordered[bisect_left(ordered_times, candidate.start_time - 0.2):bisect_right(ordered_times, candidate.end_time)]
             for run in slow_transfer_runs(observed, calibration, motion_config):
                 duration = run[-1].time - run[0].time
                 span = (max(p.x for p in run) - min(p.x for p in run)) / motion_config.analysis_width_pixels
+                lo = bisect_left(event_times, run[0].time)
+                hi = bisect_right(event_times, run[-1].time)
                 fragments.append({
-                    "start_time_seconds": run[0].time, "end_time_seconds": _after(run[-1], ordered, fps),
+                    "start_time_seconds": run[0].time, "end_time_seconds": _after(run[-1], ordered, fps, times=ordered_times),
                     "evidence": [{"reason": "slow_transfer", "duration_seconds": duration,
                                   "span_ratio": span, "speed_ratio_per_second": span / duration,
-                                  "bounce_times_seconds": [e.point.time for e in events if run[0].time <= e.point.time <= run[-1].time]}],
+                                  "bounce_times_seconds": [e.point.time for e in events[lo:hi]]}],
                 })
     fragments = normalize_fragments(fragments)
     def excluded(time: float) -> bool:
         return any(f["start_time_seconds"] <= time < f["end_time_seconds"] for f in fragments)
     valid = [e for e in events if not excluded(e.point.time)]
+    valid_times = [e.point.time for e in valid]
     rallies = []
     zero_fragments = []
     for candidate in candidates:
-        end = _after(next(p for p in ordered if p.frame == candidate.end_frame), ordered, fps)
+        end_idx = bisect_left(ordered_frames, candidate.end_frame)
+        end = _after(ordered[end_idx], ordered, fps, times=ordered_times)
         pieces = [(candidate.start_time, end, False)]
         for fragment in fragments:
             updated = []
@@ -462,14 +485,14 @@ def hybrid_motion_rallies(
                         updated.append((b, stop, True))
             pieces = updated
         for start, stop, restart in pieces:
-            segment = [p for p in ordered if start <= p.time < stop]
+            segment = ordered[bisect_left(ordered_times, start):bisect_left(ordered_times, stop)]
             visible = [p for p in segment if p.visibility]
             if len(visible) < 2:
                 continue
             was_split = start > candidate.start_time + 1e-9 or stop < end - 1e-9
             if not restart and was_split and not _is_valid_split_fragment(
                 segment, visible, fps, calibration, motion_config,
-                bounce_count=sum(visible[0].time <= e.point.time <= visible[-1].time for e in valid),
+                bounce_count=bisect_right(valid_times, visible[-1].time) - bisect_left(valid_times, visible[0].time),
             ):
                 continue
             ranges = blurball_visibility_rallies(
@@ -480,9 +503,9 @@ def hybrid_motion_rallies(
             bounds = [(r.start_time, r.end_time) for r in ranges] if restart else [(visible[0].time, visible[-1].time)]
             for first, last in bounds:
                 support = [p for p in visible if first <= p.time <= last]
-                count = sum(first <= e.point.time <= last for e in valid)
+                count = bisect_right(valid_times, last) - bisect_left(valid_times, first)
                 if count == 0:
-                    zero_fragments.append({"start_time_seconds": first, "end_time_seconds": _after(support[-1], ordered, fps),
+                    zero_fragments.append({"start_time_seconds": first, "end_time_seconds": _after(support[-1], ordered, fps, times=ordered_times),
                                            "evidence": [{"reason": "zero_bounce_rally", "bounce_count": 0}]})
                 elif last > first:
                     rallies.append(RallySummary(support[0].frame, support[-1].frame, first, last, count))

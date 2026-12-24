@@ -215,4 +215,35 @@ describe('export timestamp validation', () => {
       source,
     )).rejects.toThrow('EXPORT_CODEC_UNSUPPORTED');
   });
+
+  it('validates extra timing expectations in a single probe pass', async () => {
+    state.probeVideo.mockResolvedValue({
+      ...source,
+      path: output,
+      duration_seconds: 2,
+      video_duration_seconds: 2,
+      audio_duration_seconds: 2,
+    });
+
+    await expect(validateExportOutput(
+      output,
+      { targetSeconds: 2, segmentCount: 1 },
+      source,
+      'preserved',
+      undefined,
+      [{ targetSeconds: 2.05, segmentCount: 1 }],
+    )).resolves.toBeDefined();
+    expect(state.probeVideo).toHaveBeenCalledTimes(1);
+
+    state.probeVideo.mockClear();
+    await expect(validateExportOutput(
+      output,
+      { targetSeconds: 2, segmentCount: 1 },
+      source,
+      'preserved',
+      undefined,
+      [{ targetSeconds: 5, segmentCount: 1 }],
+    )).rejects.toThrow('EXPORT_DURATION_MISMATCH');
+    expect(state.probeVideo).toHaveBeenCalledTimes(1);
+  });
 });

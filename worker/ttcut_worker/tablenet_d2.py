@@ -15,6 +15,7 @@ same constants and rules; both read the replay fixtures under
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import math
 import os
 import re
@@ -45,6 +46,15 @@ CACHE_MAX_SIDE = 768
 PAD_VALUE = 114
 IMAGENET_MEAN = np.array((0.485, 0.456, 0.406), dtype=np.float32)
 IMAGENET_STD = np.array((0.229, 0.224, 0.225), dtype=np.float32)
+_IMAGENET_LUT = np.ascontiguousarray(
+    (np.arange(256, dtype=np.float32)[None, :] / np.float32(255.0) - IMAGENET_MEAN.reshape(3, 1))
+    / IMAGENET_STD.reshape(3, 1)
+)
+_IMAGENET_LUT_0, _IMAGENET_LUT_1, _IMAGENET_LUT_2 = (
+    _IMAGENET_LUT[0],
+    _IMAGENET_LUT[1],
+    _IMAGENET_LUT[2],
+)
 
 HEATMAP_SCORE_THRESHOLD = 0.15
 MIN_FIT_POINTS = 5
@@ -276,8 +286,12 @@ def preprocess(frame_rgb: np.ndarray) -> tuple[np.ndarray, Letterbox]:
         thumb, matrix, (INPUT_WIDTH, INPUT_HEIGHT), flags=cv2.INTER_LINEAR,
         borderMode=cv2.BORDER_CONSTANT, borderValue=(PAD_VALUE, PAD_VALUE, PAD_VALUE),
     )
-    normalized = (letterboxed.astype(np.float32) / np.float32(255.0) - IMAGENET_MEAN) / IMAGENET_STD
-    return np.ascontiguousarray(normalized.transpose(2, 0, 1)), box
+    out = np.empty((3, INPUT_HEIGHT, INPUT_WIDTH), dtype=np.float32)
+    ch0, ch1, ch2 = cv2.split(letterboxed)
+    cv2.LUT(ch0, _IMAGENET_LUT_0, dst=out[0])
+    cv2.LUT(ch1, _IMAGENET_LUT_1, dst=out[1])
+    cv2.LUT(ch2, _IMAGENET_LUT_2, dst=out[2])
+    return out, box
 
 
 # ---------------------------------------------------------------- decoding
@@ -651,6 +665,9 @@ def _ffmpeg_frame(ffmpeg: str, video: Path, seconds: float, hdr: bool) -> tuple[
     return _read_ppm(completed.stdout), max(0.0, actual)
 
 
+_DEFAULT_FFMPEG_FRAME = _ffmpeg_frame
+
+
 def _opencv_frames(video: Path, times: list[float]) -> list[tuple[np.ndarray, float] | None]:
     """Development fallback without a bundled FFmpeg: SDR only, reuses the bounded seek loop."""
     import cv2
@@ -686,10 +703,29 @@ def decode_samples(video: Path, duration: float, hdr: bool, progress: Progress) 
     ffmpeg = os.environ.get("TTCUT_FFMPEG", "").strip()
     progress("table_sampling", 0, SAMPLE_COUNT)
     if ffmpeg and Path(ffmpeg).is_file():
-        decoded = []
-        for index, seconds in enumerate(times, start=1):
-            decoded.append(_ffmpeg_frame(ffmpeg, video, seconds, hdr))
-            progress("table_sampling", index, SAMPLE_COUNT)
+        if _ffmpeg_frame is _DEFAULT_FFMPEG_FRAME and len(times) > 1:
+            workers = min(4, os.cpu_count() or 1, len(times))
+            decoded: list[tuple[np.ndarray, float] | None] = [None] * len(times)
+            completed = 0
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = {
+                    pool.submit(_ffmpeg_frame, ffmpeg, video, seconds, hdr): index
+                    for index, seconds in enumerate(times)
+                }
+                try:
+                    for future in as_completed(futures):
+                        decoded[futures[future]] = future.result()
+                        completed += 1
+                        progress("table_sampling", completed, SAMPLE_COUNT)
+                except Exception:
+                    for future in futures:
+                        future.cancel()
+                    raise
+        else:
+            decoded = []
+            for index, seconds in enumerate(times, start=1):
+                decoded.append(_ffmpeg_frame(ffmpeg, video, seconds, hdr))
+                progress("table_sampling", index, SAMPLE_COUNT)
     else:
         decoded = _opencv_frames(video, times)
         progress("table_sampling", SAMPLE_COUNT, SAMPLE_COUNT)

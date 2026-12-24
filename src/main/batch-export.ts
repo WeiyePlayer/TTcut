@@ -95,8 +95,14 @@ export async function renderMergedVideo(
       const partial = path.join(directory, 'combined.mp4');
       await runFfmpeg(window, taskId, ffmpeg, buildConcatArgs(manifest, partial, profile), duration,
         'concatenating', undefined, { startPercent: 85, endPercent: 95 });
-      const validation = await validateExportOutput(partial, { targetSeconds: duration, segmentCount: 1 }, profile, 'normalized', signal);
-      await validateExportOutput(partial, { targetSeconds: requestedDuration, segmentCount: segments.length }, profile, 'normalized', signal);
+      const validation = await validateExportOutput(
+        partial,
+        { targetSeconds: duration, segmentCount: 1 },
+        profile,
+        'normalized',
+        signal,
+        [{ targetSeconds: requestedDuration, segmentCount: segments.length }],
+      );
       if (Math.abs(validation.metadata.fps - profile.fps) > profile.fps * 0.001) throw new Error('EXPORT_FRAME_RATE_MISMATCH');
       // Decode the entire output, not just its header or first frame, before publishing success.
       await runFfmpeg(window, taskId, ffmpeg,

@@ -276,4 +276,19 @@ describe('analysis history', () => {
       Object.defineProperty(process, 'platform', { value: actualPlatform });
     }
   });
+
+  it('isolates cached record mutations and invalidates cache on update', async () => {
+    const { store, source } = await storeFixture();
+    const record = await store.upsert(analysis(source), calibration);
+    const first = await store.open(record!.id);
+    const originalStart = first.analysis.rallies[0]!.start_time_seconds;
+    first.analysis.rallies[0]!.start_time_seconds = 999;
+
+    const second = await store.open(record!.id);
+    expect(second.analysis.rallies[0]!.start_time_seconds).toBe(originalStart);
+
+    await store.markVisible(record!.id, 'export', '/tmp/updated.mp4');
+    const afterUpdate = await store.open(record!.id);
+    expect(afterUpdate.output_path).toBe('/tmp/updated.mp4');
+  });
 });

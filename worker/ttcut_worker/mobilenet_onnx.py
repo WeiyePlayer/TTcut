@@ -67,12 +67,16 @@ class LoadedMobileNetV4:
     def probabilities(self, frames: list[np.ndarray]) -> np.ndarray:
         """Score a batch; a short DirectML tail is zero-padded to the fixed batch."""
         count = len(frames)
-        batch = np.stack(frames).astype(np.float32, copy=False)
-        if batch.shape != (count, 3, self.input_height, self.input_width):
-            raise InferenceError(f"Unexpected MobileNetV4 input batch shape: {batch.shape}")
-        if self.provider == "directml" and count < self.batch_size:
-            padding = np.zeros((self.batch_size - count, *batch.shape[1:]), dtype=np.float32)
-            batch = np.concatenate([batch, padding])
+        if not count:
+            return np.empty((0, 3), dtype=np.float32)
+        expected = (3, self.input_height, self.input_width)
+        target = self.batch_size if self.provider == "directml" and count < self.batch_size else count
+        batch = np.zeros((target, 3, self.input_height, self.input_width), dtype=np.float32)
+        for index, frame in enumerate(frames):
+            arr = np.asarray(frame, dtype=np.float32)
+            if arr.shape != expected:
+                raise InferenceError(f"Unexpected MobileNetV4 input batch shape: {(count, *arr.shape)}")
+            batch[index] = arr
         return softmax(self.run(batch)[:count])
 
 

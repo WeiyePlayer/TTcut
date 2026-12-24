@@ -15,6 +15,9 @@ TTReader *tt_reader_open(const char *path, int rotation, int hdr, double fps, in
    448x252 + centred black padding; rgb24). */
 TTReader *tt_reader_open_sampled(const char *path, int rotation, int hdr, double fps, int sampleFps, int fullFrame);
 int tt_reader_next(TTReader *, TTFrame *);
+/* Decode forward up to maxFrames without filtering frames whose timestamp < minTimestamp.
+   Returns 1 on a matching frame, 0 on EOF, -2 if maxFrames was reached, -1 on error. */
+int tt_reader_next_at(TTReader *, double minTimestamp, int maxFrames, TTFrame *);
 int tt_reader_seek(TTReader *, double seconds);
 void tt_reader_close(TTReader *);
 int tt_prepare_blurball(const TTFrame *, int x, int y, int width, int height, int modelWidth, int modelHeight, float *output);

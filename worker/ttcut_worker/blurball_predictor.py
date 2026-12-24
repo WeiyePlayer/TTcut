@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import math
 import gc
+import queue
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +31,15 @@ BLURBALL_CPU_BATCH_SIZE = 4
 BLURBALL_DIRECTML_BATCH_SIZES = DIRECTML_BATCH_SIZES
 _MEAN = np.asarray([0.485, 0.456, 0.406], dtype=np.float32)[:, None, None]
 _STD = np.asarray([0.229, 0.224, 0.225], dtype=np.float32)[:, None, None]
+_NORMALIZE_LUT = np.ascontiguousarray(
+    (np.arange(256, dtype=np.float32)[None, :] / np.float32(255.0) - _MEAN.reshape(3, 1))
+    / _STD.reshape(3, 1)
+)
+_NORMALIZE_LUT_0, _NORMALIZE_LUT_1, _NORMALIZE_LUT_2 = (
+    _NORMALIZE_LUT[0],
+    _NORMALIZE_LUT[1],
+    _NORMALIZE_LUT[2],
+)
 
 
 def blurball_model_dimensions(roi: AnalysisRoi | None, width: int, height: int) -> tuple[int, int]:
@@ -118,22 +129,47 @@ def _affine_transforms(
     )
 
 
+def _prepare_frame_into(
+    frame: np.ndarray,
+    transform: np.ndarray,
+    input_width: int,
+    input_height: int,
+    out: np.ndarray,
+    warp_buffer: np.ndarray | None = None,
+) -> None:
+    import cv2
+
+    if warp_buffer is not None:
+        cv2.warpAffine(
+            frame,
+            transform,
+            (input_width, input_height),
+            dst=warp_buffer,
+            flags=cv2.INTER_LINEAR,
+        )
+        warped = warp_buffer
+    else:
+        warped = cv2.warpAffine(
+            frame,
+            transform,
+            (input_width, input_height),
+            flags=cv2.INTER_LINEAR,
+        )
+    ch0, ch1, ch2 = cv2.split(warped)
+    cv2.LUT(ch0, _NORMALIZE_LUT_0, dst=out[0])
+    cv2.LUT(ch1, _NORMALIZE_LUT_1, dst=out[1])
+    cv2.LUT(ch2, _NORMALIZE_LUT_2, dst=out[2])
+
+
 def _prepare_frame(
     frame: np.ndarray,
     transform: np.ndarray,
     input_width: int,
     input_height: int,
 ) -> np.ndarray:
-    import cv2
-
-    warped = cv2.warpAffine(
-        frame,
-        transform,
-        (input_width, input_height),
-        flags=cv2.INTER_LINEAR,
-    )
-    channels = np.ascontiguousarray(warped.transpose(2, 0, 1), dtype=np.float32) / 255.0
-    return (channels - _MEAN) / _STD
+    out = np.empty((3, input_height, input_width), dtype=np.float32)
+    _prepare_frame_into(frame, transform, input_width, input_height, out)
+    return out
 
 
 def _decode_heatmap(
@@ -149,26 +185,29 @@ def _decode_heatmap(
         raise InferenceError("BlurBall produced an invalid detection heatmap.")
     if float(np.max(heatmap)) <= confidence_threshold:
         return ()
-    _, thresholded = cv2.threshold(
-        heatmap,
-        confidence_threshold,
-        1,
-        cv2.THRESH_BINARY,
-    )
-    label_count, labels = cv2.connectedComponents(thresholded.astype(np.uint8))
+    mask = np.greater(heatmap, confidence_threshold).astype(np.uint8)
+    label_count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
     detections: list[tuple[float, float, float]] = []
+    m00, m01, m02 = float(model_to_roi[0, 0]), float(model_to_roi[0, 1]), float(model_to_roi[0, 2])
+    m10, m11, m12 = float(model_to_roi[1, 0]), float(model_to_roi[1, 1]), float(model_to_roi[1, 2])
     for label in range(1, label_count):
-        ys, xs = np.where(labels == label)
+        left = int(stats[label, cv2.CC_STAT_LEFT])
+        top = int(stats[label, cv2.CC_STAT_TOP])
+        width = int(stats[label, cv2.CC_STAT_WIDTH])
+        height = int(stats[label, cv2.CC_STAT_HEIGHT])
+        sub_labels = labels[top:top + height, left:left + width]
+        ys, xs = np.where(sub_labels == label)
         if not len(xs):
             continue
-        weights = heatmap[ys, xs]
+        weights = heatmap[top:top + height, left:left + width][ys, xs]
         weight_sum = float(np.sum(weights))
         if not math.isfinite(weight_sum) or weight_sum <= 0:
             continue
-        model_x = float(np.sum(xs * weights) / weight_sum)
-        model_y = float(np.sum(ys * weights) / weight_sum)
-        local_x, local_y = model_to_roi @ np.asarray([model_x, model_y, 1.0], dtype=np.float64)
-        if all(math.isfinite(value) for value in (local_x, local_y)):
+        model_x = float(np.sum((xs + left) * weights) / weight_sum)
+        model_y = float(np.sum((ys + top) * weights) / weight_sum)
+        local_x = m00 * model_x + m01 * model_y + m02
+        local_y = m10 * model_x + m11 * model_y + m12
+        if math.isfinite(local_x) and math.isfinite(local_y):
             detections.append((float(local_x + origin_x), float(local_y + origin_y), weight_sum))
     return tuple(detections)
 
@@ -244,6 +283,35 @@ class BlurBallPredictor:
         return 1.0 / (1.0 + np.exp(-logits))
 
     @staticmethod
+    def _fill_window(
+        packets: list[FramePacket],
+        transform: np.ndarray,
+        roi: AnalysisRoi | None,
+        input_width: int,
+        input_height: int,
+        out: np.ndarray,
+        warp_buffer: np.ndarray | None = None,
+    ) -> tuple[FramePacket, ...]:
+        if not packets or len(packets) > BLURBALL_STEP:
+            raise ValueError("BlurBall windows contain one to three frames.")
+        for slot, packet in enumerate(packets):
+            frame = packet.frame_bgr
+            if roi is not None:
+                frame = frame[roi.y0:roi.y1, roi.x0:roi.x1]
+            _prepare_frame_into(
+                frame,
+                transform,
+                input_width,
+                input_height,
+                out[slot * 3:(slot + 1) * 3],
+                warp_buffer=warp_buffer,
+            )
+        last_slot = len(packets) - 1
+        for slot in range(len(packets), BLURBALL_STEP):
+            out[slot * 3:(slot + 1) * 3] = out[last_slot * 3:(last_slot + 1) * 3]
+        return tuple(packets)
+
+    @staticmethod
     def _window(
         packets: list[FramePacket],
         transform: np.ndarray,
@@ -251,17 +319,9 @@ class BlurBallPredictor:
         input_width: int,
         input_height: int,
     ) -> _PreparedWindow:
-        if not packets or len(packets) > BLURBALL_STEP:
-            raise ValueError("BlurBall windows contain one to three frames.")
-        frames = []
-        for packet in packets:
-            frame = packet.frame_bgr
-            if roi is not None:
-                frame = frame[roi.y0:roi.y1, roi.x0:roi.x1]
-            frames.append(_prepare_frame(frame, transform, input_width, input_height))
-        while len(frames) < BLURBALL_STEP:
-            frames.append(frames[-1])
-        return _PreparedWindow(np.concatenate(frames, axis=0), tuple(packets))
+        buf = np.empty((BLURBALL_STEP * 3, input_height, input_width), dtype=np.float32)
+        filled = BlurBallPredictor._fill_window(packets, transform, roi, input_width, input_height, buf)
+        return _PreparedWindow(buf, filled)
 
     def predict(
         self,
@@ -298,65 +358,113 @@ class BlurBallPredictor:
             progress_callback(0, total)
         tracker = _OnlineTracker(BLURBALL_MAX_DISPLACEMENT_PIXELS)
         points: list[TrajectoryPoint] = []
-        windows: list[_PreparedWindow] = []
-        packets: list[FramePacket] = []
         inference_seconds = 0.0
+        batch_queue: queue.Queue[tuple[str, object]] = queue.Queue(maxsize=2)
+        stop_event = threading.Event()
 
-        def run_batch() -> None:
-            nonlocal inference_seconds
-            if not windows:
-                return
-            inputs = np.stack([window.input for window in windows])
-            inference_started = time.perf_counter()
-            heatmaps = self._infer_heatmaps(inputs)
-            inference_seconds += time.perf_counter() - inference_started
-            for window_index, window in enumerate(windows):
-                for output_index, packet in enumerate(window.packets):
-                    detections = _decode_heatmap(
-                        heatmaps[window_index, output_index],
-                        model_to_roi,
-                        origin_x,
-                        origin_y,
-                        self.confidence_threshold,
-                    )
-                    selected = tracker.update(detections)
-                    if selected is None:
-                        points.append(TrajectoryPoint(
-                            packet.index, packet.time, 0, 0, 0, "missing", 0.0, packet.time_source,
+        def _put(item: tuple[str, object]) -> bool:
+            while not stop_event.is_set():
+                try:
+                    batch_queue.put(item, timeout=0.05)
+                    return True
+                except queue.Full:
+                    continue
+            return False
+
+        def _produce() -> None:
+            try:
+                target_batch = self.batch_size
+                warp_buffer = np.empty((input_height, input_width, 3), dtype=np.uint8)
+                batch_inputs = np.empty((target_batch, BLURBALL_STEP * 3, input_height, input_width), dtype=np.float32)
+                batch_packets: list[tuple[FramePacket, ...]] = []
+                packets: list[FramePacket] = []
+                for packet in reader:
+                    if stop_event.is_set():
+                        return
+                    packets.append(packet)
+                    if len(packets) == BLURBALL_STEP:
+                        batch_packets.append(self._fill_window(
+                            packets,
+                            source_to_model,
+                            analysis_roi,
+                            input_width,
+                            input_height,
+                            batch_inputs[len(batch_packets)],
+                            warp_buffer=warp_buffer,
                         ))
-                    else:
-                        x, y, score = selected
-                        points.append(TrajectoryPoint(
-                            packet.index, packet.time, 1, int(round(x)), int(round(y)),
-                            "blurball", float(score), packet.time_source,
-                        ).normalized(reader.info.width, reader.info.height))
-            windows.clear()
-            if progress_callback:
-                progress_callback(len(points), total)
+                        packets = []
+                        if len(batch_packets) == target_batch:
+                            if not _put(("batch", (batch_inputs, batch_packets))):
+                                return
+                            target_batch = self.batch_size
+                            batch_inputs = np.empty(
+                                (target_batch, BLURBALL_STEP * 3, input_height, input_width), dtype=np.float32,
+                            )
+                            batch_packets = []
+                if packets and not stop_event.is_set():
+                    batch_packets.append(self._fill_window(
+                        packets,
+                        source_to_model,
+                        analysis_roi,
+                        input_width,
+                        input_height,
+                        batch_inputs[len(batch_packets)],
+                        warp_buffer=warp_buffer,
+                    ))
+                if batch_packets and not stop_event.is_set():
+                    if not _put(("batch", (batch_inputs[:len(batch_packets)], batch_packets))):
+                        return
+                _put(("done", reader.final_info()))
+            except BaseException as exc:
+                _put(("error", exc))
 
-        for packet in reader:
-            packets.append(packet)
-            if len(packets) == BLURBALL_STEP:
-                windows.append(self._window(
-                    packets,
-                    source_to_model,
-                    analysis_roi,
-                    input_width,
-                    input_height,
-                ))
-                packets = []
-                if len(windows) == self.batch_size:
-                    run_batch()
-        if packets:
-            windows.append(self._window(
-                packets,
-                source_to_model,
-                analysis_roi,
-                input_width,
-                input_height,
-            ))
-        run_batch()
-        info = reader.final_info()
+        producer = threading.Thread(target=_produce, name="ttcut-blurball-reader", daemon=True)
+        producer.start()
+        info: VideoInfo | None = None
+        try:
+            while True:
+                kind, payload = batch_queue.get()
+                if kind == "done":
+                    info = payload  # type: ignore[assignment]
+                    break
+                if kind == "error":
+                    raise payload  # type: ignore[misc]
+                inputs, batch_packets = payload  # type: ignore[misc]
+                inference_started = time.perf_counter()
+                heatmaps = self._infer_heatmaps(inputs)
+                inference_seconds += time.perf_counter() - inference_started
+                for window_index, window_packets in enumerate(batch_packets):
+                    for output_index, packet in enumerate(window_packets):
+                        detections = _decode_heatmap(
+                            heatmaps[window_index, output_index],
+                            model_to_roi,
+                            origin_x,
+                            origin_y,
+                            self.confidence_threshold,
+                        )
+                        selected = tracker.update(detections)
+                        if selected is None:
+                            points.append(TrajectoryPoint(
+                                packet.index, packet.time, 0, 0, 0, "missing", 0.0, packet.time_source,
+                            ))
+                        else:
+                            x, y, score = selected
+                            points.append(TrajectoryPoint(
+                                packet.index, packet.time, 1, int(round(x)), int(round(y)),
+                                "blurball", float(score), packet.time_source,
+                            ).normalized(reader.info.width, reader.info.height))
+                if progress_callback:
+                    progress_callback(len(points), total)
+        finally:
+            stop_event.set()
+            while True:
+                try:
+                    batch_queue.get_nowait()
+                except queue.Empty:
+                    break
+            producer.join()
+        if info is None:
+            info = reader.final_info()
         if len(points) != info.decoded_frame_count:
             raise VideoError("BlurBall result count does not match decoded frame count.")
         if progress_callback:

@@ -86,6 +86,21 @@ async function defaultCreateCover(sourcePath: string, destination: string): Prom
 export class HistoryStore {
   private pendingMutation: Promise<void> = Promise.resolve();
   private pendingMutationCount = 0;
+  private readonly recordCache = new Map<string, { size: number; mtimeMs: number; record: HistoryRecordV1 }>();
+
+  private async mapConcurrent<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+    if (!items.length) return [];
+    const results = new Array<R>(items.length);
+    let cursor = 0;
+    const workers = Math.min(limit, items.length);
+    await Promise.all(Array.from({ length: workers }, async () => {
+      while (cursor < items.length) {
+        const index = cursor++;
+        results[index] = await fn(items[index]!);
+      }
+    }));
+    return results;
+  }
 
   private mutate<T>(operation: () => Promise<T>): Promise<T> {
     this.pendingMutationCount += 1;
@@ -116,28 +131,46 @@ export class HistoryStore {
     const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
     await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
     await rename(temporary, target);
+    if (path.dirname(target) === this.recordsRoot() && target.endsWith('.json')) {
+      this.recordCache.delete(path.basename(target, '.json'));
+    }
   }
 
   private async loadRecord(id: string): Promise<HistoryRecordV1 | null> {
+    const filePath = this.recordPath(id);
     try {
-      const migration = removeLegacyTableDetection(JSON.parse(await readFile(this.recordPath(id), 'utf8')));
+      const info = await stat(filePath);
+      const cached = this.recordCache.get(id);
+      if (cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) {
+        return structuredClone(cached.record);
+      }
+      const migration = removeLegacyTableDetection(JSON.parse(await readFile(filePath, 'utf8')));
       const record = historyRecordSchema.parse(migration.value);
-      if (migration.changed) await this.writeJsonAtomic(this.recordPath(id), record);
+      if (migration.changed) {
+        await this.writeJsonAtomic(filePath, record);
+        const updated = await stat(filePath).catch(() => null);
+        if (updated) this.recordCache.set(id, { size: updated.size, mtimeMs: updated.mtimeMs, record: structuredClone(record) });
+        else this.recordCache.delete(id);
+      } else {
+        this.recordCache.set(id, { size: info.size, mtimeMs: info.mtimeMs, record: structuredClone(record) });
+      }
       return record;
     } catch (error) {
+      this.recordCache.delete(id);
       await logLine('history', 'WARN', `Ignoring invalid history record ${id}: ${String(error)}`).catch(() => undefined);
       return null;
     }
   }
 
   private async rebuildIndex(): Promise<HistoryIndex> {
-    const entries: HistoryIndex['entries'] = [];
     const files = await readdir(this.recordsRoot(), { withFileTypes: true }).catch(() => []);
-    for (const file of files) {
-      if (!file.isFile() || !file.name.endsWith('.json')) continue;
-      const id = file.name.slice(0, -5);
-      if (!z.string().uuid().safeParse(id).success) continue;
-      const record = await this.loadRecord(id);
+    const ids = files
+      .filter((file) => file.isFile() && file.name.endsWith('.json'))
+      .map((file) => file.name.slice(0, -5))
+      .filter((id) => z.string().uuid().safeParse(id).success);
+    const loaded = await this.mapConcurrent(ids, 16, (id) => this.loadRecord(id));
+    const entries: HistoryIndex['entries'] = [];
+    for (const record of loaded) {
       if (record?.visible_in_history) entries.push({ id: record.id, analyzed_at: record.analyzed_at });
     }
     entries.sort((a, b) => b.analyzed_at.localeCompare(a.analyzed_at));
@@ -205,10 +238,12 @@ export class HistoryStore {
 
   private async findMatchingRecord(source: HistorySource, visibleOnly = false): Promise<HistoryRecordV1 | null> {
     const files = await readdir(this.recordsRoot(), { withFileTypes: true }).catch(() => []);
+    const ids = files
+      .filter((file) => file.isFile() && file.name.endsWith('.json'))
+      .map((file) => file.name.slice(0, -5));
+    const loaded = await this.mapConcurrent(ids, 16, (id) => this.loadRecord(id));
     let pending: HistoryRecordV1 | null = null;
-    for (const file of files) {
-      if (!file.isFile() || !file.name.endsWith('.json')) continue;
-      const candidate = await this.loadRecord(file.name.slice(0, -5));
+    for (const candidate of loaded) {
       if (candidate && sameSource(candidate.source, source)) {
         if (candidate.visible_in_history) return candidate;
         pending ??= candidate;
@@ -272,11 +307,14 @@ export class HistoryStore {
    * newest non-empty one when the committed result has no rallies.
    */
   private async supersededVersions(committed: HistoryRecordV1, index: HistoryIndex): Promise<HistoryRecordV1[]> {
+    const candidates = await this.mapConcurrent(
+      index.entries.filter((entry) => entry.id !== committed.id),
+      16,
+      (entry) => this.loadRecord(entry.id),
+    );
     const versions: HistoryRecordV1[] = [];
     // Index order is newest first, so the first non-empty version is the newest.
-    for (const entry of index.entries) {
-      if (entry.id === committed.id) continue;
-      const candidate = await this.loadRecord(entry.id);
+    for (const candidate of candidates) {
       if (candidate?.visible_in_history && sameSource(candidate.source, committed.source)) versions.push(candidate);
     }
     const newestNonEmpty = committed.analysis.rallies.length === 0
@@ -296,6 +334,7 @@ export class HistoryStore {
   /** Runs only after the committing index write succeeded; failures leave orphans, never lost versions. */
   private async removeSupersededVersions(superseded: HistoryRecordV1[]): Promise<void> {
     if (!superseded.length) return;
+    for (const record of superseded) this.recordCache.delete(record.id);
     try {
       await Promise.all(superseded.flatMap((record) => [
         rm(this.recordPath(record.id), { force: true }),
@@ -414,14 +453,21 @@ export class HistoryStore {
 
   async list(retryMissingCovers = false): Promise<StoredHistorySummary[]> {
     const index = await this.loadIndex();
-    const summaries: StoredHistorySummary[] = [];
-    for (const entry of index.entries) {
+    const loaded = await this.mapConcurrent(index.entries, 16, async (entry) => {
       const record = await this.loadRecord(entry.id);
-      if (!record || !record.visible_in_history) continue;
-      const sourceStatus = await this.sourceStatus(record.source);
-      let coverPath = await stat(this.coverPath(record.id)).then((value) => value.isFile() && value.size > 0 ? this.coverPath(record.id) : null).catch(() => null);
-      if (!coverPath && retryMissingCovers && sourceStatus === 'available') coverPath = await this.ensureCover(record);
-      summaries.push({ record, coverPath, sourceStatus });
+      if (!record || !record.visible_in_history) return null;
+      const [sourceStatus, coverPath] = await Promise.all([
+        this.sourceStatus(record.source),
+        stat(this.coverPath(record.id)).then((value) => value.isFile() && value.size > 0 ? this.coverPath(record.id) : null).catch(() => null),
+      ]);
+      return { record, coverPath, sourceStatus };
+    });
+    const summaries: StoredHistorySummary[] = [];
+    for (const item of loaded) {
+      if (!item) continue;
+      let coverPath = item.coverPath;
+      if (!coverPath && retryMissingCovers && item.sourceStatus === 'available') coverPath = await this.ensureCover(item.record);
+      summaries.push({ record: item.record, coverPath, sourceStatus: item.sourceStatus });
     }
     return summaries;
   }
@@ -526,6 +572,7 @@ export class HistoryStore {
     const parsedId = z.string().uuid().parse(id);
     const record = await this.loadRecord(parsedId);
     const index = await this.loadIndex();
+    this.recordCache.delete(parsedId);
     await Promise.all([
       rm(this.recordPath(parsedId), { force: true }),
       rm(this.coverPath(parsedId), { force: true }),
@@ -539,6 +586,7 @@ export class HistoryStore {
   }
 
   private async clearRecords(): Promise<void> {
+    this.recordCache.clear();
     await Promise.all([
       rm(this.recordsRoot(), { recursive: true, force: true }),
       rm(this.coversRoot(), { recursive: true, force: true }),

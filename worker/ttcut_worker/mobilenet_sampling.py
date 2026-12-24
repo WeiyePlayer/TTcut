@@ -32,6 +32,19 @@ FULL_PREPROCESSING = "ffmpeg_setpts_fps6_near_fullfit_bicubic_448x252_pad0_image
 FULL_HDR_PREPROCESSING = "ffmpeg_setpts_fps6_near_hable_fullfit_bicubic_448x252_pad0_imagenet_v1"
 IMAGENET_MEAN = np.array((0.485, 0.456, 0.406), dtype=np.float32).reshape(1, 1, 3)
 IMAGENET_STD = np.array((0.229, 0.224, 0.225), dtype=np.float32).reshape(1, 1, 3)
+_IMAGENET_LUT = np.ascontiguousarray(
+    (np.arange(256, dtype=np.float32)[None, :] / np.float32(255.0) - IMAGENET_MEAN.reshape(3, 1))
+    / IMAGENET_STD.reshape(3, 1)
+)
+_IMAGENET_LUT_0, _IMAGENET_LUT_1, _IMAGENET_LUT_2 = (
+    _IMAGENET_LUT[0],
+    _IMAGENET_LUT[1],
+    _IMAGENET_LUT[2],
+)
+try:
+    import cv2 as _cv2
+except ImportError:  # pragma: no cover - fallback when OpenCV is absent
+    _cv2 = None
 # Same tone map as the macOS native reader, so both platforms score HDR alike.
 HDR_TONEMAP = (
     "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
@@ -111,7 +124,17 @@ def preprocess(frame_rgb: np.ndarray, view: str = CENTER_4X3) -> np.ndarray:
     width, height = input_size(view)
     if frame_rgb.shape != (height, width, 3) or frame_rgb.dtype != np.uint8:
         raise VideoError("Fast-mode decoded frame geometry is invalid.")
-    return ((frame_rgb.astype(np.float32) / np.float32(255.0) - IMAGENET_MEAN) / IMAGENET_STD).transpose(2, 0, 1)
+    out = np.empty((3, height, width), dtype=np.float32)
+    if _cv2 is not None:
+        ch0, ch1, ch2 = _cv2.split(frame_rgb)
+        _cv2.LUT(ch0, _IMAGENET_LUT_0, dst=out[0])
+        _cv2.LUT(ch1, _IMAGENET_LUT_1, dst=out[1])
+        _cv2.LUT(ch2, _IMAGENET_LUT_2, dst=out[2])
+    else:
+        out[0] = _IMAGENET_LUT_0[frame_rgb[:, :, 0]]
+        out[1] = _IMAGENET_LUT_1[frame_rgb[:, :, 1]]
+        out[2] = _IMAGENET_LUT_2[frame_rgb[:, :, 2]]
+    return out
 
 
 def sampled_frames(
@@ -123,6 +146,7 @@ def sampled_frames(
     out_w, out_h = input_size(view)
     command = ffmpeg_command(ffmpeg_executable(), video, width, height, hdr, view)
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    size = out_w * out_h * 3
     with tempfile.TemporaryFile() as errors:
         try:
             process = subprocess.Popen(
@@ -130,26 +154,27 @@ def sampled_frames(
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=errors,
+                bufsize=size * 4,
                 creationflags=creationflags,
             )
         except OSError as exc:
             raise VideoError(f"Bundled FFmpeg could not start: {exc}") from exc
-        size = out_w * out_h * 3
+        raw = bytearray(size)
+        view_buf = memoryview(raw)
+        frame_view = np.frombuffer(raw, dtype=np.uint8).reshape(out_h, out_w, 3)
         try:
             while True:
-                parts, remaining = [], size
-                while remaining:
-                    part = process.stdout.read(remaining)
-                    if not part:
+                offset = 0
+                while offset < size:
+                    read_count = process.stdout.readinto(view_buf[offset:])
+                    if not read_count:
                         break
-                    parts.append(part)
-                    remaining -= len(part)
-                if not parts:
+                    offset += read_count
+                if offset == 0:
                     break
-                if remaining:
+                if offset < size:
                     raise VideoError("Truncated decoded video frame.")
-                frame = np.frombuffer(b"".join(parts), dtype=np.uint8).reshape(out_h, out_w, 3)
-                yield preprocess(frame, view)
+                yield preprocess(frame_view, view)
             if process.wait() != 0:
                 errors.seek(0)
                 detail = errors.read().decode(errors="replace").strip()[-2000:]

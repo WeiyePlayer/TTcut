@@ -19,12 +19,23 @@ def native_error_detail(error: Exception) -> str:
     return f"{type(error).__name__}: {error}"
 
 
+_MODEL_SHA256_CACHE: dict[tuple[str, int, int, int], str] = {}
+
+
 def model_sha256(path: Path) -> str:
+    resolved = path.resolve()
+    info = resolved.stat()
+    key = (str(resolved), info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    cached = _MODEL_SHA256_CACHE.get(key)
+    if cached is not None:
+        return cached
     digest = hashlib.sha256()
-    with path.open("rb") as handle:
+    with resolved.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
-    return digest.hexdigest()
+    value = digest.hexdigest()
+    _MODEL_SHA256_CACHE[key] = value
+    return value
 
 
 def _ort():

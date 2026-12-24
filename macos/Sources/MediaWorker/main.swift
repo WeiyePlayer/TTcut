@@ -7,6 +7,7 @@ struct Request: Decodable {
   let taskID: String
   let operation: String
   let sourcePath: String
+  let sourceVideo: VideoInfo?
   let runtimeDirectory: String
   let destination: String?
   let ranges: [CutRange]?
@@ -25,7 +26,10 @@ struct Event: Encodable {
   var outputPath: String?
   var error: TTError?
 }
+private let emitLock = NSLock()
 func emit(_ event: Event) {
+  emitLock.lock()
+  defer { emitLock.unlock() }
   do {
     var data = try JSONEncoder().encode(event); data.append(10)
     try FileHandle.standardOutput.write(contentsOf: data)
@@ -59,7 +63,16 @@ func emit(_ event: Event) {
     let probe = MediaProbe(paths: paths)
     let source = URL(fileURLWithPath: request.sourcePath)
     let identity = try SourceIdentity(url: source)
-    let video = try await probe.inspect(source)
+    let video: VideoInfo
+    let standardizedSource = source.standardizedFileURL.path
+    if request.operation != "probe", var supplied = request.sourceVideo,
+      URL(fileURLWithPath: supplied.path).standardizedFileURL.path == standardizedSource {
+      supplied.path = standardizedSource
+      try supplied.validate()
+      video = supplied
+    } else {
+      video = try await probe.inspect(source)
+    }
     let exporter = MediaExporter(paths: paths)
     let progress: @Sendable (Double) -> Void = { value in
       emit(Event(taskID: request.taskID, type: "progress", stage: request.operation, current: min(1, max(0, value)), total: 1))
@@ -74,23 +87,26 @@ func emit(_ event: Event) {
     try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
     var committed = false
     defer { if !committed { try? FileManager.default.removeItem(at: destination) } }
+    let output: VideoInfo?
     switch request.operation {
-    case "cover": try await exporter.cover(video: video, destination: destination)
-    case "preview": try await MediaPreview.render(video: video, paths: paths, destination: destination, progress: progress)
+    case "cover":
+      try await exporter.cover(video: video, destination: destination)
+      output = nil
+    case "preview":
+      output = try await MediaPreview.render(video: video, paths: paths, destination: destination, progress: progress)
     case "normalize":
       try await exporter.encode(video: video, ranges: [CutRange(0, video.duration)], destination: destination, normalizeFPS: true, progress: progress)
-      _ = try await exporter.validate(destination, source: video, duration: video.duration, segments: 1)
+      output = try await exporter.validate(destination, source: video, duration: video.duration, segments: 1)
     case "export":
       guard let ranges = request.ranges, !ranges.isEmpty,
         ranges.allSatisfy({ $0.start.isFinite && $0.end.isFinite && $0.start >= 0 && $0.end > $0.start && $0.end <= video.duration + 1e-6 }),
         zip(ranges, ranges.dropFirst()).allSatisfy({ $0.end <= $1.start + 1e-6 }) else { throw TTError("INVALID_RANGES") }
-      try await exporter.merged(video: video, ranges: ranges, destination: destination, strategy: request.strategy ?? .fastSegmented,
+      output = try await exporter.merged(video: video, ranges: ranges, destination: destination, strategy: request.strategy ?? .fastSegmented,
         hardwareEncode: request.hardwareEncode == true, scoreboards: request.scoreboards, progress: progress)
     default: throw TTError("INVALID_OPERATION")
     }
     try Task.checkCancellation()
     guard identity.currentStatus == .available else { throw TTError("SOURCE_CHANGED") }
-    let output = request.operation == "cover" ? nil : try await probe.inspect(destination)
     if request.operation == "normalize", output?.variableFrameRate != false { throw TTError("NORMALIZATION_STILL_VFR") }
     committed = true
     emit(Event(taskID: request.taskID, type: "result", video: output, outputPath: destination.path))
